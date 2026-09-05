@@ -119,4 +119,40 @@ describe("Phase 12 — Automatic Update System", () => {
     expect(updaterSource).toContain("channel=STABLE");
     expect(updaterSource).toContain("if (this.activeCheck) return this.activeCheck");
   });
+
+  it("Phase 14C — enforces R2 security policy and rejects HTTP and r2.dev URLs", () => {
+    const validManifest = {
+      update_available: true,
+      current_version: "1.0.0",
+      latest_version: "1.1.0",
+      mandatory: false,
+      download_url: "https://downloads.accountmanager.my.id/releases/1.1.0/Account-Manager-v1.1.0-Windows-x64-Portable.exe",
+      package_hash: "a".repeat(64),
+      release_notes: ["Update"],
+      published_at: Date.now(),
+      platform: "win32",
+      architecture: "x64",
+      channel: "STABLE",
+      signature: "sig",
+      signing_key_id: "prod-ed25519",
+      signature_algorithm: "ed25519",
+    };
+
+    // 1. Approved canonical release host is accepted
+    expect(isValidManifestForPlatform(validManifest, "1.0.0", "win32", "x64", { enforceProductionOrigin: true })).toBe(true);
+
+    // 2. Insecure HTTP is strictly rejected
+    const httpManifest = { ...validManifest, download_url: "http://downloads.accountmanager.my.id/releases/1.1.0/app.exe" };
+    expect(isValidManifestForPlatform(httpManifest, "1.0.0", "win32", "x64")).toBe(false);
+    expect(isValidManifestForPlatform(httpManifest, "1.0.0", "win32", "x64", { enforceProductionOrigin: true })).toBe(false);
+
+    // 3. *.r2.dev is strictly rejected for production release
+    const r2DevManifest = { ...validManifest, download_url: "https://pub-12345.r2.dev/releases/1.1.0/app.exe" };
+    expect(isValidManifestForPlatform(r2DevManifest, "1.0.0", "win32", "x64")).toBe(false);
+    expect(isValidManifestForPlatform(r2DevManifest, "1.0.0", "win32", "x64", { enforceProductionOrigin: true })).toBe(false);
+
+    // 4. Arbitrary unapproved HTTPS host is rejected when production origin enforced
+    const untrustedHostManifest = { ...validManifest, download_url: "https://evil.com/app.exe" };
+    expect(isValidManifestForPlatform(untrustedHostManifest, "1.0.0", "win32", "x64", { enforceProductionOrigin: true })).toBe(false);
+  });
 });

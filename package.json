@@ -79,11 +79,12 @@
     "files": [
       "desktop/dist/**",
       "dist-electron/**",
-      "shared/**",
       "package.json",
       "!**/*.tsbuildinfo",
       "!**/*.d.ts",
-      "!**/*.map"
+      "!**/*.map",
+      "!**/.env*",
+      "!**/Data/**"
     ],
     "extraResources": [
       {
@@ -114,16 +115,6 @@
       "artifactName": "Account-Manager-v${version}-Windows-${arch}-Portable.${ext}",
       "signAndEditExecutable": false,
       "verifyUpdateCodeSignature": false
-    },
-    "nsis": {
-      "oneClick": false,
-      "allowToChangeInstallationDirectory": true,
-      "allowElevation": true,
-      "createDesktopShortcut": true,
-      "createStartMenuShortcut": true,
-      "shortcutName": "Account Manager",
-      "deleteAppDataOnUninstall": false,
-      "include": "desktop/build/installer.nsh"
     },
     "portable": {
       "artifactName": "Account-Manager-v${version}-Windows-${arch}-Portable.${ext}"

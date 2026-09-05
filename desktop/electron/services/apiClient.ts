@@ -2,6 +2,7 @@ import fs from "fs";
 import path from "path";
 import { v4 as uuidv4 } from "uuid";
 import { getSettingsDir } from "../portable.js";
+import { getDesktopEndpoints } from "../config/desktopEndpoints.js";
 import {
   EntitlementPayload, 
   UpdateManifest, 
@@ -55,7 +56,7 @@ export class ApiClient {
         return "0.0.0";
       }
     })();
-    this.baseUrl = customBaseUrl || process.env.ONLINE_API_URL || "http://localhost:4000/api/v1";
+    this.baseUrl = customBaseUrl || getDesktopEndpoints().API;
     this.settingsDirOverride = customSettingsDir || null;
     this.defaultAppVersion = appVersion;
   }

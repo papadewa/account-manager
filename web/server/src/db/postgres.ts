@@ -33,7 +33,7 @@ export function postgresConfig(env: NodeJS.ProcessEnv = process.env): PoolConfig
     throw new Error('DATABASE_SSL_REJECT_UNAUTHORIZED must be true or false.');
   }
   if (env.NODE_ENV === 'production' && (mode !== 'true' || verification !== 'true')) {
-    throw new Error('Production PostgreSQL requires TLS with certificate verification.');
+    throw new Error('Production PostgreSQL requires verified TLS with certificate verification.');
   }
   const max = Number(env.DATABASE_POOL_MAX ?? '5');
   if (!Number.isInteger(max) || max < 1 || max > 20) throw new Error('DATABASE_POOL_MAX must be between 1 and 20.');

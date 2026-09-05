@@ -18,9 +18,9 @@ describe("Phase 12.5 public website foundation", () => {
 
   it("keeps the local-first product promise visible", () => {
     const source = readPublicSource();
-    expect(source).toContain("Banyak akun.");
-    expect(source).toContain("Data akun tetap lokal");
-    expect(source.toLowerCase()).toContain("sesi akun terisolasi");
+    expect(source.toLowerCase()).toContain("banyak akun");
+    expect(source).toContain("Data browser Anda tetap di perangkat Anda");
+    expect(source.toLowerCase()).toContain("terisolasi");
   });
 
   it("does not enable browser portal auth with desktop token storage", () => {

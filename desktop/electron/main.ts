@@ -84,6 +84,7 @@ import { PortableUpdateManager } from "./services/updaterService.js";
 import { extensionService } from "./services/extensionService.js";
 import { extensionRegistry } from "./extensions/registry.js";
 import { extensionPopupHost } from "./extensions/popupHost.js";
+import { getDesktopEndpoints } from "./config/desktopEndpoints.js";
 
 protocol.registerSchemesAsPrivileged([
   { scheme: 'app', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, allowServiceWorkers: true } }
@@ -1853,9 +1854,8 @@ ipcMain.handle("platform:fetchMyLicenses", async () => {
 });
 ipcMain.handle("platform:openAccountPortal", async () => {
   requirePlatformAuthentication();
-  const configured = process.env.ACCOUNT_PORTAL_URL?.trim();
-  const apiUrl = process.env.ONLINE_API_URL || "http://localhost:4000/api/v1";
-  const target = configured || `${new URL(apiUrl).origin}/account/devices`;
+  const endpoints = getDesktopEndpoints();
+  const target = `${endpoints.PORTAL}/devices`;
   await shell.openExternal(validateUrl(target));
   return { success: true };
 });

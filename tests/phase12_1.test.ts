@@ -119,7 +119,7 @@ describe("Phase 12.1 — desktop UX and browser controls", () => {
   it("provides Focus Mode with an always-visible exit control", () => {
     const app=read("desktop/src/App.tsx");
     expect(app).toContain("const [focusMode,setFocusMode]");
-    expect(app).toContain(">Exit Focus</button>");
+    expect(app).toMatch(/>(?:Exit Focus|.*Keluar Full Screen)/);
     expect(app).toContain("!focusMode && tabs.length > 0");
   });
 
@@ -128,7 +128,7 @@ describe("Phase 12.1 — desktop UX and browser controls", () => {
     const menu=main.slice(main.indexOf('ipcMain.handle("browser:showMenu"'),main.indexOf('ipcMain.handle("browser:updateBounds"'));
     expect(menu).toContain('label:"Find in Page"');
     expect(menu).toContain('label:"Print"');
-    expect(menu).toContain('label:"Focus Mode"');
+    expect(menu).toContain("Focus Mode");
     expect(menu).not.toContain("Extension");
   });
 

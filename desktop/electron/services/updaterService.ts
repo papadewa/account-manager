@@ -2,6 +2,7 @@ import crypto from "crypto";
 import fs from "fs";
 import os from "os";
 import path from "path";
+import { CANONICAL_DESKTOP_ORIGIN, getDesktopEndpoints, isPackagedApp } from "../config/desktopEndpoints.js";
 
 export type UpdateStatus = "IDLE" | "CHECKING" | "NO_UPDATE" | "AVAILABLE" | "DOWNLOADING" | "VERIFYING" | "READY" | "APPLYING" | "FAILED";
 
@@ -92,10 +93,23 @@ export function isValidManifestForPlatform(
   installedVersion: string,
   platform: string,
   architecture: string,
+  options?: { enforceProductionOrigin?: boolean }
 ): boolean {
   if (!manifest || typeof manifest !== "object") return false;
   if (!manifest.latest_version || !manifest.download_url || !manifest.package_hash || !manifest.signature) return false;
   if (typeof manifest.download_url !== "string" || !manifest.download_url.startsWith("https://")) return false;
+
+  try {
+    const parsed = new URL(manifest.download_url);
+    if (parsed.protocol !== "https:") return false;
+    if (parsed.hostname.endsWith(".r2.dev") || parsed.hostname === "r2.dev") return false;
+    if (options?.enforceProductionOrigin) {
+      const approvedHost = new URL(CANONICAL_DESKTOP_ORIGIN.RELEASE).hostname;
+      if (parsed.hostname !== approvedHost) return false;
+    }
+  } catch {
+    return false;
+  }
   if (manifest.platform && String(manifest.platform).toLowerCase() !== String(platform).toLowerCase()) return false;
   if (manifest.architecture && String(manifest.architecture).toLowerCase() !== String(architecture).toLowerCase()) return false;
   if (!/^https?:\/\//.test(manifest.download_url)) return false;
@@ -243,7 +257,7 @@ export class PortableUpdateManager {
     });
 
     try {
-      const apiUrl = process.env.ONLINE_API_URL || "http://localhost:4000/api/v1";
+      const apiUrl = getDesktopEndpoints().API;
       const url = `${apiUrl}/updates/check?version=${encodeURIComponent(installedVersion)}&platform=${encodeURIComponent(this.platform)}&architecture=${encodeURIComponent(this.architecture)}&channel=STABLE`;
       const controller = new AbortController();
       const timeoutId = setTimeout(() => controller.abort(), 2000);
@@ -259,7 +273,7 @@ export class PortableUpdateManager {
 
       const payload: any = await response.json();
       const manifest = this.sanitizeResult(payload?.data || payload || {}, installedVersion);
-      const isValid = isValidManifestForPlatform(manifest, installedVersion, this.platform, this.architecture);
+      const isValid = isValidManifestForPlatform(manifest, installedVersion, this.platform, this.architecture, { enforceProductionOrigin: isPackagedApp() });
       const updateAvailable = Boolean(manifest.update_available) && isValid && isNewerVersion(installedVersion, manifest.latest_version);
 
       this.lastManifest = manifest;
