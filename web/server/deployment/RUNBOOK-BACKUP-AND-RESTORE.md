@@ -42,7 +42,7 @@
 ```bash
 # Set secure encryption passphrase
 export BACKUP_ENCRYPTION_KEY="your-secure-offline-passphrase"
-export DATABASE_URL="postgresql://postgres.[project]:[password]@aws-0-ap-southeast-1.pooler.supabase.com:5432/postgres"
+export DATABASE_URL="postgresql://<USER>:<PASSWORD>@<HOST>:5432/<DATABASE>"
 export DATABASE_CA_FILE="/app/web/server/certs/supabase-prod-ca-2021.crt"
 
 # Run automated backup

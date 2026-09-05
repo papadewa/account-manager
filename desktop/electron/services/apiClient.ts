@@ -1,6 +1,6 @@
 import fs from "fs";
 import path from "path";
-import { v4 as uuidv4 } from "uuid";
+import crypto from "crypto";
 import { getSettingsDir } from "../portable.js";
 import { getDesktopEndpoints } from "../config/desktopEndpoints.js";
 import {
@@ -9,15 +9,22 @@ import {
   ApiResponse,
   UserEntity
 } from "../../../shared/api-types.js";
+import {
+  DeviceIdentityService,
+  SecureStorageAdapter,
+  ElectronSafeStorageAdapter,
+} from "./deviceIdentityService.js";
+import { AntiRollbackService } from "./antiRollbackService.js";
 
 /**
- * Desktop API Client Layer
+ * Desktop API Client Layer (Hardened Phase 14E)
  * 
- * Strict Principle:
+ * Strict Principles:
  * - Local-First & Zero Credential: Never sends local browser profile paths, cookies, or website passwords.
- * - Non-Invasive Device ID: Uses app-generated UUID stored in portable Data/settings/device_id.txt.
- * - Offline Resilience: Caches verified entitlement locally; never locks out local workspace on network failure.
- * - Grace Period: Configurable offline grace period mechanism (duration is BUSINESS RULE: TBD).
+ * - Installation-Scoped Cryptographic Device ID: Uses DPAPI-protected high-entropy secret; prevents trivial cloning.
+ * - Offline Resilience with Integrity & Anti-Rollback: Caches verified entitlement locally with HMAC and separate anti-rollback state.
+ * - Offline Grace Period: 14 days baseline from authoritative server verification time.
+ * - Authoritative Denials: Authoritative server rejections purge cache immediately and never fall back.
  */
 
 export type ApiClientErrorKind = "http" | "transport" | "protocol";
@@ -34,9 +41,33 @@ export class ApiClientError extends Error {
   }
 }
 
-interface EntitlementCacheRecord {
+export const AUTHORITATIVE_DENIAL_CODES = new Set([
+  "LICENSE_REVOKED",
+  "LICENSE_EXPIRED",
+  "LICENSE_INVALID",
+  "LICENSE_OWNERSHIP_MISMATCH",
+  "LICENSE_ALREADY_ASSIGNED",
+  "ACTIVATION_LIMIT_REACHED",
+  "DEVICE_NOT_AUTHORIZED",
+  "DEVICE_LIMIT_EXCEEDED",
+  "USER_SUSPENDED",
+  "USER_DISABLED",
+  "UNAUTHORIZED",
+  "TOKEN_EXPIRED",
+  "INVALID_TOKEN",
+  "INVALID_LICENSE_KEY",
+  "LICENSE_NOT_FOUND",
+  "SERVICE_UNAVAILABLE",
+]);
+
+export interface EntitlementCacheRecord {
+  version: number;
   user_id: string;
+  device_id: string;
+  generation: number;
+  server_time: number;
   entitlement: EntitlementPayload;
+  hmac: string;
 }
 
 export class ApiClient {
@@ -45,10 +76,16 @@ export class ApiClient {
   private authenticatedUserId: string | null = null;
   private timeoutMs: number = 8000;
   private settingsDirOverride: string | null;
-  // Configurable offline grace period duration (BUSINESS RULE: TBD)
-  public gracePeriodMs: number = 14 * 24 * 60 * 60 * 1000;
+  public gracePeriodMs: number = 14 * 24 * 60 * 60 * 1000; // 14 days locked baseline
 
-  constructor(customBaseUrl?: string, customSettingsDir?: string) {
+  private deviceIdentityService: DeviceIdentityService;
+  private antiRollbackService: AntiRollbackService;
+
+  constructor(
+    customBaseUrl?: string,
+    customSettingsDir?: string,
+    customStorageAdapter?: SecureStorageAdapter
+  ) {
     const appVersion = (() => {
       try {
         return (require("electron") as typeof import("electron")).app?.getVersion?.() || "0.0.0";
@@ -59,10 +96,23 @@ export class ApiClient {
     this.baseUrl = customBaseUrl || getDesktopEndpoints().API;
     this.settingsDirOverride = customSettingsDir || null;
     this.defaultAppVersion = appVersion;
+
+    const initialSettingsDir = this.getSettingsDirectory();
+    const adapter = customStorageAdapter || new ElectronSafeStorageAdapter();
+    this.deviceIdentityService = new DeviceIdentityService(initialSettingsDir, adapter);
+    this.antiRollbackService = new AntiRollbackService(initialSettingsDir, adapter);
   }
 
   private getSettingsDirectory(): string {
     return this.settingsDirOverride || getSettingsDir();
+  }
+
+  /**
+   * Set custom secure storage adapter (e.g. for deterministic unit test simulations).
+   */
+  setStorageAdapter(adapter: SecureStorageAdapter): void {
+    this.deviceIdentityService.setStorageAdapter(adapter);
+    this.antiRollbackService.setStorageAdapter(adapter);
   }
 
   setBaseUrl(url: string): void {
@@ -88,8 +138,7 @@ export class ApiClient {
     }
     this.token = token;
     this.authenticatedUserId = normalizedUserId;
-    // Remove a cache belonging to a different account, including legacy
-    // unscoped cache files that cannot be trusted after this hardening gate.
+
     try {
       const record = this.readCacheRecord();
       if (!record || record.user_id !== normalizedUserId) this.clearCachedEntitlement();
@@ -110,48 +159,125 @@ export class ApiClient {
 
   /**
    * Non-invasive Persistent Device Identifier
-   * Saved in <PortableRoot>/Data/settings/device_id.txt
+   * Authority: DPAPI-protected installation secret -> deterministic derived public ID.
+   * Display/compatibility material: Data/settings/device_id.txt.
    */
   getDeviceId(): string {
-    const idPath = path.join(this.getSettingsDirectory(), "device_id.txt");
-    try {
-      if (fs.existsSync(idPath)) {
-        const id = fs.readFileSync(idPath, "utf-8").trim();
-        if (id.length >= 16) return id;
-      }
-      fs.mkdirSync(path.dirname(idPath), { recursive: true });
-      const newId = `dev_${uuidv4().replace(/-/g, "")}`;
-      fs.writeFileSync(idPath, newId, "utf-8");
-      return newId;
-    } catch {
-      return `dev_${uuidv4().replace(/-/g, "")}`;
-    }
+    return this.deviceIdentityService.getPublicDeviceId();
   }
 
   /**
-   * Local Entitlement Cache
+   * Private device secret.
+   * SCOPE: Electron-main only. NEVER exposed to renderer, API, logs, or updater.
+   */
+  getDeviceSecret(): string {
+    return this.deviceIdentityService.getDeviceSecret();
+  }
+
+  /**
+   * Local Entitlement Cache Path
    */
   getEntitlementCachePath(): string {
     return path.join(this.getSettingsDirectory(), "entitlement_cache.json");
   }
 
+  /**
+   * Computes HMAC-SHA256 integrity envelope for cache record using local device secret.
+   */
+  private computeCacheHmac(
+    userId: string,
+    deviceId: string,
+    generation: number,
+    serverTime: number,
+    entitlement: EntitlementPayload
+  ): string {
+    const secret = this.deviceIdentityService.getDeviceSecret();
+    const canonical = JSON.stringify({
+      userId,
+      deviceId,
+      generation,
+      serverTime,
+      plan: entitlement.license.plan,
+      licenseType: entitlement.license.licenseType,
+      status: entitlement.license.status,
+      expiresAt: entitlement.license.expiresAt,
+      limits: entitlement.limits,
+      features: entitlement.features,
+    });
+    return crypto.createHmac("sha256", secret).update(canonical).digest("hex");
+  }
+
   private readCacheRecord(): EntitlementCacheRecord | null {
     const p = this.getEntitlementCachePath();
     if (!fs.existsSync(p)) return null;
-    const parsed = JSON.parse(fs.readFileSync(p, "utf-8")) as Partial<EntitlementCacheRecord>;
-    if (!parsed || typeof parsed.user_id !== "string" || !parsed.entitlement) return null;
-    return parsed as EntitlementCacheRecord;
+    try {
+      const parsed = JSON.parse(fs.readFileSync(p, "utf-8")) as Partial<EntitlementCacheRecord>;
+      if (!parsed || typeof parsed.user_id !== "string" || !parsed.entitlement) return null;
+      return parsed as EntitlementCacheRecord;
+    } catch {
+      return null;
+    }
   }
 
+  /**
+   * Inspects and validates local cached entitlement.
+   * Validates:
+   * 1. Session user matching
+   * 2. Installation device identity matching
+   * 3. HMAC integrity protection (against manual editing/tampering)
+   * 4. Anti-rollback validation against separate protected state (against replay of old cache)
+   */
   getCachedEntitlement(): EntitlementPayload | null {
     if (!this.authenticatedUserId) return null;
     try {
       const record = this.readCacheRecord();
-      if (record?.user_id === this.authenticatedUserId && record.entitlement.user.id === this.authenticatedUserId) {
-        return record.entitlement;
+      if (!record) return null;
+
+      // 1. Session user binding
+      if (record.user_id !== this.authenticatedUserId || record.entitlement.user.id !== this.authenticatedUserId) {
+        return null;
       }
-    } catch {}
-    return null;
+
+      // 2. Installation device identity binding
+      const currentDeviceId = this.getDeviceId();
+      if (record.device_id !== currentDeviceId || record.entitlement.device.device_id !== currentDeviceId) {
+        console.warn("[apiClient] Cached entitlement bound to different device ID. Discarding.");
+        return null;
+      }
+
+      // 3. HMAC integrity verification
+      if (typeof record.hmac !== "string" || !record.generation || !record.server_time) {
+        console.warn("[apiClient] Entitlement cache lacks valid HMAC envelope. Discarding.");
+        return null;
+      }
+
+      const expectedHmac = this.computeCacheHmac(
+        record.user_id,
+        record.device_id,
+        record.generation,
+        record.server_time,
+        record.entitlement
+      );
+      if (record.hmac !== expectedHmac) {
+        console.warn("[apiClient] Entitlement cache HMAC mismatch / tampering detected. Discarding.");
+        return null;
+      }
+
+      // 4. Anti-rollback & clock anomaly verification
+      const rollbackCheck = this.antiRollbackService.validateCacheAgainstAntiRollback(
+        record.generation,
+        record.server_time,
+        Date.now()
+      );
+      if (!rollbackCheck.valid) {
+        console.warn(`[apiClient] Entitlement cache rejected by anti-rollback: ${rollbackCheck.reason}`);
+        return null;
+      }
+
+      return record.entitlement;
+    } catch {
+      return null;
+    }
   }
 
   /**
@@ -165,6 +291,9 @@ export class ApiClient {
     return this.getDefaultFallbackEntitlement();
   }
 
+  /**
+   * Persists authoritative entitlement snapshot with HMAC integrity and updates anti-rollback state.
+   */
   saveCachedEntitlement(entitlement: EntitlementPayload): void {
     if (!this.authenticatedUserId || entitlement.user.id !== this.authenticatedUserId) {
       console.warn("[apiClient] refused to cache entitlement outside its authenticated user session.");
@@ -173,11 +302,41 @@ export class ApiClient {
     try {
       const p = this.getEntitlementCachePath();
       fs.mkdirSync(path.dirname(p), { recursive: true });
-      const tmp = p + ".tmp";
-      const record: EntitlementCacheRecord = {
-        user_id: this.authenticatedUserId,
-        entitlement,
+      const tmp = `${p}.tmp`;
+
+      // Server-issued verification time as primary persisted entitlement anchor
+      const serverTime = typeof entitlement.verified_at === "number" && entitlement.verified_at > 0
+        ? entitlement.verified_at
+        : Date.now();
+
+      const generation = this.antiRollbackService.recordAuthoritativeServerVerification(serverTime);
+      const deviceId = this.getDeviceId();
+      const normalizedEntitlement: EntitlementPayload = {
+        ...entitlement,
+        device: {
+          ...(entitlement.device || { status: "ACTIVE", registered: true }),
+          device_id: deviceId,
+        },
+        limits: entitlement.limits || {
+          accounts: null,
+          groups: null,
+          presets: null,
+          devices: null,
+        },
       };
+
+      const hmac = this.computeCacheHmac(this.authenticatedUserId, deviceId, generation, serverTime, normalizedEntitlement);
+
+      const record: EntitlementCacheRecord = {
+        version: 2,
+        user_id: this.authenticatedUserId,
+        device_id: deviceId,
+        generation,
+        server_time: serverTime,
+        entitlement: normalizedEntitlement,
+        hmac,
+      };
+
       fs.writeFileSync(tmp, JSON.stringify(record, null, 2), "utf-8");
       fs.renameSync(tmp, p);
     } catch (e: any) {
@@ -372,8 +531,12 @@ export class ApiClient {
   }
 
   /**
-   * Verify license and retrieve authoritative entitlement
-   * Handles offline grace period and clock rollback checks
+   * Verify license and retrieve authoritative entitlement.
+   * Enforces:
+   * - Authoritative denial classifications (immediately clears cache and re-throws)
+   * - Offline grace period (14 days)
+   * - Subscription expiry vs Lifetime semantics
+   * - Clock rollback detection against server wall-clock anchor
    */
   async verifyLicense(licenseKey?: string): Promise<EntitlementPayload> {
     if (!this.hasAuthenticatedSession()) {
@@ -396,33 +559,56 @@ export class ApiClient {
       this.saveCachedEntitlement(entitlement);
       return entitlement;
     } catch (err: any) {
-      // HTTP responses are authoritative. 401/403, device-limit denials and
-      // server failures must never be converted into a cached PRO response.
-      if (!(err instanceof ApiClientError) || err.kind !== "transport") {
-        this.clearCachedEntitlement();
+      if (err instanceof ApiClientError) {
+        // Locked Rule: Authoritative application denials must never fall back to cached PRO
+        if (AUTHORITATIVE_DENIAL_CODES.has(err.code)) {
+          this.clearCachedEntitlement();
+          throw err;
+        }
+
+        // 4xx client errors are authoritative rejections
+        if (err.kind === "http" && err.status && err.status >= 400 && err.status < 500) {
+          this.clearCachedEntitlement();
+          throw err;
+        }
+
+        // Transport errors or 5xx server issues proceed to offline evaluation
+      } else {
         throw err;
       }
-      // Offline fallback: inspect cached entitlement
+
+      // Offline fallback: inspect and validate cached entitlement
       const cached = this.getCachedEntitlement();
       if (cached) {
         const now = Date.now();
-        
-        // Clock Rollback Detection
-        if (now < (cached.verified_at - 60000)) {
-          console.warn("[apiClient] Clock rollback detected. Enforcing fallback entitlement.");
+        const serverAnchor = cached.verified_at;
+
+        // 1. Clock Rollback Detection against server wall-clock anchor
+        // Minor drift (< 60s) is tolerated for NTP corrections
+        if (now < (serverAnchor - 60_000)) {
+          console.warn("[apiClient] Significant clock rollback detected. Enforcing fallback entitlement.");
           return this.getDefaultFallbackEntitlement(cached.user);
         }
 
-        // Grace Period Evaluation (duration is configurable / BUSINESS RULE: TBD)
-        const isWithinGracePeriod = (now - cached.verified_at) <= this.gracePeriodMs;
+        // 2. Subscription Expiry Check (for SUBSCRIPTION licenses with explicit expiresAt)
+        // Locked Rule: Lifetime licenses (expiresAt: null) do not have subscription expiry semantics
+        if (cached.license.licenseType === "SUBSCRIPTION" && cached.license.expiresAt !== null) {
+          if (now >= cached.license.expiresAt) {
+            console.warn("[apiClient] Subscription has expired offline. Falling back to default.");
+            return this.getDefaultFallbackEntitlement(cached.user);
+          }
+        }
+
+        // 3. Offline Grace Period Evaluation (14 days baseline)
+        const isWithinGracePeriod = (now - serverAnchor) <= this.gracePeriodMs;
         if (isWithinGracePeriod) {
           return cached;
         } else {
-          console.warn("[apiClient] Offline grace period expired. Falling back to default.");
+          console.warn("[apiClient] Offline grace period (14 days) expired. Falling back to default.");
           return this.getDefaultFallbackEntitlement(cached.user);
         }
       }
-      
+
       return this.getDefaultFallbackEntitlement({
         id: this.authenticatedUserId!,
         email: "",
@@ -433,7 +619,8 @@ export class ApiClient {
   }
 
   /**
-   * Default fallback entitlement (Local-First fallback when offline/unauthenticated)
+   * Default fallback entitlement (Local-First fallback when offline/unauthenticated).
+   * Non-destructive: groups/accounts above limit remain visible and locked.
    */
   getDefaultFallbackEntitlement(user?: { id: string; email: string; display_name: string; role: any }): EntitlementPayload {
     return {
@@ -454,7 +641,7 @@ export class ApiClient {
         extension_management: false,
         max_groups: 5, 
         max_accounts: 10, 
-        max_presets: 1,
+        max_presets: 1, 
         max_devices: 1 
       },
       verified_at: Date.now(),
@@ -490,21 +677,38 @@ export class ApiClient {
   }
 
   /**
-   * Deactivate current device
+   * Release current device from the active license.
+   * Canonical endpoint: /licenses/release (frees device slot, does not revoke license).
    */
   async deactivateDevice(): Promise<boolean> {
     if (!this.hasAuthenticatedSession()) {
       throw new ApiClientError("Sign in before releasing a device.", "protocol", null, "AUTH_REQUIRED");
     }
     const deviceId = this.getDeviceId();
-    const result = await this.fetchWithTimeout<{ deactivated: boolean }>("/licenses/deactivate", {
-      method: "POST",
-      body: JSON.stringify({
-        device_identifier: deviceId,
-      }),
-    });
-    if (result.deactivated) this.clearCachedEntitlement();
-    return result.deactivated;
+    try {
+      const result = await this.fetchWithTimeout<{ released?: boolean; deactivated?: boolean }>("/licenses/release", {
+        method: "POST",
+        body: JSON.stringify({
+          device_identifier: deviceId,
+        }),
+      });
+      const released = Boolean(result.released || result.deactivated);
+      if (released) this.clearCachedEntitlement();
+      return released;
+    } catch (err: any) {
+      // Compatibility fallback if backend only exposes /licenses/deactivate
+      if (err instanceof ApiClientError && err.status === 404) {
+        const result = await this.fetchWithTimeout<{ deactivated: boolean }>("/licenses/deactivate", {
+          method: "POST",
+          body: JSON.stringify({
+            device_identifier: deviceId,
+          }),
+        });
+        if (result.deactivated) this.clearCachedEntitlement();
+        return result.deactivated;
+      }
+      throw err;
+    }
   }
 }
 
