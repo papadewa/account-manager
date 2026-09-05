@@ -90,6 +90,17 @@ export class PostgresDatabase implements SqlClient {
     }
   }
   async close(): Promise<void> { await this.pool.end(); }
+  getPoolStats(): { totalCount: number; idleCount: number; waitingCount: number; inUseCount: number } {
+    const total = this.pool?.totalCount ?? 0;
+    const idle = this.pool?.idleCount ?? 0;
+    const waiting = this.pool?.waitingCount ?? 0;
+    return {
+      totalCount: total,
+      idleCount: idle,
+      waitingCount: waiting,
+      inUseCount: Math.max(0, total - idle),
+    };
+  }
 
   /** No automatic retry: a failed COMMIT can have an unknown outcome. */
   async transaction<T>(work: (client: SqlClient) => Promise<T>): Promise<T> {

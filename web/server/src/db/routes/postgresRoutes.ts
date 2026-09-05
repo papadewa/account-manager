@@ -1237,6 +1237,49 @@ export function createPostgresApiV1Routes(deps: PostgresRouteDependencies): Rout
     } catch (err) { next(err); }
   });
 
+  admin.get("/diagnostics", async (_req: Request, res: Response, next: NextFunction) => {
+    try {
+      res.setHeader("Cache-Control", "no-store");
+      const mem = process.memoryUsage();
+      const start = Date.now();
+      let dbReady = false;
+      let dbLatencyMs = -1;
+      try {
+        await deps.postgres.ready(3000);
+        dbReady = true;
+        dbLatencyMs = Date.now() - start;
+      } catch {
+        dbReady = false;
+      }
+      const poolStats = typeof (deps.postgres as any).getPoolStats === "function"
+        ? (deps.postgres as any).getPoolStats()
+        : { totalCount: 0, idleCount: 0, waitingCount: 0, inUseCount: 0 };
+
+      res.json({
+        success: true,
+        data: {
+          timestamp: Date.now(),
+          uptimeSeconds: Math.floor(process.uptime()),
+          memory: {
+            rssBytes: mem.rss,
+            heapUsedBytes: mem.heapUsed,
+            heapTotalBytes: mem.heapTotal,
+          },
+          database: {
+            connected: dbReady,
+            readinessLatencyMs: dbLatencyMs,
+          },
+          pool: {
+            total: poolStats.totalCount,
+            idle: poolStats.idleCount,
+            waiting: poolStats.waitingCount,
+            inUse: poolStats.inUseCount,
+          },
+        },
+      });
+    } catch (err) { next(err); }
+  });
+
   admin.get("/users", async (req: Request, res: Response, next: NextFunction) => {
     try {
       const result = await deps.userRepo.listAll({

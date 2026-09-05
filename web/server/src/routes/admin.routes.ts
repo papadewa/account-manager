@@ -111,6 +111,47 @@ export function createAdminRoutes(
     }
   });
 
+  router.get("/diagnostics", (_req: Request, res: Response, next: NextFunction) => {
+    try {
+      res.setHeader("Cache-Control", "no-store");
+      const mem = process.memoryUsage();
+      const start = Date.now();
+      let dbReady = false;
+      let dbLatencyMs = -1;
+      try {
+        db.prepare("SELECT 1").get();
+        dbReady = true;
+        dbLatencyMs = Date.now() - start;
+      } catch {
+        dbReady = false;
+      }
+      res.json({
+        success: true,
+        data: {
+          timestamp: Date.now(),
+          uptimeSeconds: Math.floor(process.uptime()),
+          memory: {
+            rssBytes: mem.rss,
+            heapUsedBytes: mem.heapUsed,
+            heapTotalBytes: mem.heapTotal,
+          },
+          database: {
+            connected: dbReady,
+            readinessLatencyMs: dbLatencyMs,
+          },
+          pool: {
+            total: 1,
+            idle: 0,
+            waiting: 0,
+            inUse: 1,
+          },
+        },
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
   // =========================================================================
   // 2. USER MANAGEMENT (GET, GET /:id, POST /:id/suspend, POST /:id/restore)
   // =========================================================================

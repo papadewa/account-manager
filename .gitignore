@@ -41,6 +41,8 @@ scratch/
 
 # Local Desktop user data and browser runtime
 Data/
+backups/
+*.am-backup.enc
 START-DEV.bat
 LIFETIME_Plan.png
 PRO_Plan_Bulanan.png
