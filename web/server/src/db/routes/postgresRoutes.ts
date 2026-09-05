@@ -29,6 +29,8 @@ import {
   getGoogleWebAuthConfig,
   GoogleWebAuthProvider,
   GoogleWebAuthStateService,
+  buildDesktopBridgeReturnTo,
+  parseDesktopBridgeReturnTo,
 } from "../../services/googleWebAuthService.js";
 import { WEB_SESSION_IDLE_TIMEOUT_MS, generateOpaqueToken, hashOpaqueToken } from "../../services/webSessionService.js";
 import { parseActivationLimit } from "../../services/licensePolicy.js";
@@ -336,9 +338,22 @@ export function createPostgresApiV1Routes(deps: PostgresRouteDependencies): Rout
     } catch (err) { next(err); }
   });
 
+  webAuth.get("/desktop/start", async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const port = parseInt(String(req.query.port || ""), 10);
+      const state = typeof req.query.state === "string" ? req.query.state.trim() : "";
+      const returnTo = buildDesktopBridgeReturnTo(port, state);
+      const request = await stateService.createAuthorizationRequest(returnTo);
+      res.redirect(302, request.authorizationUrl);
+    } catch (err) { next(err); }
+  });
+
   webAuth.get("/google/callback", async (req: Request, res: Response) => {
+    let desktopBridge: { port: number; state: string } | null = null;
     try {
       const consumed = await stateService.consumeState(typeof req.query.state === "string" ? req.query.state : undefined);
+      desktopBridge = parseDesktopBridgeReturnTo(consumed.returnTo);
+
       const code = typeof req.query.code === "string" ? req.query.code : "";
       if (!code) throw new AppError(400, "OAUTH_CODE_REQUIRED", "OAuth authorization code is required.");
       const config = getGoogleWebAuthConfig();
@@ -349,24 +364,39 @@ export function createPostgresApiV1Routes(deps: PostgresRouteDependencies): Rout
         redirectUri: config.redirectUri,
       });
 
-      const issued = await deps.postgres.transaction(async (tx) => {
+      const { user: currentUser, session: issued } = await deps.postgres.transaction(async (tx) => {
         const user = await deps.userRepo.upsertGoogleUser(identity.sub, identity.email, identity.displayName, identity.avatarUrl, tx);
-        const currentUser = (await deps.userRepo.findById(user.id, tx))!;
-        if (currentUser.status === "SUSPENDED") {
-          await deps.webSessionRepo.revokeAllForUser(currentUser.id, Date.now());
+        const current = (await deps.userRepo.findById(user.id, tx))!;
+        if (current.status === "SUSPENDED") {
+          await deps.webSessionRepo.revokeAllForUser(current.id, Date.now());
           throw new AppError(403, "USER_SUSPENDED", "User account is suspended.");
         }
-        if (currentUser.status === "DISABLED") {
-          await deps.webSessionRepo.revokeAllForUser(currentUser.id, Date.now());
+        if (current.status === "DISABLED") {
+          await deps.webSessionRepo.revokeAllForUser(current.id, Date.now());
           throw new AppError(403, "USER_DISABLED", "User account is disabled.");
         }
-        return await deps.sessionService.issue(currentUser.id, Date.now(), tx);
+        const session = await deps.sessionService.issue(current.id, Date.now(), tx);
+        return { user: current, session };
       });
 
       setWebSessionCookie(res, issued.token);
+
+      if (desktopBridge) {
+        const desktopToken = generateToken({
+          id: currentUser.id,
+          email: currentUser.email,
+          role: currentUser.role,
+          status: currentUser.status,
+        });
+        return res.redirect(303, `http://127.0.0.1:${desktopBridge.port}/callback?token=${encodeURIComponent(desktopToken)}&state=${encodeURIComponent(desktopBridge.state)}`);
+      }
+
       res.redirect(303, consumed.returnTo);
     } catch (error) {
       console.error("[web-auth] Google OAuth callback error:", error);
+      if (desktopBridge) {
+        return res.redirect(303, `http://127.0.0.1:${desktopBridge.port}/callback?error=${encodeURIComponent(callbackFailureCode(error))}&state=${encodeURIComponent(desktopBridge.state)}`);
+      }
       res.redirect(303, `/login?auth_error=${encodeURIComponent(callbackFailureCode(error))}`);
     }
   });

@@ -55,6 +55,34 @@ export function validateInternalReturnTo(input: unknown, fallback = "/account"):
   return `${parsed.pathname}${parsed.search}${parsed.hash}`;
 }
 
+export const DESKTOP_BRIDGE_PATH = "/api/v1/web-auth/desktop/bridge";
+
+export function buildDesktopBridgeReturnTo(port: number, state: string): string {
+  if (isNaN(port) || port < 1024 || port > 65535) {
+    throw new AppError(400, "INVALID_PORT", "A valid desktop loopback port (1024-65535) is required.");
+  }
+  const cleanState = typeof state === "string" ? state.trim() : "";
+  if (!cleanState || !/^[a-zA-Z0-9_-]{8,128}$/.test(cleanState)) {
+    throw new AppError(400, "INVALID_STATE", "A valid desktop state parameter is required.");
+  }
+  return `${DESKTOP_BRIDGE_PATH}?port=${port}&state=${encodeURIComponent(cleanState)}`;
+}
+
+export function parseDesktopBridgeReturnTo(returnTo: string): { port: number; state: string } | null {
+  if (typeof returnTo !== "string" || !returnTo.startsWith(DESKTOP_BRIDGE_PATH)) return null;
+  try {
+    const parsed = new URL(returnTo, "https://account-manager.invalid");
+    if (parsed.pathname !== DESKTOP_BRIDGE_PATH) return null;
+    const port = parseInt(parsed.searchParams.get("port") || "", 10);
+    const state = parsed.searchParams.get("state")?.trim() || "";
+    if (isNaN(port) || port < 1024 || port > 65535) return null;
+    if (!state || !/^[a-zA-Z0-9_-]{8,128}$/.test(state)) return null;
+    return { port, state };
+  } catch {
+    return null;
+  }
+}
+
 function encryptionKey(): Buffer {
   return crypto.createHash("sha256").update(getWebSessionSecret(), "utf8").digest();
 }

@@ -126,7 +126,9 @@ export class AuthService {
   }
 
   /**
-   * Google OAuth Flow with Loopback Listener and PKCE (RFC 8252)
+   * Google OAuth Flow via Web Bridge (Option A)
+   * Opens the system browser to the Web Portal OAuth bridge, which authenticates
+   * the user via Google and redirects the authenticated token back to the local loopback listener.
    */
   async startGoogleLogin(): Promise<UserEntity> {
     if (this.activeLoopbackServer) {
@@ -136,7 +138,6 @@ export class AuthService {
 
     const state = AuthService.generateRandomString(16);
     const codeVerifier = AuthService.generateCodeVerifier();
-    const codeChallenge = AuthService.generateCodeChallenge(codeVerifier);
 
     return new Promise((resolve, reject) => {
       let resolved = false;
@@ -150,13 +151,14 @@ export class AuthService {
           }
 
           const urlObj = new URL(req.url, `http://127.0.0.1:${(server.address() as any).port}`);
+          const returnedToken = urlObj.searchParams.get("token");
           const returnedCode = urlObj.searchParams.get("code");
           const returnedState = urlObj.searchParams.get("state");
           const error = urlObj.searchParams.get("error");
 
           if (error) {
             res.writeHead(400, { "Content-Type": "text/html" });
-            res.end(this.renderAuthResultHtml("Authentication Cancelled", "You closed or denied Google authorization.", false));
+            res.end(this.renderAuthResultHtml("Authentication Cancelled", `Login was cancelled or failed (${error}).`, false));
             cleanup();
             reject(new Error(`Google authentication error: ${error}`));
             return;
@@ -170,26 +172,41 @@ export class AuthService {
             return;
           }
 
-          if (!returnedCode) {
+          if (!returnedToken && !returnedCode) {
             res.writeHead(400, { "Content-Type": "text/html" });
-            res.end(this.renderAuthResultHtml("Missing Authorization Code", "No authorization code returned from Google.", false));
+            res.end(this.renderAuthResultHtml("Missing Authentication Data", "Neither session token nor authorization code returned.", false));
             cleanup();
-            reject(new Error("No authorization code provided."));
+            reject(new Error("No session token or authorization code provided."));
             return;
           }
 
-          const redirectUri = `http://127.0.0.1:${(server.address() as any).port}/callback`;
+          let authenticatedUser: UserEntity;
+          let sessionToken: string;
 
-          // Exchange auth code with server platform
-          const authResult = await apiClient.exchangeGoogleAuth(returnedCode, codeVerifier, redirectUri);
-          this.saveSessionToDisk(authResult.token, authResult.user);
+          if (returnedToken) {
+            sessionToken = returnedToken;
+            apiClient.setToken(returnedToken);
+            const user = await apiClient.fetchCurrentUser();
+            if (!user) {
+              throw new Error("Failed to load user profile with session token.");
+            }
+            authenticatedUser = user;
+          } else {
+            // Fallback for direct code exchange
+            const redirectUri = `http://127.0.0.1:${(server.address() as any).port}/callback`;
+            const authResult = await apiClient.exchangeGoogleAuth(returnedCode!, codeVerifier, redirectUri);
+            authenticatedUser = authResult.user;
+            sessionToken = authResult.token;
+          }
+
+          this.saveSessionToDisk(sessionToken, authenticatedUser);
 
           res.writeHead(200, { "Content-Type": "text/html" });
-          res.end(this.renderAuthResultHtml("Login Successful!", `Welcome, ${authResult.user.display_name}. You can close this tab and return to Account Manager.`, true));
+          res.end(this.renderAuthResultHtml("Login Successful!", `Welcome, ${authenticatedUser.display_name}. You can close this tab and return to Account Manager.`, true));
 
           resolved = true;
           cleanup();
-          resolve(authResult.user);
+          resolve(authenticatedUser);
         } catch (err: any) {
           res.writeHead(500, { "Content-Type": "text/html" });
           res.end(this.renderAuthResultHtml("Login Error", err.message || "Failed to complete authentication.", false));
@@ -216,31 +233,15 @@ export class AuthService {
       server.listen(0, "127.0.0.1", async () => {
         this.activeLoopbackServer = server;
         const port = (server.address() as any).port;
-        const redirectUri = `http://127.0.0.1:${port}/callback`;
 
         try {
-          const config = await apiClient.fetchGoogleOAuthConfig();
-          if (!config.client_id) {
-            cleanup();
-            reject(new Error("Google OAuth client ID is not configured in the online platform."));
-            return;
-          }
+          const apiBaseUrl = apiClient.getBaseUrl();
+          const bridgeStartUrl = new URL(`${apiBaseUrl}/web-auth/desktop/start`);
+          bridgeStartUrl.searchParams.set("port", String(port));
+          bridgeStartUrl.searchParams.set("state", state);
 
-          const params = new URLSearchParams({
-            client_id: config.client_id,
-            redirect_uri: redirectUri,
-            response_type: "code",
-            scope: config.scopes.join(" ") || "openid email profile",
-            state: state,
-            code_challenge: codeChallenge,
-            code_challenge_method: "S256",
-            access_type: "online",
-            prompt: "select_account",
-          });
-
-          const authUrl = `${config.auth_endpoint}?${params.toString()}`;
-          console.log("[authService] opening Google OAuth in system browser...");
-          shell.openExternal(authUrl);
+          console.log("[authService] opening Web Bridge Google Login in system browser...");
+          await shell.openExternal(bridgeStartUrl.toString());
         } catch (e: any) {
           cleanup();
           reject(e);

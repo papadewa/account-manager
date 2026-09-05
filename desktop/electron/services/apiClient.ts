@@ -119,6 +119,10 @@ export class ApiClient {
     this.baseUrl = url.replace(/\/$/, "");
   }
 
+  getBaseUrl(): string {
+    return this.baseUrl;
+  }
+
   setToken(token: string | null): void {
     this.token = token;
     if (!token) this.authenticatedUserId = null;

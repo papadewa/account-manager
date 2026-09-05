@@ -11,11 +11,14 @@ import {
 import { UserRepository } from "../repositories/userRepository.js";
 import { WebOAuthStateRepository } from "../repositories/webOAuthStateRepository.js";
 import { WebSessionRepository } from "../repositories/webSessionRepository.js";
+import { generateToken } from "../middleware/auth.js";
 import {
   DefaultGoogleWebAuthProvider,
   getGoogleWebAuthConfig,
   GoogleWebAuthProvider,
   GoogleWebAuthStateService,
+  buildDesktopBridgeReturnTo,
+  parseDesktopBridgeReturnTo,
 } from "../services/googleWebAuthService.js";
 import { WEB_SESSION_IDLE_TIMEOUT_MS, WebSessionService } from "../services/webSessionService.js";
 
@@ -71,9 +74,24 @@ export function createWebAuthRoutes(
     }
   });
 
+  router.get("/desktop/start", authRateLimit, async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const port = parseInt(String(req.query.port || ""), 10);
+      const state = typeof req.query.state === "string" ? req.query.state.trim() : "";
+      const returnTo = buildDesktopBridgeReturnTo(port, state);
+      const request = await stateService.createAuthorizationRequest(returnTo);
+      res.redirect(302, request.authorizationUrl);
+    } catch (error) {
+      next(error);
+    }
+  });
+
   router.get("/google/callback", authRateLimit, async (req: Request, res: Response) => {
+    let desktopBridge: { port: number; state: string } | null = null;
     try {
       const consumed = await stateService.consumeState(typeof req.query.state === "string" ? req.query.state : undefined);
+      desktopBridge = parseDesktopBridgeReturnTo(consumed.returnTo);
+
       const code = typeof req.query.code === "string" ? req.query.code : "";
       if (!code) throw new AppError(400, "OAUTH_CODE_REQUIRED", "OAuth authorization code is required.");
       const config = getGoogleWebAuthConfig();
@@ -84,7 +102,7 @@ export function createWebAuthRoutes(
         redirectUri: config.redirectUri,
       });
 
-      const result = db.transaction((): { issued: ReturnType<WebSessionService["issue"]>; blockedCode?: never } | { issued?: never; blockedCode: "USER_SUSPENDED" | "USER_DISABLED" } => {
+      const result = db.transaction((): { user: ReturnType<UserRepository["findById"]>; issued: ReturnType<WebSessionService["issue"]>; blockedCode?: never } | { user?: never; issued?: never; blockedCode: "USER_SUSPENDED" | "USER_DISABLED" } => {
         const user = users.upsertGoogleUser(identity.sub, identity.email, identity.displayName, identity.avatarUrl);
         const currentUser = users.findById(user.id)!;
         if (currentUser.status === "SUSPENDED") {
@@ -95,7 +113,7 @@ export function createWebAuthRoutes(
           sessions.revokeAllForUser(currentUser.id, Date.now());
           return { blockedCode: "USER_DISABLED" };
         }
-        return { issued: sessionService.issue(currentUser.id) };
+        return { user: currentUser, issued: sessionService.issue(currentUser.id) };
       })();
 
       if (result.blockedCode === "USER_SUSPENDED") {
@@ -104,14 +122,28 @@ export function createWebAuthRoutes(
       if (result.blockedCode === "USER_DISABLED") {
         throw new AppError(403, result.blockedCode, "User account is disabled.");
       }
-      if (!result.issued) {
+      if (!result.issued || !result.user) {
         throw new AppError(500, "WEB_SESSION_ISSUE_FAILED", "Web session could not be created.");
       }
 
       setWebSessionCookie(res, result.issued.token);
+
+      if (desktopBridge) {
+        const desktopToken = generateToken({
+          id: result.user.id,
+          email: result.user.email,
+          role: result.user.role,
+          status: result.user.status,
+        });
+        return res.redirect(303, `http://127.0.0.1:${desktopBridge.port}/callback?token=${encodeURIComponent(desktopToken)}&state=${encodeURIComponent(desktopBridge.state)}`);
+      }
+
       res.redirect(303, consumed.returnTo);
     } catch (error) {
       console.error("[web-auth] Google OAuth callback error (sqlite):", error);
+      if (desktopBridge) {
+        return res.redirect(303, `http://127.0.0.1:${desktopBridge.port}/callback?error=${encodeURIComponent(callbackFailureCode(error))}&state=${encodeURIComponent(desktopBridge.state)}`);
+      }
       res.redirect(303, `/login?auth_error=${encodeURIComponent(callbackFailureCode(error))}`);
     }
   });
