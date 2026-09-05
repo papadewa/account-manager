@@ -28,7 +28,6 @@ RUN npm ci
 COPY --from=builder /app/web/public/dist ./web/public/dist
 COPY --from=builder /app/web/server ./web/server
 COPY --from=builder /app/shared ./shared
-COPY --from=builder /app/tsconfig.json ./tsconfig.json
 
 ENV NODE_ENV=production
 ENV PORT=10000
