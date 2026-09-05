@@ -1,0 +1,65 @@
+@import url('https://fonts.googleapis.com/css2?family=Poppins:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500&display=swap');
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+* { scrollbar-width: thin; scrollbar-color: rgba(212,175,55,0.25) transparent; }
+::-webkit-scrollbar { width:6px; height:6px; }
+::-webkit-scrollbar-thumb { background: rgba(212,175,55,0.25); border-radius:999px; }
+::-webkit-scrollbar-thumb:hover { background: rgba(212,175,55,0.45); }
+::-webkit-scrollbar-track { background: transparent; }
+.drag-window { -webkit-app-region: drag; }
+.no-drag { -webkit-app-region: no-drag; }
+
+/* Brand Typography & Gradients */
+.brand-gold {
+  background: linear-gradient(135deg, #F5D77F 0%, #D4AF37 50%, #AA8022 100%);
+  -webkit-background-clip: text;
+  -webkit-text-fill-color: transparent;
+}
+
+.gold-border-glow {
+  box-shadow: 0 0 20px rgba(212, 175, 55, 0.15), inset 0 1px 1px rgba(212, 175, 55, 0.2);
+}
+
+.gold-btn-gradient {
+  background: linear-gradient(135deg, #E5C45A 0%, #D4AF37 50%, #8B5E3C 100%);
+  color: #0F0E0D;
+  font-weight: 600;
+  transition: all 0.2s ease;
+}
+.gold-btn-gradient:hover {
+  filter: brightness(1.1);
+  box-shadow: 0 0 24px rgba(212, 175, 55, 0.35);
+}
+
+/* Batik subtle patterns - Parang/Kawung 3-5% */
+.batik-corner {
+  position: relative;
+  overflow: hidden;
+}
+.batik-corner::after {
+  content: "";
+  position: absolute;
+  bottom: 0; right: 0;
+  width: 140px; height: 140px;
+  opacity: 0.05;
+  pointer-events: none;
+  background-image: url("data:image/svg+xml,%3Csvg width='140' height='140' viewBox='0 0 140 140' xmlns='http://www.w3.org/2000/svg'%3E%3Cpath d='M0 70 Q 17.5 17.5 35 70 T 70 70 T 105 70 T 140 70' stroke='%23D4AF37' stroke-width='1.2' fill='none' opacity='0.7'/%3E%3Cpath d='M0 35 Q 17.5 52.5 35 35 T 70 35 T 105 35 T 140 35' stroke='%23D4AF37' stroke-width='0.8' fill='none' opacity='0.5'/%3E%3Cpath d='M0 105 Q 17.5 122.5 35 105 T 70 105 T 105 105 T 140 105' stroke='%23D4AF37' stroke-width='0.8' fill='none' opacity='0.5'/%3E%3Ccircle cx='35' cy='70' r='3.5' fill='%23D4AF37' opacity='0.4'/%3E%3Ccircle cx='105' cy='70' r='3.5' fill='%23D4AF37' opacity='0.4'/%3E%3C/svg%3E");
+  background-size: 140px 140px;
+}
+.batik-header {
+  position: relative;
+}
+.batik-header::before {
+  content: "";
+  position: absolute;
+  top: 0; left: 0; right: 0;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, rgba(212,175,55,0.3) 20%, rgba(212,175,55,0.3) 80%, transparent);
+  pointer-events: none;
+}
+.gold-separator {
+  height: 1px;
+  background: linear-gradient(90deg, transparent, rgba(212,175,55,0.3), transparent);
+}

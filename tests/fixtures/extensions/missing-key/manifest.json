@@ -1,0 +1,15 @@
+{
+  "manifest_version": 2,
+  "name": "Test Missing Key Extension",
+  "version": "1.0.0",
+  "description": "A valid extension without a manifest key, generating an ID stability warning.",
+  "permissions": [
+    "storage"
+  ],
+  "content_scripts": [
+    {
+      "matches": ["https://*.example.com/*"],
+      "js": ["content.js"]
+    }
+  ]
+}

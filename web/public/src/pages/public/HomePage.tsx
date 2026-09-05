@@ -1,0 +1,101 @@
+import { ArrowRight, Check, Download, Laptop, Server, ShieldCheck } from "lucide-react";
+import { useCallback } from "react";
+import { Link } from "../../app/router";
+import { api } from "../../api/client";
+import { useApiData } from "../../hooks/useApiData";
+import { usePageMeta } from "../../hooks/usePageMeta";
+import { homeContent as copy } from "../../content/homeContent";
+import { pricingContent, pricingText } from "../../content/pricingContent";
+import { faqContent } from "../../content/faqContent";
+import { featuresContent } from "../../content/featuresContent";
+import { MarketingVisual, WorkflowImage } from "../../components/MarketingVisual";
+import { formatRupiah } from "../../utils/format";
+import "../../marketing.css";
+
+export function HomePage() {
+  usePageMeta("Home", copy.hero.description);
+  const loader = useCallback(() => api.plans(), []);
+  const { data, loading, error, retry } = useApiData(loader);
+  // Suppress stale values during retry/failure. Marketing never supplies fallback prices.
+  const plans = !loading && !error ? data : null;
+  const free = plans?.find(plan => plan.product_code === "FREE");
+  const monthly = plans?.find(plan => plan.product_code === "PRO_MONTHLY");
+  const freeValues = free ? Object.fromEntries(Object.entries({ ...free.limits, devices: free.activation_limit }).map(([key, value]) => [key, value === null ? copy.data.unlimited : value])) : {};
+  const unavailable = <div className="marketing-data-state" role="status"><p>{loading ? copy.data.loading : copy.data.unavailable}</p>{!loading && <button className="button button-secondary button-small" onClick={() => void retry()}>{copy.data.retry}</button>}</div>;
+  return <div className="marketing-home">
+    <section className="marketing-hero section" data-section="hero">
+      <div className="hero-copy">
+        <span className="eyebrow">{copy.hero.eyebrow}</span>
+        <h1>{copy.hero.heading}<br /><span>{copy.hero.emphasis}</span></h1>
+        <p className="hero-description">{copy.hero.description}</p><p className="hero-support">{copy.hero.support}</p>
+        <div className="hero-actions"><Link to="/download" className="button"><Download size={18} aria-hidden="true" />{copy.hero.primaryCta}</Link><a href="#cara-kerja" className="button button-secondary">{copy.hero.secondaryCta}<ArrowRight size={18} aria-hidden="true" /></a></div>
+        <p className="hero-microcopy">{copy.hero.microcopy}</p>
+      </div>
+      <MarketingVisual id="PRODUCT_HERO" />
+    </section>
+
+    <section className="section narrative-section" data-section="problem">
+      <header className="narrative-heading"><span className="eyebrow">{copy.problem.eyebrow}</span><h2>{copy.problem.heading}</h2><p>{copy.problem.description}</p></header>
+      <div className="problem-grid">{copy.problem.items.map((item, i) => <article key={item.title}><span className="step-number" aria-hidden="true">0{i + 1}</span><h3>{item.title}</h3><p>{item.text}</p></article>)}</div>
+    </section>
+
+    <section className="section narrative-section reframe-section" data-section="reframe"><span className="eyebrow">{copy.reframe.eyebrow}</span><h2>{copy.reframe.heading}</h2><p>{copy.reframe.description}</p></section>
+
+    <section className="section narrative-section" data-section="transformation">
+      <header className="narrative-heading"><span className="eyebrow">{copy.transformation.eyebrow}</span><h2>{copy.transformation.heading}</h2></header>
+      <MarketingVisual id="WORKFLOW_BEFORE_AFTER"><div className="transformation-grid"><article className="before-panel"><h3>{copy.transformation.beforeLabel}</h3><WorkflowImage side="before" /><ul>{copy.transformation.before.map(text => <li key={text}><span aria-hidden="true">—</span>{text}</li>)}</ul></article><article className="after-panel"><h3>{copy.transformation.afterLabel}</h3><WorkflowImage side="after" /><ul>{copy.transformation.after.map(text => <li key={text}><Check size={18} aria-hidden="true" />{text}</li>)}</ul></article></div></MarketingVisual>
+    </section>
+
+    <section id="cara-kerja" className="section narrative-section" data-section="overview" tabIndex={-1}>
+      <header className="narrative-heading"><span className="eyebrow">{copy.overview.eyebrow}</span><h2>{copy.overview.heading}</h2><p>{copy.overview.description}</p></header>
+      <MarketingVisual id="MAIN_PRODUCT_OVERVIEW" />
+    </section>
+
+    <section className="section narrative-section" data-section="capabilities">
+      <header className="narrative-heading"><span className="eyebrow">{copy.capabilities.eyebrow}</span><h2>{copy.capabilities.heading}</h2></header>
+      <div className="capability-grid">{featuresContent.items.map((item, i) => <article key={item.id}><span className="step-number" aria-hidden="true">0{i + 1}</span><h3>{item.title}</h3><p>{item.detail}</p>{item.id === "presets" && <MarketingVisual id="PRESET_DEMO" />}{item.id === "extensions" && <MarketingVisual id="EXTENSION_DEMO" />}</article>)}</div>
+    </section>
+
+    <section className="section narrative-section free-section" data-section="free">
+      <div><span className="eyebrow">{copy.free.eyebrow}</span><h2>{copy.free.heading}</h2><p>{copy.free.description}</p><Link to="/download" className="button"><Download size={18} aria-hidden="true" />{copy.free.cta}</Link><p className="small-note">{copy.free.note}</p></div>
+      <div className="free-offer"><h3>{copy.free.label}</h3>{free ? <><strong className="free-price">{formatRupiah(free.current_price)}</strong><ul>{copy.free.features.map(template => <li key={template}><Check size={18} aria-hidden="true" />{pricingText(template, freeValues)}</li>)}</ul></> : unavailable}</div>
+    </section>
+
+    <section className="section narrative-section" data-section="growth">
+      <header className="narrative-heading"><span className="eyebrow">{copy.growth.eyebrow}</span><h2>{copy.growth.heading}</h2><p>{copy.growth.description}</p></header>
+      <ol className="growth-path">{copy.growth.steps.map((text, i) => <li key={text}><span aria-hidden="true">0{i + 1}</span><strong>{text}</strong></li>)}</ol>
+      <Link to="/pricing" className="text-cta">{copy.growth.cta}<ArrowRight size={18} aria-hidden="true" /></Link>
+    </section>
+
+    <section className="section narrative-section coffee-section" data-section="coffee">
+      <div><span className="eyebrow">{copy.coffee.eyebrow}</span><h2>{copy.coffee.heading}</h2><p>{copy.coffee.mainCopy}</p><p>{copy.coffee.supportingCopy}</p><p className="coffee-microcopy">{copy.coffee.microcopy}</p><Link to="/pricing" className="text-cta">{copy.coffee.ctaLabel}<ArrowRight size={18} aria-hidden="true" /></Link></div>
+      <MarketingVisual id={copy.coffee.illustrationId} />
+    </section>
+
+    <section className="section narrative-section price-preview" data-section="pricing">
+      <div><span className="eyebrow">{copy.pricing.eyebrow}</span><h2>{copy.pricing.heading}</h2><p>{copy.pricing.note}</p></div>
+      <div>{monthly ? <><span>{copy.pricing.from}</span><p className="preview-price"><strong>{formatRupiah(monthly.current_price)}</strong> {pricingContent.labels.periods[monthly.billing_cycle ?? "LIFETIME"]}</p>{monthly.pricing_mode === "FOUNDER" && <p className="preview-founder">{pricingContent.founder.title}</p>}</> : unavailable}<Link to="/pricing" className="button button-secondary">{copy.pricing.cta}<ArrowRight size={18} aria-hidden="true" /></Link></div>
+    </section>
+
+    <section className="section narrative-section" data-section="privacy">
+      <header className="narrative-heading"><span className="eyebrow">{copy.privacy.eyebrow}</span><h2>{copy.privacy.heading}</h2></header>
+      <div className="privacy-diagram"><article><Laptop aria-hidden="true" /><h3>{copy.privacy.localTitle}</h3><ul>{copy.privacy.local.map(text => <li key={text}>{text}</li>)}</ul></article><article><Server aria-hidden="true" /><h3>{copy.privacy.serverTitle}</h3><ul>{copy.privacy.server.map(text => <li key={text}>{text}</li>)}</ul></article></div>
+      <p className="privacy-note"><ShieldCheck size={22} aria-hidden="true" />{copy.privacy.note}</p><p className="privacy-support">{copy.privacy.support}</p>
+    </section>
+
+    <section className="section narrative-section proof-section" data-section="proof">
+      <header className="narrative-heading"><span className="eyebrow">{copy.proof.eyebrow}</span><h2>{copy.proof.heading}</h2><p>{copy.proof.description}</p></header>
+      <ul className="product-proof-list">{copy.proof.items.map(text => <li key={text}><Check size={16} aria-hidden="true" />{text}</li>)}</ul>
+    </section>
+
+    {/* Deliberately inactive. Genuine, consented proof is a prerequisite for publishing. */}
+    <section data-section="social" hidden><h2>{copy.social.heading}</h2><p>{copy.social.description}</p><MarketingVisual id="SOCIAL_PROOF" /></section>
+
+    <section className="section narrative-section faq-section" data-section="faq">
+      <header className="narrative-heading"><span className="eyebrow">{copy.faq.eyebrow}</span><h2>{copy.faq.heading}</h2></header>
+      <div>{faqContent.map(item => <details key={item.question}><summary>{item.question}</summary><p>{!monthly && item.unavailableAnswer ? item.unavailableAnswer : pricingText(item.answer, { proDevices: monthly?.activation_limit ?? copy.data.unknown })}</p></details>)}</div>
+    </section>
+
+    <section className="section narrative-section closing-section" data-section="final"><span className="eyebrow">{copy.final.eyebrow}</span><h2>{copy.final.heading}</h2><p>{copy.final.description}</p><div className="hero-actions"><Link to="/download" className="button">{copy.final.primaryCta}</Link><Link to="/pricing" className="button button-secondary">{copy.final.secondaryCta}</Link></div></section>
+  </div>;
+}

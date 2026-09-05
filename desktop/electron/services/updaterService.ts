@@ -1,0 +1,461 @@
+import crypto from "crypto";
+import fs from "fs";
+import os from "os";
+import path from "path";
+
+export type UpdateStatus = "IDLE" | "CHECKING" | "NO_UPDATE" | "AVAILABLE" | "DOWNLOADING" | "VERIFYING" | "READY" | "APPLYING" | "FAILED";
+
+export interface UpdateState {
+  status: UpdateStatus;
+  currentVersion: string;
+  latestVersion: string;
+  mandatory: boolean;
+  updateAvailable: boolean;
+  progress: number;
+  releaseNotes: string[];
+  error: string | null;
+  downloadUrl: string;
+  packageHash: string;
+  verified: boolean;
+  lastCheckedAt: number | null;
+}
+
+export function createInitialUpdateState(currentVersion: string = "0.0.0"): UpdateState {
+  return {
+    status: "IDLE",
+    currentVersion,
+    latestVersion: currentVersion,
+    mandatory: false,
+    updateAvailable: false,
+    progress: 0,
+    releaseNotes: [],
+    error: null,
+    downloadUrl: "",
+    packageHash: "",
+    verified: false,
+    lastCheckedAt: null,
+  };
+}
+
+export function transitionUpdateState(current: UpdateState, patch: Partial<UpdateState>): UpdateState {
+  return {
+    ...current,
+    ...patch,
+    updateAvailable: patch.updateAvailable ?? current.updateAvailable,
+  };
+}
+
+export function compareSemver(vA: string, vB: string): number {
+  const normalize = (value: string): number[] => {
+    const match = String(value || "0").replace(/^v/i, "").match(/\d+/g) || [];
+    return match.length ? match.map((n) => parseInt(n, 10) || 0) : [0];
+  };
+
+  const a = normalize(vA);
+  const b = normalize(vB);
+  const max = Math.max(a.length, b.length);
+
+  for (let i = 0; i < max; i++) {
+    const ai = a[i] ?? 0;
+    const bi = b[i] ?? 0;
+    if (ai > bi) return 1;
+    if (ai < bi) return -1;
+  }
+
+  return 0;
+}
+
+export function isNewerVersion(installedVersion: string, candidateVersion: string): boolean {
+  if (!installedVersion || !candidateVersion) return false;
+  return compareSemver(candidateVersion, installedVersion) > 0;
+}
+
+export async function computeSha256(input: Buffer | string): Promise<string> {
+  const buffer = Buffer.isBuffer(input) ? input : Buffer.from(input);
+  return crypto.createHash("sha256").update(buffer).digest("hex");
+}
+
+export function verifyUpdateSignature(data: Buffer | string, signature: Buffer | string, publicKeyPem: string): boolean {
+  try {
+    if (!publicKeyPem || !signature) return false;
+    const key = crypto.createPublicKey(publicKeyPem);
+    const payload = Buffer.isBuffer(data) ? data : Buffer.from(data);
+    const sig = Buffer.isBuffer(signature) ? signature : Buffer.from(signature, "base64");
+    return crypto.verify(null, payload, key, sig);
+  } catch {
+    return false;
+  }
+}
+
+export function isValidManifestForPlatform(
+  manifest: any,
+  installedVersion: string,
+  platform: string,
+  architecture: string,
+): boolean {
+  if (!manifest || typeof manifest !== "object") return false;
+  if (!manifest.latest_version || !manifest.download_url || !manifest.package_hash || !manifest.signature) return false;
+  if (typeof manifest.download_url !== "string" || !manifest.download_url.startsWith("https://")) return false;
+  if (manifest.platform && String(manifest.platform).toLowerCase() !== String(platform).toLowerCase()) return false;
+  if (manifest.architecture && String(manifest.architecture).toLowerCase() !== String(architecture).toLowerCase()) return false;
+  if (!/^https?:\/\//.test(manifest.download_url)) return false;
+  if (manifest.package_hash.length !== 64 || !/^[a-f0-9]+$/i.test(manifest.package_hash)) return false;
+  if (!manifest.signing_key_id || !manifest.signature_algorithm) return false;
+  if (!/^(ed25519|ECDSA|RSA)$/i.test(String(manifest.signature_algorithm))) return false;
+  const latestVersion = String(manifest.latest_version || "");
+  if (!latestVersion || compareSemver(latestVersion, installedVersion) <= 0) return false;
+  const currentVersion = String(manifest.current_version || installedVersion || "");
+  if (currentVersion && compareSemver(currentVersion, installedVersion) > 0) return false;
+  return true;
+}
+
+export function validateArchiveEntryPath(entry: string): boolean {
+  if (!entry || typeof entry !== "string") return false;
+  const normalized = entry.replace(/\\/g, "/").trim();
+  if (!normalized || normalized === "/" || normalized.startsWith("/") || /^[A-Za-z]:\//.test(normalized)) return false;
+  if (normalized.includes("..")) return false;
+  if (normalized.includes("\\")) return false;
+  if (normalized.startsWith("./") || normalized.startsWith("../")) return false;
+  return true;
+}
+
+export function isSafeTargetPath(applicationRoot: string, dataRoot: string, candidate: string): boolean {
+  const safeRoot = path.resolve(applicationRoot);
+  const userDataRoot = path.resolve(dataRoot);
+  const resolved = path.resolve(candidate);
+
+  if (resolved === safeRoot || resolved.startsWith(safeRoot + path.sep)) {
+    return !resolved.startsWith(userDataRoot + path.sep) && resolved !== userDataRoot;
+  }
+
+  return false;
+}
+
+export interface UpdateCheckResult {
+  update_available: boolean;
+  current_version: string;
+  latest_version: string;
+  mandatory: boolean;
+  download_url: string;
+  package_hash: string;
+  release_notes: string[];
+  published_at: number;
+  signature?: string;
+  signing_key_id?: string;
+  signature_algorithm?: string;
+  platform?: string;
+  architecture?: string;
+  channel?: string;
+}
+
+export class PortableUpdateManager {
+  private state: UpdateState;
+  private activeCheck: Promise<UpdateCheckResult> | null = null;
+  private activeDownload: Promise<void> | null = null;
+  private lastManifest: UpdateCheckResult | null = null;
+  private verifiedPackagePath: string | null = null;
+  private readonly stageRoot: string;
+  private readonly publicKeyPathCandidates: string[];
+
+  constructor(private readonly app: { getVersion(): string; getAppPath(): string; quit(): void; relaunch(): void; }, private readonly platform: string = process.platform, private readonly architecture: string = process.arch) {
+    this.state = createInitialUpdateState(this.app.getVersion());
+    this.stageRoot = path.join(os.tmpdir(), "account-manager-updates");
+    this.publicKeyPathCandidates = [
+      path.join(process.resourcesPath || "", "build", "update-public-key.pem"),
+      path.join(process.resourcesPath || "", "update-public-key.pem"),
+      path.join(process.resourcesPath || "", "resources", "update-public-key.pem"),
+      path.join(this.app.getAppPath(), "desktop", "resources", "update-public-key.pem"),
+      path.join(this.app.getAppPath(), "desktop", "build", "update-public-key.pem"),
+      path.join(this.app.getAppPath(), "desktop", "electron", "update-public-key.pem"),
+      path.join(this.app.getAppPath(), "dist-electron", "desktop", "resources", "update-public-key.pem"),
+      path.join(this.app.getAppPath(), "build", "update-public-key.pem"),
+      path.join(this.app.getAppPath(), "resources", "update-public-key.pem"),
+      path.join(this.app.getAppPath(), "update-public-key.pem"),
+      path.join(process.cwd(), "desktop", "resources", "update-public-key.pem"),
+      path.join(process.cwd(), "desktop", "build", "update-public-key.pem"),
+      path.join(process.cwd(), "resources", "update-public-key.pem"),
+      path.join(process.cwd(), "update-public-key.pem"),
+    ];
+  }
+
+  getState(): UpdateState {
+    return { ...this.state };
+  }
+
+  getPublicKey(): string {
+    for (const candidate of this.publicKeyPathCandidates) {
+      try {
+        if (candidate && fs.existsSync(candidate)) {
+          return fs.readFileSync(candidate, "utf-8");
+        }
+      } catch {
+        // continue to next candidate
+      }
+    }
+
+    return "";
+  }
+
+  private sanitizeResult(manifest: any, installedVersion: string): UpdateCheckResult {
+    const notes = Array.isArray(manifest?.release_notes)
+      ? manifest.release_notes.map((item: any) => String(item || "")).filter(Boolean)
+      : typeof manifest?.release_notes === "string"
+        ? manifest.release_notes.split(/\n+/).map((line: string) => line.trim()).filter(Boolean)
+        : [];
+
+    return {
+      update_available: Boolean(manifest?.update_available) && isNewerVersion(installedVersion, String(manifest?.latest_version || installedVersion)),
+      current_version: String(manifest?.current_version || installedVersion),
+      latest_version: String(manifest?.latest_version || installedVersion),
+      mandatory: Boolean(manifest?.mandatory),
+      download_url: String(manifest?.download_url || ""),
+      package_hash: String(manifest?.package_hash || ""),
+      release_notes: notes,
+      published_at: Number(manifest?.published_at || Date.now()),
+      signature: manifest?.signature || "",
+      signing_key_id: manifest?.signing_key_id || "embedded-public-key",
+      signature_algorithm: manifest?.signature_algorithm || "ed25519",
+      platform: String(manifest?.platform || this.platform),
+      architecture: String(manifest?.architecture || this.architecture),
+      channel: String(manifest?.channel || "STABLE"),
+    };
+  }
+
+  async checkForUpdates(currentVersionOverride?: string, options: { silent?: boolean } = {}): Promise<UpdateCheckResult> {
+    if (this.activeCheck) return this.activeCheck;
+    this.activeCheck = this.performUpdateCheck(currentVersionOverride, options);
+    try {
+      return await this.activeCheck;
+    } finally {
+      this.activeCheck = null;
+    }
+  }
+
+  private async performUpdateCheck(currentVersionOverride?: string, options: { silent?: boolean } = {}): Promise<UpdateCheckResult> {
+    const installedVersion = (currentVersionOverride || this.app.getVersion() || "0.0.0").trim() || "0.0.0";
+    this.state = transitionUpdateState(this.state, {
+      status: "CHECKING",
+      currentVersion: installedVersion,
+      latestVersion: installedVersion,
+      updateAvailable: false,
+      error: null,
+      progress: 0,
+    });
+
+    try {
+      const apiUrl = process.env.ONLINE_API_URL || "http://localhost:4000/api/v1";
+      const url = `${apiUrl}/updates/check?version=${encodeURIComponent(installedVersion)}&platform=${encodeURIComponent(this.platform)}&architecture=${encodeURIComponent(this.architecture)}&channel=STABLE`;
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 2000);
+      let response: Response;
+      try {
+        response = await fetch(url, { method: "GET", headers: { "Content-Type": "application/json" }, signal: controller.signal });
+      } finally {
+        clearTimeout(timeoutId);
+      }
+      if (!response.ok) {
+        throw new Error(`Update check failed: ${response.status}`);
+      }
+
+      const payload: any = await response.json();
+      const manifest = this.sanitizeResult(payload?.data || payload || {}, installedVersion);
+      const isValid = isValidManifestForPlatform(manifest, installedVersion, this.platform, this.architecture);
+      const updateAvailable = Boolean(manifest.update_available) && isValid && isNewerVersion(installedVersion, manifest.latest_version);
+
+      this.lastManifest = manifest;
+      this.state = transitionUpdateState(this.state, {
+        status: updateAvailable ? "AVAILABLE" : "NO_UPDATE",
+        currentVersion: installedVersion,
+        latestVersion: manifest.latest_version || installedVersion,
+        mandatory: Boolean(manifest.mandatory),
+        updateAvailable,
+        releaseNotes: manifest.release_notes || [],
+        error: null,
+        downloadUrl: manifest.download_url || "",
+        packageHash: manifest.package_hash || "",
+        lastCheckedAt: Date.now(),
+      });
+
+      return manifest;
+    } catch (error: any) {
+      const message = error?.message || "Unable to check for updates.";
+      this.state = transitionUpdateState(this.state, {
+        status: "FAILED",
+        currentVersion: installedVersion,
+        latestVersion: installedVersion,
+        updateAvailable: false,
+        error: options.silent ? null : message,
+      });
+      return {
+        update_available: false,
+        current_version: installedVersion,
+        latest_version: installedVersion,
+        mandatory: false,
+        download_url: "",
+        package_hash: "",
+        release_notes: [],
+        published_at: Date.now(),
+      };
+    }
+  }
+
+  async downloadUpdate(): Promise<{ ok: boolean; filePath?: string; error?: string }> {
+    if (this.activeDownload) {
+      return { ok: false, error: "A download is already in progress." };
+    }
+
+    const manifest: UpdateCheckResult = this.lastManifest || {
+      update_available: this.state.updateAvailable,
+      current_version: this.state.currentVersion,
+      latest_version: this.state.latestVersion,
+      mandatory: this.state.mandatory,
+      download_url: this.state.downloadUrl,
+      package_hash: this.state.packageHash,
+      release_notes: this.state.releaseNotes,
+      published_at: Date.now(),
+      signature: "",
+      signing_key_id: "embedded-public-key",
+      signature_algorithm: "ed25519",
+    };
+    if (!manifest.download_url || !manifest.package_hash) {
+      return { ok: false, error: "No update package available." };
+    }
+
+    const installedVersion = this.state.currentVersion || this.app.getVersion();
+    if (!isNewerVersion(installedVersion, manifest.latest_version || installedVersion)) {
+      return { ok: false, error: "Update version is not newer than the installed app." };
+    }
+
+    const safeId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    const stageDir = path.join(this.stageRoot, safeId);
+    const filePath = path.join(stageDir, "update-package.zip");
+    fs.mkdirSync(stageDir, { recursive: true });
+
+    this.activeDownload = (async () => {
+      try {
+        this.state = transitionUpdateState(this.state, {
+          status: "DOWNLOADING",
+          progress: 0,
+          error: null,
+          downloadUrl: manifest.download_url,
+          packageHash: manifest.package_hash,
+        });
+        this.verifiedPackagePath = filePath;
+
+        const response = await fetch(manifest.download_url, { method: "GET" });
+        if (!response.ok || !response.body) {
+          throw new Error("Download request failed.");
+        }
+
+        const length = Number(response.headers.get("content-length") || "0");
+        const writer = fs.createWriteStream(filePath);
+        const reader = response.body as any;
+        let downloaded = 0;
+
+        await new Promise<void>((resolve, reject) => {
+          reader.on("data", (chunk: Buffer) => {
+            downloaded += Buffer.byteLength(chunk);
+            const percent = length > 0 ? Math.min(100, Math.round((downloaded / length) * 100)) : 0;
+            this.state = transitionUpdateState(this.state, { progress: percent });
+          });
+
+          reader.on("end", () => resolve());
+          reader.on("error", reject);
+          reader.pipe(writer);
+          writer.on("error", reject);
+        });
+
+        this.state = transitionUpdateState(this.state, { status: "VERIFYING", progress: 100 });
+        const actualHash = await computeSha256(fs.readFileSync(filePath));
+        const expectedHash = manifest.package_hash.trim().toLowerCase();
+        if (actualHash !== expectedHash) {
+          fs.rmSync(filePath, { force: true });
+          fs.rmSync(stageDir, { recursive: true, force: true });
+          throw new Error("Update package verification failed: SHA-256 mismatch.");
+        }
+
+        const signature = manifest.signature || "";
+        const publicKey = this.getPublicKey();
+        if (!publicKey) {
+          fs.rmSync(filePath, { force: true });
+          fs.rmSync(stageDir, { recursive: true, force: true });
+          throw new Error("Update package verification failed: public key is unavailable.");
+        }
+
+        const signatureValid = verifyUpdateSignature(fs.readFileSync(filePath), signature, publicKey);
+        if (!signatureValid) {
+          fs.rmSync(filePath, { force: true });
+          fs.rmSync(stageDir, { recursive: true, force: true });
+          throw new Error("Update package verification failed: signature mismatch.");
+        }
+
+        this.state = transitionUpdateState(this.state, {
+          status: "READY",
+          verified: true,
+          progress: 100,
+          error: null,
+          latestVersion: manifest.latest_version || this.state.latestVersion,
+        });
+
+        return;
+      } catch (error: any) {
+        this.state = transitionUpdateState(this.state, {
+          status: "FAILED",
+          error: error?.message || "Download failed.",
+          progress: 0,
+        });
+        return;
+      } finally {
+        this.activeDownload = null;
+      }
+    })();
+
+    await this.activeDownload;
+    return { ok: this.state.status === "READY", filePath: this.state.status === "READY" ? filePath : undefined, error: this.state.status === "READY" ? undefined : this.state.error || undefined };
+  }
+
+  async applyUpdate(): Promise<{ ok: boolean; error?: string }> {
+    if (this.state.status !== "READY") {
+      return { ok: false, error: "Update is not ready to apply." };
+    }
+
+    this.state = transitionUpdateState(this.state, { status: "APPLYING", progress: 100 });
+    const applicationRoot = path.resolve(process.env.PORTABLE_EXECUTABLE_DIR || (process.env.PORTABLE_EXECUTABLE_FILE ? path.dirname(process.env.PORTABLE_EXECUTABLE_FILE) : this.app.getAppPath()));
+    const dataRoot = path.resolve(path.join(applicationRoot, "Data"));
+    const packagePath = this.verifiedPackagePath;
+    const resolvedStageRoot = path.resolve(this.stageRoot);
+    if (!packagePath || !fs.existsSync(packagePath) || !path.resolve(packagePath).startsWith(resolvedStageRoot + path.sep)) {
+      return { ok: false, error: "Verified staged update package is unavailable or outside the updater staging root." };
+    }
+
+    try {
+      const helperCandidates = [
+        path.join(process.resourcesPath || "", "scripts", "portable-updater-helper.cjs"),
+        path.join(this.app.getAppPath(), "desktop", "scripts", "portable-updater-helper.cjs"),
+        path.join(process.cwd(), "desktop", "scripts", "portable-updater-helper.cjs"),
+      ];
+      const helperPath = helperCandidates.find((candidate) => candidate && fs.existsSync(candidate)) || "";
+
+      if (!helperPath) {
+        return { ok: false, error: "Updater helper is unavailable." };
+      }
+
+      const { spawn } = await import("child_process");
+      const executablePath = process.env.PORTABLE_EXECUTABLE_FILE || process.execPath;
+      const child = spawn(process.execPath, [helperPath, JSON.stringify({ appRoot: applicationRoot, dataRoot, packagePath, stageRoot: path.dirname(packagePath), executablePath, relaunch: true, parentPid: process.pid })], {
+        detached: true,
+        stdio: "ignore",
+        windowsHide: true,
+        env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
+      });
+      child.once("error", () => undefined);
+      child.unref();
+      setImmediate(() => this.app.quit());
+      return { ok: true };
+    } catch (error: any) {
+      this.state = transitionUpdateState(this.state, { status: "FAILED", error: error?.message || "Failed to launch updater helper." });
+      return { ok: false, error: error?.message || "Failed to launch updater helper." };
+    }
+  }
+
+}

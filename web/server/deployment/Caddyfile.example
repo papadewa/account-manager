@@ -1,0 +1,21 @@
+# Requires Caddy v2.10+ for request_body max_size.
+{
+  email {$ACME_EMAIL}
+}
+
+{$PRIMARY_DOMAIN} {
+  encode zstd gzip
+
+  request_body {
+    max_size 1MB
+  }
+
+  reverse_proxy 127.0.0.1:4000 {
+    header_up X-Forwarded-Proto https
+    header_up X-Forwarded-Host {host}
+    transport http {
+      dial_timeout 5s
+      response_header_timeout 30s
+    }
+  }
+}

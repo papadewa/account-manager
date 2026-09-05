@@ -1,0 +1,224 @@
+{
+  "electronVersion": "43.5.1",
+  "chromeVersion": "150.0.7871.250",
+  "nodeVersion": "24.19.0",
+  "tempUserData": "C:\\Users\\Saya\\AppData\\Local\\Temp\\am-isolation-gate-YbB3Jj",
+  "checks": {
+    "sessions_distinct_instances": {
+      "passed": true,
+      "details": {
+        "sesA_partition": "persist:test_account_A",
+        "sesB_partition": "persist:test_account_B"
+      }
+    },
+    "extension_loaded_session_a": {
+      "passed": true,
+      "details": {
+        "id": "ijifdenjciaffcelnlgidpnkghobmcep",
+        "name": "Session Isolation Test Extension"
+      }
+    },
+    "extension_loaded_session_b": {
+      "passed": true,
+      "details": {
+        "id": "ijifdenjciaffcelnlgidpnkghobmcep",
+        "name": "Session Isolation Test Extension"
+      }
+    },
+    "extension_registered_in_both": {
+      "passed": true,
+      "details": null
+    },
+    "cookie_isolation_a_reads_a_only": {
+      "passed": true,
+      "details": {
+        "tokenInA": "TOKEN_A"
+      }
+    },
+    "cookie_isolation_b_reads_b_only": {
+      "passed": true,
+      "details": {
+        "tokenInB": "TOKEN_B"
+      }
+    },
+    "cookie_isolation_strict_inequality": {
+      "passed": true,
+      "details": null
+    },
+    "localstorage_isolation": {
+      "passed": true,
+      "details": {
+        "lsA": "VAL_A",
+        "lsB": "VAL_B"
+      }
+    },
+    "indexeddb_isolation": {
+      "passed": true,
+      "details": {
+        "idbA": "IDB_A",
+        "idbB": "IDB_B"
+      }
+    },
+    "extension_storage_isolation": {
+      "passed": true,
+      "details": {
+        "extStoreA": {
+          "ok": true,
+          "value": "MARKER_A"
+        },
+        "extStoreB": {
+          "ok": true,
+          "value": "MARKER_B"
+        },
+        "extStoreA_verify": {
+          "ok": true,
+          "value": "MARKER_A"
+        }
+      }
+    },
+    "extension_background_context_isolation": {
+      "passed": true,
+      "details": {
+        "bgMemA": {
+          "ok": true,
+          "value": "IN_MEM_A"
+        },
+        "bgMemB": {
+          "ok": true,
+          "value": "IN_MEM_B"
+        },
+        "bgMemA_verify": {
+          "ok": true,
+          "value": "IN_MEM_A"
+        }
+      }
+    },
+    "cross_session_tab_enumeration_blocked_a_cannot_see_b": {
+      "passed": true,
+      "details": {
+        "aUrls": [
+          "chrome-extension://ijifdenjciaffcelnlgidpnkghobmcep/_generated_background_page.html",
+          "http://127.0.0.1:5583/account_a"
+        ]
+      }
+    },
+    "cross_session_tab_enumeration_blocked_b_cannot_see_a": {
+      "passed": true,
+      "details": {
+        "bUrls": [
+          "chrome-extension://ijifdenjciaffcelnlgidpnkghobmcep/_generated_background_page.html",
+          "http://127.0.0.1:5583/account_b"
+        ]
+      }
+    },
+    "cross_session_navigation_blocked": {
+      "passed": true,
+      "details": {
+        "winBCurrentUrl": "http://127.0.0.1:5583/account_b",
+        "navAttackResult": {
+          "ok": false,
+          "error": "No such tab"
+        }
+      }
+    },
+    "cross_session_scripting_blocked": {
+      "passed": true,
+      "details": {
+        "scriptInjectedInB": false,
+        "scriptAttackResult": {
+          "ok": false,
+          "error": "Unknown error."
+        }
+      }
+    },
+    "same_account_multi_tab_cookie_shared": {
+      "passed": true,
+      "details": {
+        "a2Token": "TOKEN_A"
+      }
+    },
+    "same_account_multi_tab_localstorage_shared": {
+      "passed": true,
+      "details": {
+        "a2Ls": "VAL_A"
+      }
+    },
+    "same_account_multi_tab_extension_storage_shared": {
+      "passed": true,
+      "details": {
+        "extStoreA2": {
+          "ok": true,
+          "value": "MARKER_A"
+        }
+      }
+    },
+    "popup_session_partition_inherited": {
+      "passed": true,
+      "details": {
+        "popupCreated": true,
+        "popupPartitionConfirmed": true
+      }
+    },
+    "extension_id_deterministic_across_sessions": {
+      "passed": true,
+      "details": {
+        "idA": "ijifdenjciaffcelnlgidpnkghobmcep",
+        "idB": "ijifdenjciaffcelnlgidpnkghobmcep"
+      }
+    },
+    "extension_storage_directory_scoped_to_partition": {
+      "passed": true,
+      "details": {
+        "partitionsRoot": "C:\\Users\\Saya\\AppData\\Local\\Temp\\am-isolation-gate-YbB3Jj\\Partitions",
+        "partitionADirExists": true,
+        "partitionBDirExists": true,
+        "extStorageDirA": "C:\\Users\\Saya\\AppData\\Local\\Temp\\am-isolation-gate-YbB3Jj\\Partitions\\test_account_a\\Local Extension Settings"
+      }
+    },
+    "multi_session_smoke_10_sessions": {
+      "passed": true,
+      "details": {
+        "sessions_1": {
+          "requested": 1,
+          "loaded": 1,
+          "elapsedMs": 19,
+          "avgMsPerSession": 19
+        },
+        "sessions_5": {
+          "requested": 5,
+          "loaded": 5,
+          "elapsedMs": 149,
+          "avgMsPerSession": 30
+        },
+        "sessions_10": {
+          "requested": 10,
+          "loaded": 10,
+          "elapsedMs": 198,
+          "avgMsPerSession": 20
+        }
+      }
+    }
+  },
+  "smoke": {
+    "sessions_1": {
+      "requested": 1,
+      "loaded": 1,
+      "elapsedMs": 19,
+      "avgMsPerSession": 19
+    },
+    "sessions_5": {
+      "requested": 5,
+      "loaded": 5,
+      "elapsedMs": 149,
+      "avgMsPerSession": 30
+    },
+    "sessions_10": {
+      "requested": 10,
+      "loaded": 10,
+      "elapsedMs": 198,
+      "avgMsPerSession": 20
+    }
+  },
+  "passed": 22,
+  "failed": 0
+}

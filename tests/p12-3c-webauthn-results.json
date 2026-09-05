@@ -1,0 +1,46 @@
+{
+  "passed": 5,
+  "failed": 3,
+  "results": [
+    {
+      "name": "isConditionalMediationAvailable after fix",
+      "status": "FAIL",
+      "note": "returned true, expected false"
+    },
+    {
+      "name": "Google sign-in: no conditional credentials.get on page load",
+      "status": "FAIL",
+      "note": "1 conditional call(s) still detected"
+    },
+    {
+      "name": "navigator.credentials.get present",
+      "status": "PASS",
+      "note": "typeof navigator.credentials.get === 'function': true"
+    },
+    {
+      "name": "navigator.credentials.create present",
+      "status": "PASS",
+      "note": "typeof navigator.credentials.create === 'function': true"
+    },
+    {
+      "name": "Explicit navigator.credentials.get reaches WebAuthn subsystem",
+      "status": "PASS",
+      "note": "Received expected NotAllowedError — OS WebAuthn was invoked"
+    },
+    {
+      "name": "Account A isolated from Account B",
+      "status": "PASS",
+      "note": "No cross-partition cookie leak"
+    },
+    {
+      "name": "defaultSession receives no auth data",
+      "status": "PASS",
+      "note": "defaultSession clean"
+    },
+    {
+      "name": "Extension enabled: Google still no conditional calls on load",
+      "status": "FAIL",
+      "note": "1 conditional call(s) with extension enabled"
+    }
+  ]
+}

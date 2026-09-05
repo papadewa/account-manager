@@ -1,0 +1,17 @@
+node_modules
+.git
+.env
+.env.*
+.local-postgres
+dist
+dist-electron
+desktop/dist
+desktop/dist-electron
+release
+out
+*.log
+web/server/database/*.db
+web/server/database/*.db-journal
+web/server/database/*.db-wal
+web/server/database/backups/*.db
+scratch/

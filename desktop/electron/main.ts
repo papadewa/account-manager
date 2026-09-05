@@ -1,0 +1,2190 @@
+import { app, BrowserWindow, ipcMain, session, shell, protocol, net, dialog, nativeImage, Menu } from "electron";
+import fs from "fs";
+import path from "path";
+import { fileURLToPath } from "url";
+import { initPortable, getPortableInfo, checkWritable, ensurePortableDirs, getIconsDir, getDataRoot } from "./portable.js";
+// Init portable BEFORE any store/settings import side-effects that call app.getPath
+const _portableInit = initPortable();
+
+// Set App User Model ID for Windows taskbar branding
+try {
+  app.setAppUserModelId("com.accountmanager.app");
+} catch {}
+
+// Chromium Hardware Acceleration & Smooth Scrolling Performance Flags.
+// Development launchers can opt into software rendering on hosts whose GPU
+// process cannot start (for example, restricted CI/remote Windows sessions).
+try {
+  const disableGpu = process.env.ACCOUNT_MANAGER_DISABLE_GPU === "1" || process.env.ACCOUNT_MANAGER_DISABLE_GPU === "true";
+  if (disableGpu) {
+    app.disableHardwareAcceleration();
+    app.commandLine.appendSwitch("disable-gpu");
+    app.commandLine.appendSwitch("in-process-gpu");
+    app.commandLine.appendSwitch("disable-gpu-compositing");
+    app.commandLine.appendSwitch("disable-gpu-rasterization");
+  } else {
+    app.commandLine.appendSwitch("enable-gpu-rasterization");
+    app.commandLine.appendSwitch("enable-zero-copy");
+    app.commandLine.appendSwitch("ignore-gpu-blocklist");
+    app.commandLine.appendSwitch("enable-smooth-scrolling");
+    app.commandLine.appendSwitch("disable-features", "CalculateNativeWinOcclusion");
+  }
+} catch {}
+
+function getAppIcon(): Electron.NativeImage | undefined {
+  try {
+    const candidates = [
+      path.join(__dirname, "icon.ico"),
+      path.join(__dirname, "icon.png"),
+      path.join(__dirname, "../build/icon.ico"),
+      path.join(__dirname, "../build/icon.png"),
+      path.join(__dirname, "../../build/icon.ico"),
+      path.join(__dirname, "../../build/icon.png"),
+      path.join(__dirname, "../public/app_icon.png"),
+      path.join(__dirname, "../../public/app_icon.png"),
+      path.join(__dirname, "../dist/app_icon.png"),
+      path.join(app.getAppPath(), "desktop/build/icon.ico"),
+      path.join(app.getAppPath(), "desktop/build/icon.png"),
+      path.join(app.getAppPath(), "desktop/public/app_icon.png"),
+      path.join(app.getAppPath(), "build/icon.ico"),
+      path.join(app.getAppPath(), "build/icon.png"),
+      path.join(app.getAppPath(), "public/app_icon.png"),
+    ];
+    for (const c of candidates) {
+      if (fs.existsSync(c)) {
+        const img = nativeImage.createFromPath(c);
+        if (!img.isEmpty()) return img;
+      }
+    }
+  } catch {}
+  return undefined;
+}
+import { store, ensureUniqueProfileId } from "./store.js";
+import { validateUrl, validateGroupName, validateAccountName, validateProfileId } from "./security/validation.js";
+import { loadSettings, saveSettings, getSettingsPath } from "./settings/index.js";
+import { 
+  getStorageInfo, 
+  getStoragePaths, 
+  getAllStorage, 
+  checkProfiles, 
+  getOrphanedProfiles, 
+  clearCacheSafe, 
+  clearAllCacheSafe,
+  clearSessionSafe,
+  deleteProfile, 
+  deleteAllOrphans,
+  openProfileFolder, 
+  getAccountStorage 
+} from "./storage/index.js";
+import { exportWorkspace, importPreview, importWorkspace } from "./backup/index.js";
+import { profileManager, partitionFor } from "./browser/profileManager.js";
+import { apiClient } from "./services/apiClient.js";
+import { authService } from "./services/authService.js";
+import { PortableUpdateManager } from "./services/updaterService.js";
+import { extensionService } from "./services/extensionService.js";
+import { extensionRegistry } from "./extensions/registry.js";
+import { extensionPopupHost } from "./extensions/popupHost.js";
+
+protocol.registerSchemesAsPrivileged([
+  { scheme: 'app', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, allowServiceWorkers: true } }
+]);
+
+process.on('uncaughtException', (e)=> console.error('[main] uncaughtException', e?.stack || e));
+process.on('unhandledRejection', (r:any)=> console.error('[main] unhandledRejection', r?.stack || r));
+process.on('exit', (code:number)=> console.log('[main] process exit', code));
+process.on('SIGINT', ()=> console.log('[main] SIGINT'));
+process.on('SIGTERM', ()=> console.log('[main] SIGTERM'));
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+// Single instance lock — prevents DB race / profile lock conflicts
+const gotLock = app.requestSingleInstanceLock();
+if (!gotLock) {
+  console.log("[portable] single instance lock failed — another instance running, exiting before startup");
+  app.quit();
+} else {
+  app.on("second-instance", () => {
+    if (mainWindow) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.focus();
+    }
+  });
+}
+
+const isDev = !app.isPackaged && process.env.NODE_ENV !== "production";
+const updater = new PortableUpdateManager(app, process.platform, process.arch);
+let periodicUpdateTimer: NodeJS.Timeout | null = null;
+const startPeriodicUpdateChecks = () => {
+  if (periodicUpdateTimer) clearInterval(periodicUpdateTimer);
+  periodicUpdateTimer = setInterval(() => {
+    if (!app.isReady()) return;
+    void updater.checkForUpdates(undefined, { silent: true }).catch(() => undefined);
+  }, 6 * 60 * 60 * 1000);
+};
+app.on("before-quit", () => {
+  if (periodicUpdateTimer) clearInterval(periodicUpdateTimer);
+});
+if (isDev) {
+  // Suppress Electron Security Warning in dev (vite + react-refresh uses unsafe-eval, CSP meta handles prod)
+  process.env.ELECTRON_DISABLE_SECURITY_WARNINGS = 'true';
+}
+
+// Writable check — do not silently redirect to AppData
+const _writableCheck = checkWritable();
+if (!_writableCheck.writable) {
+  console.error("[portable] workspace not writable:", _writableCheck.dataRoot, _writableCheck.error);
+  // Show error dialog before quitting (if app ready, delay)
+  app.whenReady().then(() => {
+    dialog.showErrorBox(
+      "Account Manager — Workspace Not Writable",
+      `Account Manager cannot write to this location:\n\n${_writableCheck.dataRoot}\n\n${_writableCheck.error || ""}\n\nPlease move the application to a writable folder.`
+    );
+    app.quit();
+  });
+  // Fallback if not ready yet
+  setTimeout(() => { if (!_writableCheck.writable) try { app.quit(); } catch {} }, 3000);
+}
+
+let mainWindow: BrowserWindow | null = null;
+const accountWindows = new Map<string, BrowserWindow>();
+
+// Tabs workspace: Map<tabId, Tab>
+interface TabState {
+  id: string;
+  accountId: string;
+  profileId: string;
+  groupId: string;
+  url: string;
+  title: string;
+  favicon: string;
+  isLoading: boolean;
+  canGoBack: boolean;
+  canGoForward: boolean;
+  zoomPercent: number;
+}
+const tabs = new Map<string, { view: any, state: TabState }>();
+let activeTabId: string | null = null;
+let WebContentsViewCtor: any = null;
+try {
+  const electronMod = await import("electron");
+  WebContentsViewCtor = (electronMod as any).WebContentsView;
+} catch {}
+
+// Provide active profile IDs to extension service
+extensionService.setActiveProfileIdsProvider(() => {
+  const pids = new Set<string>();
+  for (const t of tabs.values()) {
+    if (t.state?.profileId) pids.add(t.state.profileId);
+  }
+  for (const pid of accountWindows.keys()) {
+    pids.add(pid);
+  }
+  return Array.from(pids);
+});
+
+export const MIN_WEBSITE_ZOOM=50;
+export const MAX_WEBSITE_ZOOM=200;
+export const WEBSITE_ZOOM_STEP=10;
+export function clampWebsiteZoom(percent:number){
+  const rounded=Math.round(Number(percent)/WEBSITE_ZOOM_STEP)*WEBSITE_ZOOM_STEP;
+  return Math.max(MIN_WEBSITE_ZOOM,Math.min(MAX_WEBSITE_ZOOM,Number.isFinite(rounded)?rounded:100));
+}
+
+function activeWebsiteEntry(){
+  if(!activeTabId) return null;
+  const entry=tabs.get(activeTabId);
+  if(!entry?.view || entry.view.webContents?.isDestroyed()) return null;
+  return entry;
+}
+
+function toggleFullScreenMode(explicitState?: boolean){
+  if(!mainWindow || mainWindow.isDestroyed()) return;
+  const current = mainWindow.isFullScreen();
+  const next = typeof explicitState === "boolean" ? explicitState : !current;
+  mainWindow.setFullScreen(next);
+}
+
+function setActiveWebsiteZoom(action:"in"|"out"|"reset"){
+  const entry=activeWebsiteEntry();
+  if(!entry) return { success:false, zoomPercent:100, error:"No active website." };
+  const next=action==="reset"?100:clampWebsiteZoom(entry.state.zoomPercent+(action==="in"?WEBSITE_ZOOM_STEP:-WEBSITE_ZOOM_STEP));
+  entry.state.zoomPercent=next;
+  entry.view.webContents.setZoomFactor(next/100);
+  mainWindow?.webContents.send("browser:zoom-changed",{tabId:activeTabId,zoomPercent:next});
+  return { success:true, zoomPercent:next };
+}
+
+function printActiveWebsite(){
+  const entry=activeWebsiteEntry();
+  if(!entry) return Promise.resolve({success:false,error:"No active website."});
+  return new Promise<{success:boolean;error?:string}>((resolve)=>{
+    entry.view.webContents.print({silent:false,printBackground:true},(success:boolean,failureReason:string)=>resolve(success?{success:true}:{success:false,error:failureReason||"Print cancelled."}));
+  });
+}
+
+function uid(){ return Math.random().toString(36).slice(2,8)+Date.now().toString(36).slice(2,6); }
+function validateId(id:string){
+  if(typeof id !== "string" || !id.trim()) throw new Error("ID required");
+  const t=id.trim();
+  if(!/^[a-zA-Z0-9_\-]{3,64}$/.test(t)) throw new Error("Invalid ID format");
+  if(t.includes("..")||t.includes("/")||t.includes("\\")) throw new Error("Invalid ID");
+  return t;
+}
+
+function createMainWindow(){
+  // Prefer preload.cjs (CommonJS) to avoid ERR_REQUIRE_ESM with type:module
+  const cjsPath = path.join(__dirname, "preload.cjs");
+  const jsPath = path.join(__dirname, "preload.js");
+  const preloadPath = fs.existsSync(cjsPath) ? cjsPath : jsPath;
+  console.log("[main] creating window, preload:", preloadPath, "exists:", fs.existsSync(preloadPath), "cjs exists:", fs.existsSync(cjsPath), "contextIsolation true sandbox false");
+  const appIcon = getAppIcon();
+  mainWindow = new BrowserWindow({
+    width: 1400,
+    height: 900,
+    minWidth: 1100,
+    minHeight: 700,
+    backgroundColor: "#0F0E0D",
+    title: "Account Manager",
+    icon: appIcon,
+    webPreferences:{
+      preload: preloadPath,
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: false,
+      webviewTag: false,
+      allowRunningInsecureContent: false,
+      experimentalFeatures: false,
+    },
+    titleBarStyle: "hidden",
+    titleBarOverlay: {
+      color: "#211A15",
+      symbolColor: "#D4AF37",
+      height: 36,
+    },
+    autoHideMenuBar: true,
+    show: true,
+  });
+  const devUrl = process.env.VITE_DEV_SERVER_URL || "http://127.0.0.1:5174";
+  const prodUrl = "app://app/index.html";
+  const prodCandidates = [
+    path.join(__dirname, "../dist/index.html"),
+    path.join(__dirname, "../../dist/index.html"),
+    path.join(app.getAppPath(), "desktop/dist/index.html"),
+    path.join(app.getAppPath(), "dist/index.html"),
+  ];
+  const prodFile = prodCandidates.find(f => fs.existsSync(f)) || prodCandidates[0];
+  console.log("[main] isDev", isDev, "devUrl", devUrl, "prodFile", prodFile, "prod exists", fs.existsSync(prodFile));
+  async function loadWithRetry(attempts=15){
+    console.log("[main] loadWithRetry attempts", attempts, "isDev", isDev);
+    if(!isDev) { 
+      console.log("[main] loading prodUrl", prodUrl); 
+      return mainWindow!.loadURL(prodUrl); 
+    }
+    try{ console.log("[main] trying loadURL", devUrl, "attempts", attempts); await mainWindow!.loadURL(devUrl); console.log("[main] loadURL success", devUrl); }catch(e:any){
+      console.log("[main] loadURL failed", e?.message, "attempts", attempts);
+      if(attempts>0) setTimeout(()=> loadWithRetry(attempts-1), 700);
+      else if(fs.existsSync(prodFile)) { console.log("[main] fallback to prodUrl"); mainWindow!.loadURL(prodUrl); }
+    }
+  }
+  loadWithRetry();
+  mainWindow.on('closed', () => {
+    console.log('[main] window closed');
+    for (const id of Array.from(tabs.keys())) {
+      try { closeTab(id); } catch {}
+    }
+  });
+  mainWindow.on('focus', () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    if (!activeTabId) return;
+    const entry = tabs.get(activeTabId);
+    if (!entry || !entry.view || entry.view.webContents?.isDestroyed()) return;
+    try {
+      // Re-assert active WebContentsView bounds and presentation upon window focus
+      // Only do so if entry.view is currently attached to contentView (not hidden by modal/dashboard)
+      const isAttached = mainWindow.contentView.children.includes(entry.view);
+      if (isAttached) {
+        const b = entry.view.getBounds();
+        if (b && b.width > 0 && b.height > 0) {
+          entry.view.setBounds(b);
+        }
+        if (typeof (entry.view as any).setVisible === 'function') {
+          (entry.view as any).setVisible(true);
+        }
+      }
+    } catch (err: any) {
+      console.warn('[focus:recovery] error refreshing active tab view:', err?.message);
+    }
+  });
+  mainWindow.webContents.on('render-process-gone', (_e:any, details:any)=> console.log('[main] render-process-gone', details));
+  mainWindow.webContents.on('console-message', (_e:any, level:number, message:string, line:number, sourceId:string)=>{
+    const lvl = ['verbose','info','warning','error'][level] || level;
+    console.log(`[renderer][${lvl}] ${message} (${sourceId}:${line})`);
+    if(lvl==='error') console.log(`[renderer][error-source] ${sourceId}:${line} ${message}`);
+  });
+  // Auto-open DevTools for debugging blank screen (disabled for stable launch)
+  // setTimeout(()=> { try{ mainWindow!.webContents.openDevTools({ mode: 'detach' }); console.log('[main] opened DevTools'); }catch(e){ console.log('[main] openDevTools failed', e); } }, 1000);
+  mainWindow.webContents.on("did-finish-load", ()=> console.log("[main] did-finish-load", mainWindow!.webContents.getURL()));
+  mainWindow.webContents.on("did-fail-load", (_e:any, code:any, desc:any, url:any)=>{
+    console.log("[main] did-fail-load", code, desc, url);
+    if((url===devUrl || url==="http://localhost:5174") && code===-102) console.log("[main] dev server not ready",code);
+  });
+  mainWindow.webContents.setWindowOpenHandler(({url}:any)=>{
+    try{
+      const v=validateUrl(url);
+      shell.openExternal(v);
+    }catch{
+      console.warn("[security] blocked window.open for invalid URL:", String(url).slice(0,200));
+    }
+    return {action:"deny"};
+  });
+  // Block navigation to dangerous protocols in main window
+  mainWindow.webContents.on("will-navigate", (event:any, url:string)=>{
+    if(url.startsWith("file://") || url.startsWith("app://") || url.startsWith("http://localhost:5174") || url.startsWith("http://127.0.0.1:5174")) return;
+    try{
+      validateUrl(url);
+    }catch{
+      event.preventDefault();
+      console.warn("[security] blocked will-navigate to", url.slice(0,200));
+    }
+  });
+
+  // Native Full Screen event synchronization with React UI and active WebContentsView
+  mainWindow.on("enter-full-screen", () => {
+    mainWindow?.webContents.send("browser:command", { command: "set-focus", enabled: true });
+    setTimeout(() => {
+      if (activeTabId && mainWindow && !mainWindow.isDestroyed()) {
+        const b = mainWindow.getContentBounds();
+        if (b) {
+          const bounds = { x: 0, y: 36, width: b.width, height: Math.max(100, b.height - 36) };
+          showTab(activeTabId, bounds);
+        }
+      }
+    }, 120);
+  });
+
+  mainWindow.on("leave-full-screen", () => {
+    mainWindow?.webContents.send("browser:command", { command: "set-focus", enabled: false });
+    setTimeout(() => {
+      if (activeTabId && mainWindow && !mainWindow.isDestroyed()) {
+        const b = mainWindow.getContentBounds();
+        if (b) {
+          const bounds = { x: 280, y: 96 + 40, width: Math.max(100, b.width - 280), height: Math.max(100, b.height - 96 - 40 - 44) };
+          showTab(activeTabId, bounds);
+        }
+      }
+    }, 120);
+  });
+
+  // Global F5 / Ctrl+R / F11 / Escape shortcut handler on mainWindow
+  mainWindow.webContents.on("before-input-event", (event:any, input:any)=>{
+    if(input.type !== "keyDown") return;
+    const command = Boolean(input.control || input.meta);
+    const key = String(input.key || "").toLowerCase();
+    if(key === "f5" || (command && key === "r")){
+      const targetId = activeTabId || (tabs.size > 0 ? Array.from(tabs.keys())[0] : null);
+      if(targetId && tabs.has(targetId)){
+        event.preventDefault();
+        const t = tabs.get(targetId);
+        if(t?.view && !t.view.webContents?.isDestroyed()){
+          const b = mainWindow?.getContentBounds();
+          const defaultBounds = b ? { x: 280, y: 96 + 40, width: Math.max(200, b.width - 280), height: Math.max(200, b.height - 96 - 40) } : undefined;
+          showTab(targetId, defaultBounds);
+
+          const curUrl = t.view.webContents.getURL();
+          const targetUrl = t.state.url || curUrl;
+          if (!curUrl || curUrl === "about:blank" || curUrl === "") {
+            if (targetUrl) t.view.webContents.loadURL(targetUrl).catch(() => {});
+          } else {
+            t.view.webContents.reloadIgnoringCache();
+          }
+
+          if(typeof t.view.webContents.invalidate === 'function') {
+            try { t.view.webContents.invalidate(); } catch {}
+          }
+          try { t.view.webContents.focus(); } catch {}
+          mainWindow?.webContents.send("tabs:updated", getTabsForRenderer());
+          mainWindow?.webContents.send("tabs:active", getActiveTab());
+        }
+      }
+    } else if(key === "f11"){
+      event.preventDefault();
+      toggleFullScreenMode();
+    } else if(key === "escape"){
+      if(mainWindow && !mainWindow.isDestroyed() && mainWindow.isFullScreen()){
+        event.preventDefault();
+        toggleFullScreenMode(false);
+      } else {
+        mainWindow?.webContents.send("browser:command", { command: "exit-focus", tabId: activeTabId });
+      }
+    } else if(command && (key === "=" || key === "+" || input.code === "NumpadAdd")){
+      event.preventDefault();
+      setActiveWebsiteZoom("in");
+    } else if(command && (key === "-" || key === "_" || input.code === "NumpadSubtract")){
+      event.preventDefault();
+      setActiveWebsiteZoom("out");
+    } else if(command && (key === "0" || input.code === "Numpad0")){
+      event.preventDefault();
+      setActiveWebsiteZoom("reset");
+    }
+  });
+}
+function getTabsForRenderer(){
+  return Array.from(tabs.entries())
+    .filter(([, t]) => t.view && !t.view.webContents?.isDestroyed())
+    .map(([id, t])=> ({ ...t.state, id }));
+}
+function getActiveTab(){
+  if(!activeTabId) return null;
+  const t=tabs.get(activeTabId);
+  if(!t || !t.view || t.view.webContents?.isDestroyed()) return null;
+  return { ...t.state, id: activeTabId };
+}
+function hideAllTabs(){
+  if(!mainWindow || mainWindow.isDestroyed()) return;
+  for(const [id, t] of Array.from(tabs.entries())){
+    try{
+      if(!t.view || t.view.webContents?.isDestroyed()){
+        tabs.delete(id);
+        continue;
+      }
+      if(typeof (t.view as any).setVisible === 'function'){
+        (t.view as any).setVisible(false);
+      }
+      t.view.setBounds({ x: -10000, y: -10000, width: 0, height: 0 });
+      mainWindow.contentView.removeChildView(t.view);
+    }catch{}
+  }
+}
+function showTab(tabId:string, bounds?:any){
+  if(!mainWindow || mainWindow.isDestroyed()) return;
+  const entry=tabs.get(tabId);
+  if(!entry) throw new Error("Tab not found");
+  if(!entry.view || entry.view.webContents?.isDestroyed()){
+    tabs.delete(tabId);
+    if(activeTabId===tabId){
+      activeTabId=null;
+      const next=Array.from(tabs.keys()).pop();
+      if(next) showTab(next);
+      else {
+        mainWindow.webContents.send("tabs:updated", getTabsForRenderer());
+        mainWindow.webContents.send("tabs:active", null);
+        mainWindow.webContents.send("browser:state", null);
+      }
+    }
+    return;
+  }
+  const isCrashed = (entry.state as any)?.isCrashed || 
+                    (typeof entry.view.webContents?.isCrashed === 'function' && entry.view.webContents.isCrashed());
+  if (isCrashed) {
+    (entry.state as any).isCrashed = false;
+    entry.state.isLoading = true;
+    try {
+      entry.view.webContents.reload();
+    } catch {}
+  }
+  const clean = validateBounds(bounds);
+  const isAlreadyAttached = activeTabId === tabId && mainWindow.contentView.children.includes(entry.view);
+  if (isAlreadyAttached) {
+    const effectiveBounds = clean || (() => {
+      const b = mainWindow.getContentBounds();
+      return { x: 280, y: 96 + 40, width: Math.max(200, b.width - 280), height: Math.max(200, b.height - 96 - 40) };
+    })();
+    entry.view.setBounds(effectiveBounds);
+    try {
+      mainWindow.contentView.removeChildView(entry.view);
+      mainWindow.contentView.addChildView(entry.view);
+    } catch {}
+    if (typeof (entry.view as any).setVisible === 'function') {
+      try { (entry.view as any).setVisible(true); } catch {}
+    }
+    if (typeof entry.view.webContents?.invalidate === 'function') {
+      try { entry.view.webContents.invalidate(); } catch {}
+    }
+    if (mainWindow && !mainWindow.isDestroyed() && mainWindow.isFocused()) {
+      try { entry.view.webContents?.focus(); } catch {}
+    }
+    return;
+  }
+
+  if(activeTabId && activeTabId!==tabId){
+    const previous=tabs.get(activeTabId);
+    try{ previous?.view.webContents.stopFindInPage("clearSelection"); }catch{}
+    mainWindow.webContents.send("browser:command",{command:"close-find",tabId:activeTabId});
+  }
+
+  // Hide other tabs
+  for(const [id, t] of Array.from(tabs.entries())){
+    if(id === tabId) continue;
+    try{
+      if(!t.view || t.view.webContents?.isDestroyed()){
+        tabs.delete(id);
+        continue;
+      }
+      if(typeof (t.view as any).setVisible === 'function'){
+        (t.view as any).setVisible(false);
+      }
+      t.view.setBounds({ x: -10000, y: -10000, width: 0, height: 0 });
+      mainWindow.contentView.removeChildView(t.view);
+    }catch{}
+  }
+
+  activeTabId=tabId;
+  if (entry.state?.profileId) {
+    extensionPopupHost.onActiveAccountChanged(entry.state.profileId);
+  }
+  try{
+    if(!mainWindow.contentView.children.includes(entry.view)){
+      mainWindow.contentView.addChildView(entry.view);
+    }
+  }catch{}
+  if(typeof (entry.view as any).setVisible === 'function'){
+    try{ (entry.view as any).setVisible(true); }catch{}
+  }
+  if(clean) entry.view.setBounds(clean);
+  else {
+    const b=mainWindow.getContentBounds();
+    // header 56 + tab bar ~40, sidebar 280 — relative to contentView (0,0)
+    entry.view.setBounds({ x: 280, y: 96+40, width: b.width-280, height: b.height-96-40 });
+  }
+  if (typeof entry.view.webContents?.invalidate === 'function') {
+    try { entry.view.webContents.invalidate(); } catch {}
+  }
+  if (mainWindow && !mainWindow.isDestroyed() && mainWindow.isFocused()) {
+    try { entry.view.webContents?.focus(); } catch {}
+  }
+  // WebContentsView does not have setAutoResize (BrowserView API) — use manual resize via tabsUpdateBounds
+  try{
+    if(typeof (entry.view as any).setAutoResize === 'function'){
+      (entry.view as any).setAutoResize({ width:true, height:true });
+    }
+  }catch{}
+  logTab(`showTab ${tabId} bounds=${JSON.stringify(clean || {x:280,y:136,w:'auto'})}`);
+  // notify
+  mainWindow.webContents.send("tabs:updated", getTabsForRenderer());
+  mainWindow.webContents.send("tabs:active", getActiveTab());
+  const s=entry.state;
+  mainWindow.webContents.send("browser:state", { url: s.url, title: s.title, canGoBack: s.canGoBack, canGoForward: s.canGoForward });
+}
+
+function validateBounds(b:any){
+  if(!b || typeof b !== "object") return null;
+  const { x, y, width, height } = b;
+  if([x,y,width,height].some(v=> typeof v !== "number" || !Number.isFinite(v))) return null;
+  if(width<100 || height<100 || width>10000 || height>10000) return null;
+  if(x<-2000 || y<-2000 || x>10000 || y>10000) return null;
+  return { x: Math.round(x), y: Math.round(y), width: Math.round(width), height: Math.round(height) };
+}
+function logTab(msg:string, data?:any){
+  try{ console.log(`[tabs] ${msg}`, data ? JSON.stringify(data).slice(0,500) : ""); }catch{}
+}
+
+function setupProfileSession(partition: string) {
+  const ses = session.fromPartition(partition);
+  // Sanitize User-Agent to pure desktop Google Chrome (removes Electron/x.y and app name for Google OAuth compatibility)
+  const defaultUa = ses.getUserAgent();
+  const cleanUa = defaultUa
+    .replace(/Electron\/\S+\s?/, "")
+    .replace(/account-manager\/\S+\s?/, "")
+    .replace(/ai-workspace-manager\/\S+\s?/, "");
+  ses.setUserAgent(cleanUa);
+
+  // Permissions: allow clipboard, notifications, media, downloads, file-system for modern web apps
+  const allowedPerms = new Set([
+    "clipboard-read",
+    "clipboard-sanitized-write",
+    "notifications",
+    "media",
+    "fullscreen",
+    "downloads",
+    "file-system",
+    "file-system-read",
+    "file-system-write",
+    "fileSystem",
+  ]);
+
+  ses.setPermissionRequestHandler((_wc: any, perm: string, cb: (v: boolean) => void) => {
+    if (allowedPerms.has(perm)) {
+      return cb(true);
+    }
+    cb(false);
+  });
+  if ((ses as any).setPermissionCheckHandler) {
+    (ses as any).setPermissionCheckHandler((_wc: any, perm: string) => {
+      return allowedPerms.has(perm);
+    });
+  }
+  handleDownloadForSession(ses);
+
+  // Phase 12.2: Canonical Session Extension Provisioning Hook
+  const profileId = partition.replace(/^persist:account_/, "");
+  if (profileId && profileId !== partition) {
+    extensionService.provisionSession(ses, profileId).catch((err: any) => {
+      console.warn(`[extensions] Session provisioning error for profileId "${profileId}":`, err?.message);
+    });
+  }
+
+  return ses;
+}
+
+function createTab(account:any, group:any, bounds?:any, initialUrl?:string, activate:boolean = true){
+  if(!mainWindow) throw new Error("Main window not ready");
+  validateProfileId(account.profileId);
+
+  // Phase 10 Entitlement Check: Block opening LOCKED account
+  const entitlement = apiClient.getEffectiveEntitlement();
+  const resourceState = store.getResourceEntitlementState(entitlement.limits);
+  if (resourceState.lockedAccountIds.has(account.id)) {
+    throw new Error("ENTITLEMENT_LIMIT_REACHED: Account is locked. Upgrade to PRO to use this account.");
+  }
+
+  const validatedUrl = initialUrl ? (initialUrl === "about:blank" ? "about:blank" : validateUrl(initialUrl)) : validateUrl(group.url);
+
+  // Phase 10 Entitlement Check: FREE allows max 1 tab per account
+  if (entitlement.limits?.accounts !== null && entitlement.limits?.accounts !== undefined) {
+    for (const [existingTabId, t] of tabs.entries()) {
+      if (t.state.accountId === account.id && !t.view?.webContents?.isDestroyed()) {
+        if (activate) {
+          showTab(existingTabId, bounds);
+        }
+        const curUrl = t.view.webContents.getURL();
+        if (!curUrl || curUrl === "about:blank") {
+          t.view.webContents.loadURL(validatedUrl).catch(() => {});
+        }
+        if (typeof t.view.webContents.invalidate === 'function') {
+          try { t.view.webContents.invalidate(); } catch {}
+        }
+        return { tabId: existingTabId, switched: true, partition: partitionFor(account.profileId) };
+      }
+    }
+  }
+
+  const cleanBounds = validateBounds(bounds);
+  logTab(`createTab account=${account.name} profile=${account.profileId} url=${validatedUrl} bounds=${JSON.stringify(bounds)} clean=${JSON.stringify(cleanBounds)} ctor=${!!WebContentsViewCtor}`);
+  profileManager.ensureProfileDir(account.profileId);
+  const partition=partitionFor(account.profileId);
+  const tabId="tab_"+uid();
+  const ses = setupProfileSession(partition);
+
+  if(!WebContentsViewCtor){
+    // fallback to separate window
+    const win=(() =>{
+      let w=accountWindows.get(account.profileId);
+      if(w && !w.isDestroyed()){ w.focus(); return w; }
+      w=new BrowserWindow({ width:1280, height:800, backgroundColor:"#0F0E0D", title: account.name+" - Isolated", icon: getAppIcon(), webPreferences:{ partition, contextIsolation:true, nodeIntegration:false, sandbox:true, webviewTag:false, allowRunningInsecureContent:false }, show:false });
+      w.webContents.on("did-finish-load", ()=>{ if(!w!.isDestroyed()) w!.show(); });
+      w.webContents.setWindowOpenHandler((details:any)=>{
+        const { url, features } = details;
+        let targetUrl = url;
+        try { if(url && url !== "about:blank") targetUrl = validateUrl(url); } catch { return { action: "deny" }; }
+        let width = 900;
+        let height = 720;
+        if(features){
+          const wMatch = features.match(/width=(\d+)/);
+          const hMatch = features.match(/height=(\d+)/);
+          if(wMatch && parseInt(wMatch[1], 10) >= 300) width = parseInt(wMatch[1], 10);
+          if(hMatch && parseInt(hMatch[1], 10) >= 300) height = parseInt(hMatch[1], 10);
+        }
+        return {
+          action: "allow",
+          overrideBrowserWindowOptions: {
+            parent: w,
+            width,
+            height,
+            minWidth: 400,
+            minHeight: 400,
+            icon: getAppIcon(),
+            backgroundColor: "#0F0E0D",
+            autoHideMenuBar: true,
+            webPreferences: {
+              partition,
+              contextIsolation: true,
+              nodeIntegration: false,
+              sandbox: true,
+              webviewTag: false,
+              allowRunningInsecureContent: false,
+            }
+          }
+        };
+      });
+      w.webContents.on("will-navigate", (event:any, url:string)=>{
+        if(url === "about:blank" || url.startsWith("blob:") || url.startsWith("data:")) return;
+        try{ validateUrl(url); }catch{ event.preventDefault(); return; }
+        if(/^(file|javascript|vbscript):/i.test(url)) event.preventDefault();
+      });
+      w.loadURL(validatedUrl);
+      w.on("closed", ()=> accountWindows.delete(account.profileId));
+      accountWindows.set(account.profileId,w);
+      return w;
+    })();
+    return { tabId, fallback:true, partition };
+  }
+  const tabPreloadPath = path.join(__dirname, "tabPreload.cjs");
+  const view=new WebContentsViewCtor({
+    webPreferences:{
+      partition,
+      contextIsolation:true,
+      nodeIntegration:false,
+      sandbox:true,
+      webviewTag:false,
+      allowRunningInsecureContent:false,
+      navigateOnDragDrop:false,
+      preload: tabPreloadPath
+    }
+  });
+  const state: TabState={
+    id: tabId,
+    accountId: account.id,
+    profileId: account.profileId,
+    groupId: account.groupId,
+    url: validatedUrl,
+    title: account.name,
+    favicon: "",
+    isLoading: true,
+    canGoBack: false,
+    canGoForward: false,
+    zoomPercent: 100,
+  };
+  tabs.set(tabId, { view, state });
+  // events
+  const wc=view.webContents;
+  void wc.setVisualZoomLevelLimits(Math.log(0.5)/Math.log(1.2),Math.log(2)/Math.log(1.2)).catch(()=>undefined);
+  wc.on("zoom-changed",(event:any,direction:"in"|"out")=>{
+    event.preventDefault();
+    if(activeTabId!==tabId) return;
+    setActiveWebsiteZoom(direction);
+  });
+  wc.on("before-input-event",(event:any,input:any)=>{
+    if(activeTabId!==tabId || input.type!=="keyDown") return;
+    const command=Boolean(input.control || input.meta);
+    const key=String(input.key||"").toLowerCase();
+    if(command && key==="f"){
+      event.preventDefault();
+      mainWindow?.webContents.send("browser:command",{command:"find",tabId});
+    } else if(command && key==="p"){
+      event.preventDefault();
+      void printActiveWebsite();
+    } else if(key==="f5" || (command && key==="r")){
+      event.preventDefault();
+      const b = mainWindow?.getContentBounds();
+      const defaultBounds = b ? { x: 280, y: 96 + 40, width: Math.max(200, b.width - 280), height: Math.max(200, b.height - 96 - 40) } : undefined;
+      showTab(tabId, defaultBounds);
+      const curUrl = wc.getURL();
+      const targetUrl = state.url || curUrl;
+      if (!curUrl || curUrl === "about:blank" || curUrl === "") {
+        if (targetUrl) wc.loadURL(targetUrl).catch(() => {});
+      } else {
+        wc.reloadIgnoringCache();
+      }
+      if(typeof wc.invalidate === 'function') {
+        try { wc.invalidate(); } catch {}
+      }
+      try { wc.focus(); } catch {}
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('tabs:updated', getTabsForRenderer());
+      }
+    } else if(key==="f11"){
+      event.preventDefault();
+      toggleFullScreenMode();
+    } else if(key==="escape"){
+      if(mainWindow && !mainWindow.isDestroyed() && mainWindow.isFullScreen()){
+        event.preventDefault();
+        toggleFullScreenMode(false);
+      } else {
+        mainWindow?.webContents.send("browser:command",{command:"exit-focus",tabId});
+      }
+    } else if(command && (key === "=" || key === "+" || input.code === "NumpadAdd")){
+      event.preventDefault();
+      setActiveWebsiteZoom("in");
+    } else if(command && (key === "-" || key === "_" || input.code === "NumpadSubtract")){
+      event.preventDefault();
+      setActiveWebsiteZoom("out");
+    } else if(command && (key === "0" || input.code === "Numpad0")){
+      event.preventDefault();
+      setActiveWebsiteZoom("reset");
+    }
+  });
+  wc.on("found-in-page",(_event:any,result:any)=>{
+    if(activeTabId===tabId) mainWindow?.webContents.send("browser:find-result",{tabId,...result});
+  });
+  let updateStateTimer: any = null;
+  const updateState = (immediate = false) => {
+    if(wc.isDestroyed()) return;
+    const run = () => {
+      if(wc.isDestroyed()) return;
+      try{
+        state.url=wc.getURL();
+        state.title=wc.getTitle() || account.name;
+        state.canGoBack=wc.navigationHistory.canGoBack();
+        state.canGoForward=wc.navigationHistory.canGoForward();
+      }catch{}
+      if(mainWindow && !mainWindow.isDestroyed()){
+        mainWindow.webContents.send("tabs:updated", getTabsForRenderer());
+        if(activeTabId===tabId) mainWindow.webContents.send("browser:state", { url: state.url, title: state.title, canGoBack: state.canGoBack, canGoForward: state.canGoForward });
+      }
+    };
+
+    if(immediate){
+      if(updateStateTimer) clearTimeout(updateStateTimer);
+      run();
+    } else {
+      if(updateStateTimer) clearTimeout(updateStateTimer);
+      updateStateTimer = setTimeout(run, 60);
+    }
+  };
+
+  wc.on("destroyed", ()=>{
+    if(updateStateTimer) clearTimeout(updateStateTimer);
+    logTab(`wc destroyed ${tabId}`);
+    if(tabs.has(tabId)){
+      tabs.delete(tabId);
+      if(activeTabId===tabId){
+        activeTabId=null;
+        const next=Array.from(tabs.keys()).pop();
+        if(next) showTab(next);
+        else if(mainWindow && !mainWindow.isDestroyed()){
+          mainWindow.webContents.send("tabs:updated", getTabsForRenderer());
+          mainWindow.webContents.send("tabs:active", null);
+          mainWindow.webContents.send("browser:state", null);
+        }
+      } else if(mainWindow && !mainWindow.isDestroyed()){
+        mainWindow.webContents.send("tabs:updated", getTabsForRenderer());
+      }
+    }
+  });
+  wc.on("render-process-gone", (_e:any, details:any)=>{
+    logTab(`render-process-gone ${tabId}`, details);
+    // Only handle actual crashes (not clean exits from tab close)
+    if (details?.reason === 'clean-exit') return;
+    // Mark tab as crashed so renderer can show a reload prompt
+    (state as any).isCrashed = true;
+    state.isLoading = false;
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('tabs:crashed', { tabId, reason: details?.reason, exitCode: details?.exitCode });
+      mainWindow.webContents.send('tabs:updated', getTabsForRenderer());
+    }
+  });
+  const ensureRepaint = () => {
+    if (wc.isDestroyed()) return;
+    if (activeTabId === tabId && mainWindow && !mainWindow.isDestroyed()) {
+      try {
+        const b = view.getBounds();
+        if (b && b.width > 0 && b.height > 0) {
+          view.setBounds(b);
+        }
+        if (typeof (view as any).setVisible === 'function') {
+          (view as any).setVisible(true);
+        }
+        if (typeof wc.invalidate === 'function') {
+          wc.invalidate();
+        }
+      } catch {}
+    }
+  };
+
+  wc.on("did-start-loading", ()=>{ logTab(`did-start-loading ${tabId} ${wc.isDestroyed() ? '' : wc.getURL()}`); state.isLoading=true; if(mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send("tabs:updated", getTabsForRenderer()); });
+  wc.on("did-stop-loading", ()=>{ logTab(`did-stop-loading ${tabId} ${wc.isDestroyed() ? '' : wc.getURL()}`); state.isLoading=false; updateState(true); ensureRepaint(); });
+  wc.on("did-navigate", ()=>{ logTab(`did-navigate ${tabId} ${wc.isDestroyed() ? '' : wc.getURL()}`); updateState(true); });
+  wc.on("did-navigate-in-page", ()=>{ logTab(`did-navigate-in-page ${tabId}`); updateState(); });
+  wc.on("dom-ready", ()=>{ ensureRepaint(); });
+  wc.on("did-finish-load", ()=>{ logTab(`did-finish-load ${tabId} title=${wc.isDestroyed() ? '' : wc.getTitle().slice(0,50)}`); updateState(true); ensureRepaint(); });
+  wc.on("page-title-updated", (_e:any,title:string)=>{ state.title=title; updateState(); });
+  wc.on("page-favicon-updated", (_e:any,favicons:string[])=>{ if(favicons[0]) state.favicon=favicons[0]; updateState(); });
+  wc.on("did-fail-load", (_e:any,code:number, desc:string, url:string)=>{ logTab(`did-fail-load ${tabId} code=${code} desc=${desc} url=${url}`); state.isLoading=false; updateState(true); });
+
+  // Handle popups (OAuth, QR barcode login, dialogs) as native child windows to preserve window.opener
+  wc.setWindowOpenHandler((details:any)=>{
+    const { url, features, disposition } = details;
+    let targetUrl = url;
+    try{
+      if(url && url !== "about:blank") targetUrl = validateUrl(url);
+    }catch(e:any){
+      console.warn("[popup] invalid url blocked:", url, e?.message);
+      return { action:"deny" };
+    }
+
+    const isPopup = disposition === "new-window" || 
+                    (features && (features.includes("width=") || features.includes("height=") || features.includes("popup="))) ||
+                    /login|auth|oauth|passport|signin|signup|accounts\.google/i.test(targetUrl);
+
+    if(isPopup){
+      let width = 600;
+      let height = 720;
+      if(features){
+        const wMatch = features.match(/width=(\d+)/);
+        const hMatch = features.match(/height=(\d+)/);
+        if(wMatch && parseInt(wMatch[1], 10) >= 320) width = Math.min(parseInt(wMatch[1], 10), 1000);
+        if(hMatch && parseInt(hMatch[1], 10) >= 400) height = Math.min(parseInt(hMatch[1], 10), 900);
+      }
+
+      return {
+        action: "allow",
+        overrideBrowserWindowOptions: {
+          modal: false,
+          width,
+          height,
+          minWidth: 360,
+          minHeight: 400,
+          resizable: true,
+          minimizable: true,
+          maximizable: true,
+          fullscreen: false,
+          fullscreenable: true,
+          center: true,
+          backgroundColor: "#0F0E0D",
+          autoHideMenuBar: true,
+          webPreferences: {
+            partition, // exactly same partition so all session & cookies are shared!
+            contextIsolation: true,
+            nodeIntegration: false,
+            sandbox: true,
+            webviewTag: false,
+            allowRunningInsecureContent: false,
+            preload: tabPreloadPath,
+          }
+        }
+      };
+    }
+
+    // Normal link (e.g. target="_blank" without popup features): open as a new tab in workspace
+    setTimeout(()=>{
+      try{
+        if(mainWindow && !mainWindow.isDestroyed()){
+          createTab(account, { ...group, url: targetUrl }, cleanBounds, targetUrl);
+        }
+      }catch(e:any){
+        console.warn("[tab:open] failed to create tab:", e?.message);
+      }
+    }, 10);
+
+    return { action:"deny" };
+  });
+
+  wc.on("did-create-window", (popupWin:BrowserWindow)=>{
+    try{
+      popupWin.setMenuBarVisibility(false);
+      popupWin.setFullScreen(false);
+      popupWin.center();
+      popupWin.webContents.on("will-navigate", (event:any, navUrl:string)=>{
+        if(navUrl === "about:blank" || navUrl.startsWith("blob:") || navUrl.startsWith("data:")) return;
+        try{ validateUrl(navUrl); }catch{ event.preventDefault(); return; }
+        if(/^(file|javascript|vbscript):/i.test(navUrl)) event.preventDefault();
+      });
+      popupWin.webContents.setWindowOpenHandler((subDetails:any)=>{
+        try{
+          const v = subDetails.url === "about:blank" ? "about:blank" : validateUrl(subDetails.url);
+          return {
+            action: "allow",
+            overrideBrowserWindowOptions: {
+              width: 600,
+              height: 720,
+              minWidth: 360,
+              minHeight: 400,
+              resizable: true,
+              minimizable: true,
+              maximizable: true,
+              fullscreen: false,
+              center: true,
+              icon: getAppIcon(),
+              backgroundColor: "#0F0E0D",
+              autoHideMenuBar: true,
+              webPreferences: {
+                partition,
+                contextIsolation: true,
+                nodeIntegration: false,
+                sandbox: true,
+              }
+            }
+          };
+        }catch{
+          return { action:"deny" };
+        }
+      });
+    }catch{}
+  });
+
+  wc.on("will-navigate", (event:any, url:string)=>{
+    if(url === "about:blank" || url.startsWith("blob:") || url.startsWith("data:")) return;
+    try{ validateUrl(url); }catch{ event.preventDefault(); return; }
+    if(/^(file|javascript|vbscript):/i.test(url)) event.preventDefault();
+  });
+
+  // Suppress unsolicited conditional WebAuthn mediation that triggers Windows Security dialog.
+  // Only intercepts navigator.credentials.get({ mediation: "conditional" }) — the automatic,
+  // page-initiated passkey autofill prompt. Explicit user-initiated passkey / security-key
+  // flows (mediation: "optional" / "required" / undefined) are fully preserved.
+  wc.on("dom-ready", () => {
+    if (wc.isDestroyed()) return;
+    wc.executeJavaScript(`(function(){
+      if (window.__amConditionalWebAuthnPatched) return;
+      window.__amConditionalWebAuthnPatched = true;
+      if (!navigator.credentials || typeof navigator.credentials.get !== 'function') return;
+      var _orig = navigator.credentials.get.bind(navigator.credentials);
+      navigator.credentials.get = function(options) {
+        if (options && options.mediation === 'conditional') {
+          return Promise.reject(new DOMException(
+            'The operation either timed out or was not allowed.',
+            'NotAllowedError'
+          ));
+        }
+        return _orig(options);
+      };
+    })();`).catch(function(){});
+  });
+
+  // Attach and position view in mainWindow BEFORE loading URL, so Chromium compositor is active
+  if (activate) {
+    showTab(tabId, cleanBounds);
+  } else {
+    try {
+      if (cleanBounds) {
+        view.setBounds({ x: -10000, y: -10000, width: cleanBounds.width, height: cleanBounds.height });
+      }
+      if (typeof (view as any).setVisible === 'function') {
+        (view as any).setVisible(false);
+      }
+    } catch {}
+    mainWindow.webContents.send("tabs:updated", getTabsForRenderer());
+  }
+  wc.loadURL(validatedUrl).catch(() => {});
+  store.setLastOpened(account.id);
+  mainWindow.webContents.send("db:changed");
+  return { tabId, partition, state };
+}
+function closeTab(tabId:string){
+  const entry=tabs.get(tabId);
+  if(!entry) return { success:false };
+
+  // 1. Immediately mute, stop, and destroy the WebContents so sound & video STOP immediately
+  if(entry.view && !entry.view.webContents?.isDestroyed()){
+    const wc = entry.view.webContents;
+    try {
+      wc.setAudioMuted(true);
+    } catch {}
+    try {
+      wc.stop();
+    } catch {}
+    if(mainWindow && !mainWindow.isDestroyed()){
+      try{ 
+        if(mainWindow.contentView.children.includes(entry.view)){
+          mainWindow.contentView.removeChildView(entry.view); 
+        }
+      }catch{}
+    }
+    try {
+      wc.loadURL("about:blank").catch(() => {});
+    } catch {}
+    try {
+      if (typeof wc.close === "function") {
+        wc.close();
+      } else if (typeof (wc as any).destroy === "function") {
+        (wc as any).destroy();
+      }
+    } catch {}
+  }
+
+  tabs.delete(tabId);
+  if(activeTabId===tabId){
+    activeTabId=null;
+    extensionPopupHost.closePopup();
+    // activate next tab if any
+    const next=Array.from(tabs.keys()).pop();
+    if(next) showTab(next);
+    else if(mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send("tabs:updated", getTabsForRenderer());
+      mainWindow.webContents.send("tabs:active", null);
+      mainWindow.webContents.send("browser:state", null);
+    }
+  } else if(mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send("tabs:updated", getTabsForRenderer());
+  }
+  return { success:true };
+}
+function closeOthers(keepId:string){
+  const toClose=Array.from(tabs.keys()).filter(id=>id!==keepId);
+  for(const id of toClose) closeTab(id);
+  if(tabs.has(keepId)) showTab(keepId);
+  return { success:true };
+}
+function duplicateTab(tabId:string, bounds?:any){
+  const entry=tabs.get(tabId);
+  if(!entry) throw new Error("Tab not found");
+
+  // Phase 10 Entitlement Check: FREE allows max 1 tab per account
+  const entitlement = apiClient.getEffectiveEntitlement();
+  if (entitlement.limits?.accounts !== null && entitlement.limits?.accounts !== undefined) {
+    throw new Error("ENTITLEMENT_LIMIT_REACHED: Free plan allows only 1 tab per account. Upgrade to PRO for unlimited tabs.");
+  }
+
+  // find account and group
+  const accounts=store.getAccounts();
+  const acc=accounts.find(a=>a.id===entry.state.accountId);
+  if(!acc) throw new Error("Account not found");
+  const groups=store.getGroups();
+  const grp=groups.find(g=>g.id===acc.groupId);
+  if(!grp) throw new Error("Group not found");
+  return createTab(acc, grp, bounds, entry.state.url);
+}
+
+// Legacy single-view helpers for backward compat (used by old App)
+let legacyActiveView:any=null;
+let legacyActiveAccount:any=null;
+function createAccountWindow(account:any, groupUrl:string){
+  validateProfileId(account.profileId);
+  const validatedUrl=validateUrl(groupUrl);
+  profileManager.ensureProfileDir(account.profileId);
+  const partition=partitionFor(account.profileId);
+  setupProfileSession(partition);
+  let win=accountWindows.get(account.profileId);
+  if(win && !win.isDestroyed()){ win.focus(); return win; }
+  let w=new BrowserWindow({ width:1280, height:800, backgroundColor:"#0F0E0D", title: account.name+" - Isolated", icon: getAppIcon(), webPreferences:{ partition, contextIsolation:true, nodeIntegration:false, sandbox:true, webviewTag:false, allowRunningInsecureContent:false }, show:false });
+  w.webContents.on("did-finish-load", ()=>{ if(!w!.isDestroyed()) w!.show(); });
+  w.webContents.setWindowOpenHandler((details:any)=>{
+    const { url, features } = details;
+    let targetUrl = url;
+    try{ if(url && url !== "about:blank") targetUrl = validateUrl(url); }catch{ return { action: "deny" }; }
+    let width = 900;
+    let height = 720;
+    if(features){
+      const wMatch = features.match(/width=(\d+)/);
+      const hMatch = features.match(/height=(\d+)/);
+      if(wMatch && parseInt(wMatch[1], 10) >= 300) width = parseInt(wMatch[1], 10);
+      if(hMatch && parseInt(hMatch[1], 10) >= 300) height = parseInt(hMatch[1], 10);
+    }
+    return {
+      action: "allow",
+      overrideBrowserWindowOptions: {
+        parent: w,
+        width,
+        height,
+        minWidth: 400,
+        minHeight: 400,
+        icon: getAppIcon(),
+        backgroundColor: "#0F0E0D",
+        autoHideMenuBar: true,
+        webPreferences: {
+          partition,
+          contextIsolation: true,
+          nodeIntegration: false,
+          sandbox: true,
+          webviewTag: false,
+          allowRunningInsecureContent: false,
+        }
+      }
+    };
+  });
+  w.webContents.on("will-navigate", (event, url)=>{
+    if(url === "about:blank" || url.startsWith("blob:") || url.startsWith("data:")) return;
+    try{ validateUrl(url); }catch{ event.preventDefault(); return; }
+    if(/^(file|javascript|vbscript):/i.test(url)) event.preventDefault();
+  });
+  w.loadURL(validatedUrl);
+  w.on("closed", ()=> accountWindows.delete(account.profileId));
+  accountWindows.set(account.profileId,w);
+  store.setLastOpened(account.id);
+  mainWindow?.webContents.send("db:changed");
+  return w;
+}
+function getLegacyState(){
+  if(!legacyActiveView) return null;
+  const wc=legacyActiveView.webContents;
+  return { url: wc.getURL(), title: wc.getTitle(), canGoBack: wc.navigationHistory.canGoBack(), canGoForward: wc.navigationHistory.canGoForward() };
+}
+// IPC: DB
+ipcMain.handle("db:getGroups", ()=> store.getGroups());
+ipcMain.handle("db:getAccounts", ()=> store.getAccounts());
+ipcMain.handle("db:getAccountsByGroup", (_e:any,gid:string)=> { validateId(gid); return store.getAccountsByGroup(gid); });
+ipcMain.handle("db:addGroup", (_e:any,g:any)=>{
+  validateGroupName(g.name);
+  const url=validateUrl(g.url);
+  if(!g.id) throw new Error("Missing Group ID");
+  validateId(g.id);
+
+  // Phase 10 Entitlement Check
+  const entitlement = apiClient.getEffectiveEntitlement();
+  if (entitlement.limits?.groups !== null && entitlement.limits?.groups !== undefined) {
+    const currentGroups = store.getGroups();
+    if (currentGroups.length >= entitlement.limits.groups) {
+      throw new Error("ENTITLEMENT_LIMIT_REACHED: Group limit reached.");
+    }
+  }
+
+  return store.addGroup({...g, url});
+});
+ipcMain.handle("db:updateGroup", (_e:any,id:string,patch:any)=>{
+  validateId(id);
+  if(patch.name) validateGroupName(patch.name);
+  if(patch.url) patch.url=validateUrl(patch.url);
+  if(patch.id && patch.id !== id) throw new Error("ID mismatch");
+  // whitelist patch keys
+  const allowed = new Set(["name","url","website_url","icon","description","sort_order"]);
+  for(const k of Object.keys(patch)) if(!allowed.has(k)) throw new Error("Invalid patch key: "+k);
+  return store.updateGroup(id,patch);
+});
+ipcMain.handle("db:reorderGroups", (_e:any,ids:string[])=> {
+  if(!Array.isArray(ids) || ids.length===0) throw new Error("Invalid ids");
+  if(ids.length>100) throw new Error("Too many groups");
+  for(const id of ids) validateId(id);
+  if(new Set(ids).size !== ids.length) throw new Error("Duplicate ids");
+  return store.reorderGroups(ids);
+});
+ipcMain.handle("db:deleteGroup", async (_e:any,id:string)=>{
+  validateId(id);
+  const accts=store.getAccountsByGroup(id);
+  for(const a of accts){ const w=accountWindows.get(a.profileId); if(w && !w.isDestroyed()) w.close(); }
+  // close tabs belonging to group
+  for(const [tid, t] of Array.from(tabs.entries())) if(t.state.groupId===id) closeTab(tid);
+  store.deleteGroup(id);
+  return { success:true };
+});
+ipcMain.handle("db:addAccount", (_e:any,a:any)=>{
+  if(!a || typeof a !== "object") throw new Error("Invalid account");
+  if(!a.id) throw new Error("Missing account ID");
+  validateId(a.id);
+  if(!a.groupId) throw new Error("Missing groupId");
+  validateId(a.groupId);
+  if(String(a.name||"").trim()) validateAccountName(a.name);
+  validateProfileId(a.profileId);
+  ensureUniqueProfileId(store.getAccounts(), a.profileId);
+
+  // Phase 10 Entitlement Check
+  const entitlement = apiClient.getEffectiveEntitlement();
+  if (entitlement.limits?.accounts !== null && entitlement.limits?.accounts !== undefined) {
+    const currentAccounts = store.getAccounts();
+    if (currentAccounts.length >= entitlement.limits.accounts) {
+      throw new Error("ENTITLEMENT_LIMIT_REACHED: Account limit reached.");
+    }
+  }
+
+  profileManager.ensureProfileDir(a.profileId);
+  return store.addAccount(a);
+});
+ipcMain.handle("db:updateAccount", (_e:any,id:string,patch:any)=>{
+  validateId(id);
+  if(patch.name) validateAccountName(patch.name);
+  if(patch.profileId) {
+    validateProfileId(patch.profileId);
+    ensureUniqueProfileId(store.getAccounts(), patch.profileId, id);
+  }
+  if(patch.id && patch.id !== id) throw new Error("ID mismatch");
+  if(patch.groupId) validateId(patch.groupId);
+  const allowed = new Set(["name","groupId","group_id","profileId","profile_id","profile_path","notes","icon","status","lastAccessedAt","lastOpenedAt"]);
+  for(const k of Object.keys(patch)) if(!allowed.has(k)) throw new Error("Invalid patch key: "+k);
+  return store.updateAccount(id,patch);
+});
+ipcMain.handle("db:deleteAccount", async (_e:any,id:string)=>{
+  validateId(id);
+  const acct=store.getAccounts().find(x=>x.id===id);
+  if(acct){
+    const w=accountWindows.get(acct.profileId); if(w && !w.isDestroyed()) w.close();
+    for(const [tid,t] of Array.from(tabs.entries())) if(t.state.accountId===id) closeTab(tid);
+  }
+  store.deleteAccount(id);
+  return {success:true};
+});
+ipcMain.handle("db:export", ()=> store.exportDB());
+ipcMain.handle("db:import", (_e:any,data:any)=>{
+  for(const g of data.groups){ validateGroupName(g.name); validateUrl(g.url||g.website_url); }
+  for(const a of data.accounts){ validateAccountName(a.name); validateProfileId(a.profileId||a.profile_id); }
+  return store.importDB(data);
+});
+
+ipcMain.handle("db:path", ()=> store.getPath());
+ipcMain.handle("db:profilePath", (_e:any,pid:string)=> { validateProfileId(pid); return store.getProfilePath(pid); });
+ipcMain.handle("db:validateProfileIsolation", ()=> store.validateProfileIsolation());
+ipcMain.handle("db:getProfileConflicts", ()=> store.getProfileConflicts());
+
+// Extensions (Phase 12.2 / Phase 13D: PRO Feature)
+function checkExtensionProEntitlement(): void {
+  const entitlement = apiClient.getEffectiveEntitlement();
+  const isPro = Boolean(
+    (entitlement?.license?.plan && entitlement?.license?.plan !== "FREE" && (entitlement?.license?.status === "ACTIVE" || !entitlement?.license?.status)) ||
+    (entitlement?.limits && entitlement.limits.groups === null && entitlement.limits.accounts === null) ||
+    entitlement?.features?.extension_management
+  );
+  if (!isPro) {
+    throw new Error("PRO_FEATURE_REQUIRED: Fitur Manajemen Ekstensi Browser eksklusif untuk pengguna paket PRO. Silakan upgrade lisensi Anda.");
+  }
+}
+
+ipcMain.handle("extensions:list", () => extensionRegistry.list());
+ipcMain.handle("extensions:inspectFolder", (_e: any, folderPath: string) => {
+  checkExtensionProEntitlement();
+  return extensionService.inspectFolder(folderPath);
+});
+ipcMain.handle("extensions:confirmInstall", (_e: any, stagingId: string, globalConfirmed: boolean) => {
+  checkExtensionProEntitlement();
+  return extensionService.confirmInstall(stagingId, globalConfirmed);
+});
+ipcMain.handle("extensions:toggleEnable", async (_e: any, installId: string, enabled: boolean) => {
+  checkExtensionProEntitlement();
+  if (enabled) {
+    return await extensionService.enableExtension(installId);
+  } else {
+    return await extensionService.disableExtension(installId);
+  }
+});
+ipcMain.handle("extensions:remove", async (_e: any, installId: string) => {
+  checkExtensionProEntitlement();
+  return await extensionService.removeExtension(installId);
+});
+ipcMain.handle("extensions:updateManual", async (_e: any, installId: string, folderPath: string, allowDowngrade?: boolean) => {
+  checkExtensionProEntitlement();
+  return await extensionService.manualUpdateExtension(installId, folderPath, allowDowngrade);
+});
+ipcMain.handle("extensions:openPopup", async (_e: any, installId: string, anchorBounds?: any) => {
+  const record = extensionRegistry.get(installId);
+  if (!record) throw new Error("Extension not found");
+  if (!record.action?.defaultPopup) throw new Error("Extension does not declare a default_popup");
+  if (!record.extensionId) throw new Error("Extension has not been loaded into an active session yet");
+
+  const activeTab = getActiveTab();
+  if (!activeTab || !activeTab.profileId) {
+    throw new Error("No active account tab found to anchor extension popup");
+  }
+
+  extensionPopupHost.openPopup({
+    extensionId: record.extensionId,
+    popupPath: record.action.defaultPopup,
+    activeProfileId: activeTab.profileId,
+    anchorBounds,
+    parentWindow: mainWindow || undefined,
+  });
+  return { success: true };
+});
+ipcMain.handle("extensions:closePopup", async () => {
+  extensionPopupHost.closePopup();
+  return { success: true };
+});
+ipcMain.handle("extensions:selectFolder", async () => {
+  checkExtensionProEntitlement();
+  if (!mainWindow) throw new Error("No window");
+  const { canceled, filePaths } = await dialog.showOpenDialog(mainWindow, {
+    title: "Select Unpacked Extension Directory",
+    properties: ["openDirectory"],
+  });
+  if (canceled || !filePaths[0]) return { canceled: true };
+  return { canceled: false, folderPath: filePaths[0] };
+});
+
+
+// Settings
+ipcMain.handle("settings:get", ()=> loadSettings());
+ipcMain.handle("settings:save", (_e:any, s:any)=> saveSettings(s));
+ipcMain.handle("settings:path", ()=> getSettingsPath());
+// Storage
+ipcMain.handle("storage:info", ()=> getStorageInfo());
+ipcMain.handle("storage:paths", ()=> getStoragePaths());
+// Backup
+ipcMain.handle("backup:export", async ()=> {
+  if(!mainWindow) throw new Error("No window");
+  return await exportWorkspace(mainWindow);
+});
+ipcMain.handle("backup:preview", async (_e:any, filePath:string)=> await importPreview(filePath));
+ipcMain.handle("backup:import", async (_e:any, filePath:string, strategy:any)=> {
+  if(!mainWindow) throw new Error("No window");
+  return await importWorkspace(filePath, strategy, mainWindow);
+});
+ipcMain.handle("backup:select", async ()=>{
+  const { dialog } = await import("electron");
+  if(!mainWindow) throw new Error("No window");
+  const { canceled, filePaths } = await dialog.showOpenDialog(mainWindow, {
+    title:"Import Workspace",
+    filters:[{name:"AI Workspace Backup", extensions:["awmbackup","json"]},{name:"All Files", extensions:["*"]}],
+    properties:["openFile"]
+  });
+  if(canceled || !filePaths[0]) return { canceled:true };
+  return { canceled:false, filePath: filePaths[0] };
+});
+
+// Storage Manager
+ipcMain.handle("storage:all", ()=> getAllStorage());
+ipcMain.handle("storage:check", ()=> checkProfiles());
+ipcMain.handle("storage:orphans", ()=> getOrphanedProfiles());
+ipcMain.handle("storage:clearCache", async (_e:any, profileId:string)=>{
+  validateProfileId(profileId);
+  return await clearCacheSafe(profileId);
+});
+ipcMain.handle("storage:clearAllCache", async ()=>{
+  return await clearAllCacheSafe();
+});
+ipcMain.handle("storage:deleteProfile", async (_e:any, profileId:string)=>{
+  validateProfileId(profileId);
+  const isActive = (pid:string)=> {
+    validateProfileId(pid);
+    for(const [, t] of tabs) if(t.state.profileId===pid) return true;
+    if(accountWindows.has(pid)){
+      const w=accountWindows.get(pid);
+      if(w && !w.isDestroyed()) return true;
+    }
+    return false;
+  };
+  return await deleteProfile(profileId, isActive);
+});
+ipcMain.handle("storage:deleteAllOrphans", async ()=>{
+  const isActive = (pid:string)=> {
+    validateProfileId(pid);
+    for(const [, t] of tabs) if(t.state.profileId===pid) return true;
+    if(accountWindows.has(pid)){
+      const w=accountWindows.get(pid);
+      if(w && !w.isDestroyed()) return true;
+    }
+    return false;
+  };
+  return await deleteAllOrphans(isActive);
+});
+ipcMain.handle("storage:openFolder", async (_e:any, profileId:string)=>{
+  validateProfileId(profileId);
+  return openProfileFolder(profileId);
+});
+ipcMain.handle("storage:account", (_e:any, account:any)=>{
+  if(!account || !account.profileId) throw new Error("Invalid account");
+  validateProfileId(account.profileId);
+  return getAccountStorage(account);
+});
+
+// Tabs IPC
+ipcMain.handle("tabs:list", ()=> getTabsForRenderer());
+ipcMain.handle("tabs:active", ()=> getActiveTab());
+ipcMain.handle("tabs:create", (_e:any, account:any, group:any, bounds:any)=> createTab(account, group, bounds));
+ipcMain.handle("tabs:switch", (_e:any, tabId:string, bounds:any)=> {
+  if(typeof tabId !== "string" || !tabId.startsWith("tab_")) throw new Error("Invalid tabId");
+  showTab(tabId, bounds); return getActiveTab();
+});
+ipcMain.handle("tabs:close", (_e:any, tabId:string)=> {
+  if(typeof tabId !== "string" || !tabId.startsWith("tab_")) throw new Error("Invalid tabId");
+  return closeTab(tabId);
+});
+ipcMain.handle("tabs:closeOthers", (_e:any, keepId:string)=> {
+  if(typeof keepId !== "string" || !keepId.startsWith("tab_")) throw new Error("Invalid tabId");
+  return closeOthers(keepId);
+});
+ipcMain.handle("tabs:duplicate", (_e:any, tabId:string, bounds:any)=> {
+  if(typeof tabId !== "string" || !tabId.startsWith("tab_")) throw new Error("Invalid tabId");
+  return duplicateTab(tabId, bounds);
+});
+ipcMain.handle("tabs:reload", (_e:any, tabId?:string, bounds?:any)=>{
+  const id = tabId || activeTabId || (tabs.size > 0 ? Array.from(tabs.keys())[0] : null);
+  if(!id) return null;
+  const entry = tabs.get(id);
+  if(entry?.view && !entry.view.webContents?.isDestroyed()) {
+    activeTabId = id;
+    const clean = validateBounds(bounds);
+    const b = mainWindow?.getContentBounds();
+    const effectiveBounds = clean || (b ? { x: 280, y: 96 + 40, width: Math.max(200, b.width - 280), height: Math.max(200, b.height - 96 - 40) } : undefined);
+    // Ensure tab view is attached to contentView and bounds are set properly
+    showTab(id, effectiveBounds);
+    // Reset crash state so UI clears the crash overlay
+    if ((entry.state as any).isCrashed) {
+      delete (entry.state as any).isCrashed;
+      entry.state.isLoading = true;
+    }
+    const curUrl = entry.view.webContents.getURL();
+    const targetUrl = entry.state.url || curUrl;
+    if (!curUrl || curUrl === "about:blank" || curUrl === "") {
+      if (targetUrl) {
+        entry.view.webContents.loadURL(targetUrl).catch(() => {});
+      }
+    } else {
+      entry.view.webContents.reloadIgnoringCache();
+    }
+    if (typeof entry.view.webContents.invalidate === 'function') {
+      try { entry.view.webContents.invalidate(); } catch {}
+    }
+    try { entry.view.webContents.focus(); } catch {}
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('tabs:updated', getTabsForRenderer());
+      mainWindow.webContents.send('tabs:active', getActiveTab());
+    }
+  }
+  return { success:true };
+});
+function isProEntitlement(entitlement: any): boolean {
+  const plan = entitlement?.license?.plan;
+  const status = entitlement?.license?.status;
+  if (plan && plan !== "FREE" && (status === "ACTIVE" || !status)) return true;
+  if (entitlement?.features?.extension_management) return true;
+  if (entitlement?.limits && entitlement.limits.groups === null && entitlement.limits.accounts === null) return true;
+  return false;
+}
+
+ipcMain.handle("tabs:navigate", (_e:any, tabId:string, url:string)=>{
+  // Phase 13D: PRO Omnibox Navigation Enforcement
+  const entitlement = apiClient.getEffectiveEntitlement();
+  if (!isProEntitlement(entitlement)) {
+    throw new Error("PRO_FEATURE_REQUIRED: Navigasi bebas bilah alamat (Address Bar) eksklusif untuk pengguna paket PRO.");
+  }
+  const entry=tabs.get(tabId||activeTabId||"");
+  if(!entry || !entry.view || entry.view.webContents?.isDestroyed()) throw new Error("Tab not found");
+  const v=validateUrl(url);
+  // Reset crash state on new navigation
+  if ((entry.state as any).isCrashed) {
+    delete (entry.state as any).isCrashed;
+    entry.state.isLoading = true;
+  }
+  entry.view.webContents.loadURL(v);
+  return { success:true };
+});
+ipcMain.handle("tabs:updateBounds", (_e:any, bounds:any)=>{
+  const clean = validateBounds(bounds);
+  if(!clean) throw new Error("Invalid bounds");
+  if(activeTabId){
+    const entry=tabs.get(activeTabId);
+    if(entry?.view && !entry.view.webContents?.isDestroyed()) {
+      try { entry.view.setBounds(clean); } catch {}
+    }
+  }
+  return { success:true };
+});
+ipcMain.handle("tabs:hideAll", ()=>{
+  hideAllTabs();
+  logTab("hideAllTabs called");
+  return {success:true};
+});
+ipcMain.handle("tabs:setVisible", (_e:any, visible:boolean, bounds?:any)=>{
+  if(!visible){
+    hideAllTabs();
+  } else if(activeTabId){
+    showTab(activeTabId, bounds);
+    const activeEntry = tabs.get(activeTabId);
+    if (activeEntry?.view && !activeEntry.view.webContents?.isDestroyed()) {
+      try {
+        if (typeof activeEntry.view.webContents.invalidate === 'function') {
+          activeEntry.view.webContents.invalidate();
+        }
+      } catch {}
+    }
+  }
+  return {success:true};
+});
+
+// Legacy single browser IPC (for old App compatibility)
+ipcMain.handle("session:launch", (_e:any, account:any, groupUrl:string)=>{ validateProfileId(account.profileId); const win=createAccountWindow(account, groupUrl); return { success:true, partition: partitionFor(account.profileId) }; });
+ipcMain.handle("session:clear", async (_e:any, profileId:string)=>{ validateProfileId(profileId); await profileManager.clearProfile(profileId); return {success:true}; });
+ipcMain.handle("session:list", ()=> Array.from(accountWindows.entries()).map(([pid,w])=>({profileId:pid, title: w.isDestroyed()? "(closed)": w.getTitle(), url: w.isDestroyed()? "": w.webContents.getURL()})));
+ipcMain.handle("browser:open", (_e:any, account:any, groupUrl:string, bounds:any)=>{
+  // legacy: create tab
+  const groups=store.getGroups();
+  const grp=groups.find(g=>g.id===account.groupId) || { url: groupUrl };
+  return createTab(account, grp, bounds);
+});
+ipcMain.handle("browser:close", ()=>{
+  if(activeTabId) closeTab(activeTabId);
+  else if(legacyActiveView){
+    try {
+      legacyActiveView.webContents.setAudioMuted(true);
+      legacyActiveView.webContents.stop();
+      legacyActiveView.webContents.loadURL("about:blank").catch(() => {});
+      legacyActiveView.webContents.close();
+    } catch {}
+    if(mainWindow && !mainWindow.isDestroyed()){
+      try{ mainWindow.contentView.removeChildView(legacyActiveView); }catch{}
+    }
+    legacyActiveView=null;
+  }
+  return {success:true};
+});
+ipcMain.handle("browser:back", ()=>{
+  const entry=activeTabId ? tabs.get(activeTabId) : null;
+  if(entry?.view.webContents.navigationHistory.canGoBack()) entry.view.webContents.navigationHistory.goBack();
+  else if(legacyActiveView?.webContents.navigationHistory.canGoBack()) legacyActiveView.webContents.navigationHistory.goBack();
+  return entry ? { url: entry.state.url, title: entry.state.title } : getLegacyState();
+});
+ipcMain.handle("browser:forward", ()=>{
+  const entry=activeTabId ? tabs.get(activeTabId) : null;
+  if(entry?.view.webContents.navigationHistory.canGoForward()) entry.view.webContents.navigationHistory.goForward();
+  else if(legacyActiveView?.webContents.navigationHistory.canGoForward()) legacyActiveView.webContents.navigationHistory.goForward();
+  return entry ? { url: entry.state.url } : getLegacyState();
+});
+ipcMain.handle("browser:reload", ()=>{ const e=activeTabId?tabs.get(activeTabId):null; if(e) e.view.webContents.reload(); else legacyActiveView?.webContents.reload(); return {success:true}; });
+ipcMain.handle("browser:navigate", (_e:any, url:string)=>{
+  // Phase 13D: PRO Omnibox Navigation Enforcement
+  const entitlement = apiClient.getEffectiveEntitlement();
+  if (!isProEntitlement(entitlement)) {
+    throw new Error("PRO_FEATURE_REQUIRED: Navigasi bebas bilah alamat (Address Bar) eksklusif untuk pengguna paket PRO.");
+  }
+  const v=validateUrl(url);
+  const e=activeTabId?tabs.get(activeTabId):null;
+  if(e) e.view.webContents.loadURL(v); else legacyActiveView?.webContents.loadURL(v);
+  return {success:true};
+});
+ipcMain.handle("browser:openExternal", (_e:any, url:string)=>{ const v=validateUrl(url); shell.openExternal(v); return {success:true}; });
+ipcMain.handle("browser:getState", ()=>{
+  const e=activeTabId?tabs.get(activeTabId):null;
+  if(e) return { url: e.state.url, title: e.state.title, canGoBack: e.state.canGoBack, canGoForward: e.state.canGoForward, favicon: e.state.favicon, isLoading: e.state.isLoading };
+  return getLegacyState();
+});
+ipcMain.handle("browser:zoom",(_e:any,action:string)=>{
+  if(action!=="in" && action!=="out" && action!=="reset") throw new Error("Invalid zoom action");
+  return setActiveWebsiteZoom(action);
+});
+ipcMain.handle("browser:getZoom",()=>{
+  const entry=activeWebsiteEntry();
+  return {success:Boolean(entry),zoomPercent:entry?.state.zoomPercent||100};
+});
+ipcMain.handle("browser:find",(_e:any,query:string,forward=true,findNext=false)=>{
+  const entry=activeWebsiteEntry();
+  if(!entry) return {success:false,error:"No active website."};
+  const text=String(query||"").slice(0,500);
+  if(!text){ entry.view.webContents.stopFindInPage("clearSelection"); return {success:true,requestId:0}; }
+  const requestId=entry.view.webContents.findInPage(text,{forward:Boolean(forward),findNext:Boolean(findNext)});
+  return {success:true,requestId};
+});
+ipcMain.handle("browser:stopFind",()=>{
+  const entry=activeWebsiteEntry();
+  if(!entry) return {success:false,error:"No active website."};
+  entry.view.webContents.stopFindInPage("clearSelection");
+  return {success:true};
+});
+ipcMain.handle("browser:print",()=>printActiveWebsite());
+ipcMain.handle("browser:toggleFullScreen", (_e:any, flag?: boolean) => {
+  toggleFullScreenMode(flag);
+  return { success: true, isFullScreen: mainWindow ? mainWindow.isFullScreen() : false };
+});
+ipcMain.handle("browser:isFullScreen", () => {
+  return { success: true, isFullScreen: mainWindow ? mainWindow.isFullScreen() : false };
+});
+ipcMain.handle("browser:showMenu",(_e:any, options?:{ isFocusMode?: boolean })=>{
+  const entry=activeWebsiteEntry();
+  if(!entry || !mainWindow) return {success:false,error:"No active website."};
+  const isFull = mainWindow.isFullScreen() || Boolean(options?.isFocusMode);
+  const menu=Menu.buildFromTemplate([
+    {label:"Find in Page",accelerator:"CmdOrCtrl+F",click:()=>mainWindow?.webContents.send("browser:command",{command:"find",tabId:activeTabId})},
+    {type:"separator"},
+    {label:"Zoom Out",accelerator:"CmdOrCtrl+-",click:()=>setActiveWebsiteZoom("out")},
+    {label:`Zoom: ${entry.state.zoomPercent}%`,enabled:false},
+    {label:"Zoom In",accelerator:"CmdOrCtrl+Plus",click:()=>setActiveWebsiteZoom("in")},
+    {label:"Reset Zoom to 100%",accelerator:"CmdOrCtrl+0",click:()=>setActiveWebsiteZoom("reset")},
+    {type:"separator"},
+    {label:"Print",accelerator:"CmdOrCtrl+P",click:()=>void printActiveWebsite()},
+    {type:"separator"},
+    {
+      label: isFull ? "Exit Full Screen" : "Focus Mode (Full Screen)",
+      type: "checkbox",
+      checked: isFull,
+      accelerator: "F11",
+      click:()=> toggleFullScreenMode()
+    },
+  ] as any);
+  menu.popup({window:mainWindow});
+  return {success:true};
+});
+ipcMain.handle("browser:updateBounds", (_e:any, bounds:any)=>{
+  const clean = validateBounds(bounds);
+  if(!clean) throw new Error("Invalid bounds");
+  const e=activeTabId?tabs.get(activeTabId):null;
+  if(e) e.view.setBounds(clean);
+  else if(legacyActiveView) legacyActiveView.setBounds(clean);
+  return {success:true};
+});
+
+// Smart Group preview: fetch title, favicon, suggested name
+async function fetchFaviconAndCache(hostname:string): Promise<string> {
+  // sanitize hostname: only allow valid host characters, prevent path traversal
+  if(typeof hostname !== "string" || hostname.length===0 || hostname.length>253) throw new Error("Invalid hostname");
+  if(!/^[a-zA-Z0-9.-]+$/.test(hostname)) throw new Error("Invalid hostname characters");
+  if(hostname.includes("..")) throw new Error("Invalid hostname");
+  const safeHostname = hostname.replace(/[^a-zA-Z0-9.-]/g, "_");
+  const cacheDir=getIconsDir();
+  try{ fs.mkdirSync(cacheDir,{recursive:true}); }catch{}
+  const cachedPath=path.join(cacheDir, safeHostname+".png");
+  // if cached and recent (<7d) return cached
+  try{
+    if(fs.existsSync(cachedPath)){
+      const stat=fs.statSync(cachedPath);
+      if(Date.now()-stat.mtimeMs < 7*24*60*60*1000){
+        return "file://"+cachedPath;
+      }
+    }
+  }catch{}
+  // try fetch via google s2 — with size limit and timeout
+  const urls=[
+    "https://www.google.com/s2/favicons?domain="+safeHostname+"&sz=64",
+    "https://"+safeHostname+"/favicon.ico",
+    "https://"+safeHostname+"/favicon.png"
+  ];
+  for(const u of urls){
+    try{
+      const controller = new AbortController();
+      const t = setTimeout(()=> controller.abort(), 5000);
+      const res=await fetch(u, { signal: controller.signal, headers: { "User-Agent": "Mozilla/5.0" } } as any);
+      clearTimeout(t);
+      if(res.ok){
+        const ct = res.headers.get("content-type") || "";
+        // only accept image types
+        if(ct && !ct.startsWith("image/") && !ct.includes("octet")) continue;
+        const ab = await res.arrayBuffer();
+        if(ab.byteLength > 500 * 1024) continue; // 500KB limit
+        const buf=Buffer.from(ab);
+        if(buf.length>100){
+          // ensure cache path still inside favicons dir
+          const resolvedCache = path.resolve(cachedPath);
+          const resolvedDir = path.resolve(cacheDir);
+          if(!resolvedCache.startsWith(resolvedDir + path.sep)) continue;
+          fs.writeFileSync(cachedPath, buf);
+          return "file://"+cachedPath;
+        }
+      }
+    }catch{}
+  }
+  return "";
+}
+function suggestedNameFromHostname(hostname:string, title:string){
+  if(title && title.trim().length>2 && title.trim().length<40){
+    // clean title: remove " - Official" etc, take first part
+    let t=title.split(/[-|�]/)[0].trim();
+    // remove common suffixes
+    t=t.replace(/\s*\(Official\).*/i,"").trim();
+    if(t.length>=2 && t.length<=30) return t;
+  }
+  // fallback: domain to Title Case
+  let host=hostname.replace(/^www\./,"");
+  let base=host.split(".")[0];
+  return base.charAt(0).toUpperCase()+base.slice(1);
+}
+
+ipcMain.handle("group:preview", async (_e:any, rawUrl:string)=>{
+  try{
+    const url=validateUrl(rawUrl);
+    const hostname=new URL(url).hostname;
+    const domain=hostname.replace(/^www\./,"");
+    let title="";
+    let favicon="";
+    // fetch HTML with timeout and size limit (prefer fetch over BrowserWindow)
+    try{
+      const controller = new AbortController();
+      const t = setTimeout(()=> controller.abort(), 5000);
+      const res=await fetch(url, { headers: { "User-Agent": "Mozilla/5.0" }, redirect:"follow", signal: controller.signal } as any);
+      clearTimeout(t);
+      if(res.ok){
+        const ct = res.headers.get("content-type") || "";
+        // limit to html/text
+        if(ct && !ct.includes("text/html") && !ct.includes("text/plain") && !ct.includes("application/xhtml")) {
+          // still try to read title but ignore non-html
+        } else {
+          const html=await res.text();
+          // limit html size to 500KB before regex
+          const sliced = html.slice(0, 500 * 1024);
+          const m=sliced.match(/<title[^>]*>([^<]+)<\/title>/i);
+          if(m) title=m[1].trim().slice(0,80);
+        }
+      }
+    }catch{}
+    // if no title, try hidden BrowserWindow (for JS-rendered) — secure, short timeout
+    if(!title){
+      try{
+        const tmpWin=new BrowserWindow({ show:false, width:800, height:600, webPreferences:{ offscreen:true, contextIsolation:true, nodeIntegration:false, sandbox:true, webviewTag:false, allowRunningInsecureContent:false } });
+        const loadPromise = tmpWin.loadURL(url);
+        const timeoutPromise = new Promise((_,rej)=> setTimeout(()=> rej(new Error("preview timeout")), 5000));
+        await Promise.race([loadPromise, timeoutPromise]);
+        title=tmpWin.webContents.getTitle().slice(0,80) || "";
+        try{ tmpWin.close(); }catch{}
+        // auto-close after 5s anyway
+        setTimeout(()=>{ try{ if(!tmpWin.isDestroyed()) tmpWin.close(); }catch{} }, 1000);
+      }catch{}
+    }
+    const suggested=suggestedNameFromHostname(hostname, title);
+    const displayTitle=title || suggested;
+    // always use https s2 for display (reliable), cache in background
+    const displayFavicon="https://www.google.com/s2/favicons?domain="+hostname+"&sz=64";
+    try{ await fetchFaviconAndCache(hostname); }catch{}
+    favicon=displayFavicon;
+    return { url, hostname, domain, title: displayTitle, rawTitle: title, suggestedName: suggested, favicon };
+  } catch(e:any){
+    throw new Error(e.message||"Preview failed");
+  }
+});
+
+ipcMain.handle("group:fetchFavicon", async (_e:any, hostname:string)=>{
+  try{
+    if(typeof hostname !== "string" || hostname.length===0 || hostname.length>253) throw new Error("Invalid hostname");
+    if(!/^[a-zA-Z0-9.-]+$/.test(hostname)) throw new Error("Invalid hostname");
+    return await fetchFaviconAndCache(hostname);
+  }catch(e:any){ throw new Error(e.message); }
+});
+
+// Online Platform IPC Handlers
+function requirePlatformAuthentication(): void {
+  if (!authService.getSession() || !apiClient.hasAuthenticatedSession()) {
+    const error: Error & { code?: string } = new Error("AUTH_REQUIRED: Sign in to manage or verify a license.");
+    error.code = "AUTH_REQUIRED";
+    throw error;
+  }
+}
+
+ipcMain.handle("platform:checkUpdate", async (_e: any, currentVersion?: string) => {
+  const result = await updater.checkForUpdates(currentVersion, { silent: true });
+  return result;
+});
+ipcMain.handle("platform:getUpdateState", async () => {
+  return updater.getState();
+});
+ipcMain.handle("platform:downloadUpdate", async () => {
+  return updater.downloadUpdate();
+});
+ipcMain.handle("platform:applyUpdate", async () => {
+  return updater.applyUpdate();
+});
+ipcMain.handle("platform:cancelUpdate", async () => {
+  return { ok: true };
+});
+ipcMain.handle("platform:verifyLicense", async (_e: any, licenseKey?: string) => {
+  requirePlatformAuthentication();
+  return apiClient.verifyLicense(licenseKey);
+});
+ipcMain.handle("platform:activateLicense", async (_e: any, licenseKey: string, deviceName?: string) => {
+  requirePlatformAuthentication();
+  return apiClient.activateLicense(licenseKey, deviceName);
+});
+ipcMain.handle("platform:deactivateDevice", async () => {
+  requirePlatformAuthentication();
+  return apiClient.deactivateDevice();
+});
+ipcMain.handle("platform:getCachedEntitlement", async () => {
+  return apiClient.getEffectiveEntitlement();
+});
+ipcMain.handle("platform:fetchLicenseMe", async () => {
+  requirePlatformAuthentication();
+  return apiClient.fetchLicenseMe();
+});
+ipcMain.handle("platform:fetchMyLicenses", async () => {
+  requirePlatformAuthentication();
+  return apiClient.fetchMyLicenses();
+});
+ipcMain.handle("platform:openAccountPortal", async () => {
+  requirePlatformAuthentication();
+  const configured = process.env.ACCOUNT_PORTAL_URL?.trim();
+  const apiUrl = process.env.ONLINE_API_URL || "http://localhost:4000/api/v1";
+  const target = configured || `${new URL(apiUrl).origin}/account/devices`;
+  await shell.openExternal(validateUrl(target));
+  return { success: true };
+});
+
+// Authentication IPC Handlers
+ipcMain.handle("auth:getUser", async () => {
+  return authService.getCurrentUser();
+});
+ipcMain.handle("auth:getSession", async () => {
+  return authService.getSession();
+});
+ipcMain.handle("auth:restoreSession", async () => {
+  return authService.restoreSession();
+});
+ipcMain.handle("auth:startGoogleLogin", async () => {
+  return authService.startGoogleLogin();
+});
+ipcMain.handle("auth:loginDev", async (_e: any, email: string, displayName?: string) => {
+  return authService.loginWithDevUser(email, displayName);
+});
+ipcMain.handle("auth:logout", async () => {
+  return authService.logout();
+});
+
+// Preset IPC Handlers (Phase 8.5)
+ipcMain.handle("preset:list", async () => {
+  return store.getPresets();
+});
+ipcMain.handle("preset:get", async (_e: any, id: string) => {
+  if (typeof id !== "string") throw new Error("Invalid preset id");
+  return store.getPreset(id);
+});
+ipcMain.handle("preset:create", async (_e: any, name: string, items?: any[]) => {
+  // Phase 10 Entitlement Check
+  const entitlement = apiClient.getEffectiveEntitlement();
+  if (entitlement.limits?.presets !== null && entitlement.limits?.presets !== undefined) {
+    const currentPresets = store.getPresets();
+    if (currentPresets.length >= entitlement.limits.presets) {
+      throw new Error("ENTITLEMENT_LIMIT_REACHED: Preset limit reached.");
+    }
+  }
+
+  return store.createPreset(name, items);
+});
+ipcMain.handle("preset:update", async (_e: any, id: string, patch: any) => {
+  if (typeof id !== "string") throw new Error("Invalid preset id");
+  return store.updatePreset(id, patch);
+});
+ipcMain.handle("preset:delete", async (_e: any, id: string) => {
+  if (typeof id !== "string") throw new Error("Invalid preset id");
+  return store.deletePreset(id);
+});
+ipcMain.handle("preset:addItems", async (_e: any, presetId: string, items: any[]) => {
+  if (typeof presetId !== "string" || !Array.isArray(items)) throw new Error("Invalid arguments");
+  return store.addAccountsToPreset(presetId, items);
+});
+ipcMain.handle("preset:removeItem", async (_e: any, presetId: string, accountId: string) => {
+  if (typeof presetId !== "string" || typeof accountId !== "string") throw new Error("Invalid arguments");
+  return store.removeAccountFromPreset(presetId, accountId);
+});
+ipcMain.handle("preset:open", async (_e: any, presetId: string, bounds?: any) => {
+  if (typeof presetId !== "string") throw new Error("Invalid preset id");
+  const preset = store.getPreset(presetId);
+  if (!preset) throw new Error("Preset not found");
+
+  // Phase 10 Entitlement Check
+  const entitlement = apiClient.getEffectiveEntitlement();
+  const resourceState = store.getResourceEntitlementState(entitlement.limits);
+
+  // If Preset itself is LOCKED, block execution
+  if (resourceState.lockedPresetIds.has(presetId)) {
+    throw new Error("ENTITLEMENT_LIMIT_REACHED: Preset is locked. Upgrade to PRO to open this preset.");
+  }
+
+  const groups = store.getGroups();
+  const accounts = store.getAccounts();
+  const groupMap = new Map(groups.map(g => [g.id, g]));
+  const accountMap = new Map(accounts.map(a => [a.id, a]));
+
+  const validItems: { account: any; group: any }[] = [];
+  let skippedCount = 0;
+  for (const item of preset.items) {
+    const group = groupMap.get(item.group_id);
+    const account = accountMap.get(item.account_id);
+    if (group && account) {
+      // If account or its group is locked, skip it
+      if (resourceState.lockedAccountIds.has(account.id) || resourceState.lockedGroupIds.has(group.id)) {
+        skippedCount++;
+        continue;
+      }
+      validItems.push({ account, group });
+    }
+  }
+
+  const clean = validateBounds(bounds);
+  const effectiveBounds = clean || (() => {
+    if (!mainWindow || mainWindow.isDestroyed()) return undefined;
+    const b = mainWindow.getContentBounds();
+    return { x: 280, y: 96 + 40, width: Math.max(200, b.width - 280), height: Math.max(200, b.height - 96 - 40) };
+  })();
+
+  let openedCount = 0;
+  let firstTabId: string | null = null;
+  let firstAccount: any = null;
+  for (let i = 0; i < validItems.length; i++) {
+    const { account, group } = validItems[i];
+    const isFirst = i === 0;
+    if (!isFirst) {
+      // Stagger background tab creation slightly (150ms) to allow Chromium process host and Mojo to settle cleanly
+      await new Promise(resolve => setTimeout(resolve, 150));
+    }
+    const res = createTab(account, group, effectiveBounds, undefined, isFirst);
+    if (isFirst && res?.tabId) {
+      firstTabId = res.tabId;
+      firstAccount = account;
+    }
+    openedCount++;
+  }
+  return { openedCount, skippedCount, activeTabId: firstTabId, activeAccount: firstAccount };
+});
+
+// Bulk Operations IPC Handlers (Phase 8.5)
+ipcMain.handle("bulk:deleteAccounts", async (_e: any, accountIds: string[]) => {
+  if (!Array.isArray(accountIds)) throw new Error("Invalid accountIds");
+  return store.bulkDeleteAccounts(accountIds);
+});
+ipcMain.handle("bulk:archiveAccounts", async (_e: any, accountIds: string[]) => {
+  if (!Array.isArray(accountIds)) throw new Error("Invalid accountIds");
+  return store.bulkArchiveAccounts(accountIds);
+});
+ipcMain.handle("bulk:deleteGroups", async (_e: any, groupIds: string[]) => {
+  if (!Array.isArray(groupIds)) throw new Error("Invalid groupIds");
+  return store.bulkDeleteGroups(groupIds);
+});
+ipcMain.handle("bulk:archiveGroups", async (_e: any, groupIds: string[]) => {
+  if (!Array.isArray(groupIds)) throw new Error("Invalid groupIds");
+  return store.bulkArchiveGroups(groupIds);
+});
+ipcMain.handle("bulk:clearSessions", async (_e: any, accountIds: string[]) => {
+  if (!Array.isArray(accountIds)) throw new Error("Invalid accountIds");
+  const accounts = store.getAccounts();
+  const accountMap = new Map(accounts.map(a => [a.id, a]));
+  let clearedCount = 0;
+  const failedIds: string[] = [];
+
+  for (const aid of accountIds) {
+    const acc = accountMap.get(aid);
+    if (acc && acc.profileId) {
+      try {
+        await clearSessionSafe(acc.profileId);
+        clearedCount++;
+      } catch (err) {
+        failedIds.push(aid);
+      }
+    } else {
+      failedIds.push(aid);
+    }
+  }
+  return { clearedCount, failedIds };
+});
+ipcMain.handle("bulk:deleteProfiles", async (_e: any, profileIds: string[]) => {
+  if (!Array.isArray(profileIds)) throw new Error("Invalid profileIds");
+  let deletedCount = 0;
+  const failedIds: string[] = [];
+  const isActive = (pid: string) => {
+    for (const [, t] of tabs) if (t.state.profileId === pid) return true;
+    if (accountWindows.has(pid)) {
+      const w = accountWindows.get(pid);
+      if (w && !w.isDestroyed()) return true;
+    }
+    return false;
+  };
+  for (const pid of profileIds) {
+    try {
+      await deleteProfile(pid, isActive);
+      deletedCount++;
+    } catch {
+      failedIds.push(pid);
+    }
+  }
+  return { deletedCount, failedIds };
+});
+
+// Global security: deny webview attachment, enforce secure navigation
+app.on("web-contents-created", (_event:any, contents:any)=>{
+  contents.on("will-attach-webview", (e:any)=> e.preventDefault());
+  contents.on("will-navigate", (event:any, url:string)=>{
+    if(url.startsWith("file://") || url.startsWith("app://") || url.startsWith("http://localhost:5174") || url.startsWith("http://127.0.0.1:5174") || url === "about:blank" || url.startsWith("blob:") || url.startsWith("data:")) return;
+    try{ 
+      validateUrl(url); 
+    }catch{ 
+      event.preventDefault(); 
+      return; 
+    }
+    if(/^(javascript|vbscript):/i.test(url)) event.preventDefault();
+  });
+});
+
+function handleDownloadForSession(ses:any){
+  try{
+    ses.on("will-download", (_event:any, item:any)=>{
+      try{
+        const rawName = item.getFilename() || "download";
+        // sanitize filename for suggested default in Save As dialog
+        const base = path.basename(String(rawName));
+        const safe = base.replace(/[^a-zA-Z0-9._\-\s]/g, "_").slice(0, 120) || "download";
+        
+        // Determine default download directory from settings (or fallback to user Downloads folder)
+        let targetDir = app.getPath("downloads");
+        try{
+          const currentSettings = loadSettings();
+          if(currentSettings.rememberLastDownloadLocation !== false && currentSettings.lastDownloadLocation){
+            if(fs.existsSync(currentSettings.lastDownloadLocation)){
+              targetDir = currentSettings.lastDownloadLocation;
+            }
+          }
+        }catch{}
+
+        // Standard browser procedure: prompt native OS "Save As..." dialog with suggested name & remembered directory
+        if(typeof item.setSaveDialogOptions === "function"){
+          item.setSaveDialogOptions({
+            defaultPath: path.join(targetDir, safe),
+          });
+        }
+        // By not calling item.setSavePath, Chromium automatically prompts user with standard Save As dialog
+
+        console.log("[download] opened standard Save As dialog for:", safe, "defaultDir:", targetDir);
+
+        item.on("done", (_e:any, state:string)=>{
+          if(state === "completed"){
+            const savedPath = item.getSavePath();
+            console.log("[download] completed successfully:", savedPath);
+            try{
+              if(savedPath){
+                const chosenDir = path.dirname(savedPath);
+                const settings = loadSettings();
+                if(settings.rememberLastDownloadLocation !== false && chosenDir && fs.existsSync(chosenDir)){
+                  settings.lastDownloadLocation = chosenDir;
+                  saveSettings(settings);
+                  console.log("[download] remembered last download directory:", chosenDir);
+                }
+              }
+            }catch(e:any){
+              console.warn("[download] failed to save last download directory:", e?.message);
+            }
+          } else if(state === "cancelled"){
+            console.log("[download] cancelled by user:", safe);
+          } else {
+            console.warn("[download] state ended with:", state);
+          }
+        });
+      }catch(err:any){
+        console.warn("[download] error:", err?.message);
+      }
+    });
+  }catch{}
+}
+
+// Portable IPC
+ipcMain.handle("portable:info", ()=> getPortableInfo());
+ipcMain.handle("portable:openWorkspace", async ()=>{
+  const info = getPortableInfo();
+  shell.openPath(info.dataRoot);
+  return { success:true, path: info.dataRoot };
+});
+
+app.whenReady().then(()=>{
+  if (!gotLock) return;
+  console.log("[app] whenReady, isDev:", isDev, "registering protocol and creating window");
+  // Ensure portable dirs exist (also handles migration)
+  try { ensurePortableDirs(); } catch {}
+  // Writable check at ready time (second defence)
+  const wc = checkWritable();
+  if (!wc.writable) {
+    dialog.showErrorBox("Workspace Not Writable", `Account Manager cannot write to:\n${wc.dataRoot}\n\n${wc.error || ""}\n\nPlease move to a writable folder.`);
+    app.quit();
+    return;
+  }
+
+  protocol.handle('app', (request) => {
+    try {
+      const url = new URL(request.url);
+      let relativePath = decodeURIComponent(url.pathname);
+      if (relativePath.startsWith("/")) relativePath = relativePath.slice(1);
+      if (!relativePath || relativePath === "") relativePath = "index.html";
+      
+      const distCandidates = [
+        path.resolve(path.join(__dirname, "../dist")),
+        path.resolve(path.join(__dirname, "../../dist")),
+        path.resolve(path.join(app.getAppPath(), "desktop/dist")),
+        path.resolve(path.join(app.getAppPath(), "dist")),
+      ];
+      const distDir = distCandidates.find(d => fs.existsSync(d)) || distCandidates[0];
+      const targetPath = path.resolve(path.join(distDir, relativePath));
+
+      if (!targetPath.startsWith(distDir + path.sep) && targetPath !== distDir) {
+        return new Response("Forbidden", { status: 403 });
+      }
+
+      if (fs.existsSync(targetPath) && fs.statSync(targetPath).isFile()) {
+        const fileUrl = `file:///${targetPath.replace(/\\/g, '/')}`;
+        return net.fetch(fileUrl);
+      } else {
+        const indexUrl = `file:///${path.join(distDir, "index.html").replace(/\\/g, '/')}`;
+        return net.fetch(indexUrl);
+      }
+    } catch (e: any) {
+      console.error("[protocol:app] error handling request:", e?.message);
+      return new Response("Error", { status: 500 });
+    }
+  });
+
+  createMainWindow();
+app.whenReady().then(() => {
+  if (!isDev) {
+    void updater.checkForUpdates(undefined, { silent: true }).catch(() => undefined);
+    startPeriodicUpdateChecks();
+  }
+});
+  app.on("activate", ()=>{ console.log("[app] activate"); if(BrowserWindow.getAllWindows().length===0) createMainWindow(); });
+});
+app.on("window-all-closed", ()=>{
+  const wins = BrowserWindow.getAllWindows().length;
+  const tabCount = tabs.size;
+  console.log("[app] window-all-closed wins="+wins+" tabs="+tabCount+" quitting:", process.platform);
+  // Guard: jangan quit jika masih ada tab aktif atau mainWindow belum destroyed (popup window.close() tidak boleh quit app)
+  if(mainWindow && !mainWindow.isDestroyed()) return;
+  if(process.platform!=="darwin") app.quit();
+});
+app.on("before-quit", (e:any)=>{ console.log("[app] before-quit", e?.preventDefault ? "preventable" : ""); });
+app.on("will-quit", ()=> console.log("[app] will-quit"));
+app.on("quit", (_e:any, code:number)=> console.log("[app] quit code", code));

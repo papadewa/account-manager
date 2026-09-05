@@ -1,0 +1,13 @@
+{
+  "manifest_version": 3,
+  "name": "Test MV3 Unsupported Worker Extension",
+  "version": "1.0.0",
+  "description": "An MV3 test extension requiring background service worker.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA0TestMv3Worker==",
+  "background": {
+    "service_worker": "worker.js"
+  },
+  "permissions": [
+    "storage"
+  ]
+}

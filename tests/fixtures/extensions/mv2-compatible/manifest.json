@@ -1,0 +1,26 @@
+{
+  "manifest_version": 2,
+  "name": "Test MV2 Compatible Extension",
+  "version": "1.0.0",
+  "description": "A fully compatible MV2 test extension fixture with background page and action popup.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAp6zrfV5KbhylW712ieCd6wsrQS/WUNk2bBIm6r9Gji4ruUyZ6j2Zd4cobVTw0po1pVvzfHdNHEEujv6sFdlRRi0zysoxZhL6wSSYUkYwbxt7vFS9F1wDPIXZVn0qULnUO5MoBJuSpQuwOATE8dFVLax/FkgfNsdjIuY7LuZGsrCU/Au+JHyirxErfp4CVkAgsDhkZm9QyZwzli3caKkGPXkv3A/EjdO4gYzjc/67HVAbStfgmf3oueTx0tC/mweFYxe+Vjts8jwfSq/V6owmR2AgT/jvZGCCFp5QQxTN5/RfibeAY2a7OlQH7tYQ3HHQaAZgrcVtiymphUXjIzH/AwIDAQAB",
+  "permissions": [
+    "storage",
+    "tabs",
+    "https://*.example.com/*"
+  ],
+  "background": {
+    "scripts": ["background.js"],
+    "persistent": false
+  },
+  "browser_action": {
+    "default_title": "Test MV2 Action",
+    "default_popup": "popup.html"
+  },
+  "content_scripts": [
+    {
+      "matches": ["https://*.example.com/*"],
+      "js": ["content.js"]
+    }
+  ]
+}

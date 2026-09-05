@@ -1,0 +1,16 @@
+.commerce-pricing .pricing-grid{grid-template-columns:repeat(4,minmax(0,1fr))}
+.commerce-pricing .pricing-card{position:relative;padding:26px 22px;min-width:0}
+.commerce-pricing .pricing-card.featured{border-color:var(--gold);background:linear-gradient(145deg,#292315,#141518);box-shadow:0 0 0 1px var(--gold)}
+.commerce-pricing .pricing-card h2{font-size:1.4rem}
+.commerce-pricing .pricing-card li svg{flex-shrink:0}
+.commerce-pricing .button{white-space:normal}
+.price-block{display:grid;gap:8px}.price-block strong{font-size:clamp(1.6rem,2.4vw,2.2rem)}
+.price-block span,.price-block small{font-size:.875rem}.price-action{margin-top:auto}
+.best-value{display:block;position:absolute;top:-15px;left:20px;background:var(--gold);color:#141518;padding:5px 12px;border-radius:20px;font-size:.875rem;font-weight:700}
+.savings{color:var(--gold)}
+.founder-banner{display:flex;gap:20px;align-items:center;border:1px solid #75613b;background:#1c1a14;padding:20px;border-radius:12px;margin-top:28px}
+.founder-banner strong{white-space:nowrap;color:var(--gold)}
+.purchase-guide{margin-top:50px;padding:28px;border:1px solid var(--border);border-radius:16px}
+.purchase-guide li{margin:10px 0}.purchase-guide a{color:var(--gold)}
+@media(max-width:1100px){.commerce-pricing .pricing-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:640px){.founder-banner{align-items:flex-start;flex-direction:column}.commerce-pricing .pricing-grid{grid-template-columns:1fr}}

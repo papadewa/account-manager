@@ -1,0 +1,227 @@
+{
+  "overview": {
+    "source": "asset-sources/phase13e2/MAIN_PRODUCT_OVERVIEW.PNG",
+    "sourceSha256": "cf74299f4e12c9474f02c307222f3dab69646d3679af36ff9b9f30dc2df5a1bb",
+    "crop": null,
+    "width": 1920,
+    "height": 1040,
+    "avif": [
+      {
+        "src": "/screenshots/overview-480-7e018471ea94.avif",
+        "width": 480,
+        "height": 260,
+        "bytes": 15917
+      },
+      {
+        "src": "/screenshots/overview-768-fbc8e3bc75e7.avif",
+        "width": 768,
+        "height": 416,
+        "bytes": 36478
+      },
+      {
+        "src": "/screenshots/overview-1280-3afc0ab7494c.avif",
+        "width": 1280,
+        "height": 693,
+        "bytes": 88657
+      }
+    ],
+    "webp": [
+      {
+        "src": "/screenshots/overview-480-bdaf5147dd2e.webp",
+        "width": 480,
+        "height": 260,
+        "bytes": 14012
+      },
+      {
+        "src": "/screenshots/overview-768-1b62b6331cb4.webp",
+        "width": 768,
+        "height": 416,
+        "bytes": 29524
+      },
+      {
+        "src": "/screenshots/overview-1280-a571cea32566.webp",
+        "width": 1280,
+        "height": 693,
+        "bytes": 65764
+      }
+    ]
+  },
+  "overviewDetail": {
+    "source": "asset-sources/phase13e2/MAIN_PRODUCT_OVERVIEW.PNG",
+    "sourceSha256": "cf74299f4e12c9474f02c307222f3dab69646d3679af36ff9b9f30dc2df5a1bb",
+    "crop": [
+      0,
+      90,
+      840,
+      940
+    ],
+    "width": 840,
+    "height": 850,
+    "avif": [
+      {
+        "src": "/screenshots/overviewDetail-480-ae430786bb65.avif",
+        "width": 480,
+        "height": 486,
+        "bytes": 35576
+      },
+      {
+        "src": "/screenshots/overviewDetail-840-8cec15bc49bd.avif",
+        "width": 840,
+        "height": 850,
+        "bytes": 59988
+      }
+    ],
+    "webp": [
+      {
+        "src": "/screenshots/overviewDetail-480-7ddff57439ba.webp",
+        "width": 480,
+        "height": 486,
+        "bytes": 25820
+      },
+      {
+        "src": "/screenshots/overviewDetail-840-b7c64d0f0df1.webp",
+        "width": 840,
+        "height": 850,
+        "bytes": 57590
+      }
+    ]
+  },
+  "before": {
+    "source": "asset-sources/phase13e2/WORKFLOW_BEFORE_AFTER.png",
+    "sourceSha256": "e198a109b96826c1a7f2d69af313520620dd11b6c962181bff02c2833fc71414",
+    "crop": [
+      0,
+      110,
+      690,
+      440
+    ],
+    "width": 690,
+    "height": 330,
+    "avif": [
+      {
+        "src": "/marketing/before-480-9f4d7679521e.avif",
+        "width": 480,
+        "height": 230,
+        "bytes": 9830
+      },
+      {
+        "src": "/marketing/before-690-b9263e94231f.avif",
+        "width": 690,
+        "height": 330,
+        "bytes": 15954
+      }
+    ],
+    "webp": [
+      {
+        "src": "/marketing/before-480-b705c6c75be2.webp",
+        "width": 480,
+        "height": 230,
+        "bytes": 9758
+      },
+      {
+        "src": "/marketing/before-690-c7c81c735bf5.webp",
+        "width": 690,
+        "height": 330,
+        "bytes": 16590
+      }
+    ]
+  },
+  "preset": {
+    "source": "asset-sources/phase13e2/PRESET_DEMO.PNG",
+    "sourceSha256": "4af7841d0ec1476219129e3228725746ba58847d33c841d84f0606f762a06938",
+    "crop": [
+      27,
+      115,
+      508,
+      473
+    ],
+    "width": 481,
+    "height": 358,
+    "avif": [
+      {
+        "src": "/screenshots/preset-481-b6bd9fd8d7e3.avif",
+        "width": 481,
+        "height": 358,
+        "bytes": 10363
+      }
+    ],
+    "webp": [
+      {
+        "src": "/screenshots/preset-481-f8636346c18f.webp",
+        "width": 481,
+        "height": 358,
+        "bytes": 13276
+      }
+    ]
+  },
+  "extension": {
+    "source": "asset-sources/phase13e2/EXTENSION_DEMO.PNG",
+    "sourceSha256": "bb6c09d5e4671d4644622c3c3af370e6729b40a817d63a05e5522bc4bffae653",
+    "crop": null,
+    "width": 785,
+    "height": 534,
+    "avif": [
+      {
+        "src": "/screenshots/extension-480-2ecaf1106261.avif",
+        "width": 480,
+        "height": 327,
+        "bytes": 7930
+      },
+      {
+        "src": "/screenshots/extension-785-d6536c33aa78.avif",
+        "width": 785,
+        "height": 534,
+        "bytes": 12895
+      }
+    ],
+    "webp": [
+      {
+        "src": "/screenshots/extension-480-c8ddc824eaf4.webp",
+        "width": 480,
+        "height": 327,
+        "bytes": 8212
+      },
+      {
+        "src": "/screenshots/extension-785-1a3b9636af81.webp",
+        "width": 785,
+        "height": 534,
+        "bytes": 16366
+      }
+    ]
+  },
+  "coffee": {
+    "source": "asset-sources/phase13e2/coffee-clean.png",
+    "sourceSha256": "2967b9e3cde8cbc8e22f46d0c0e9b355ba399a9eba615e204f35d88d74c10059",
+    "crop": null,
+    "width": 1672,
+    "height": 941,
+    "avif": [
+      {
+        "src": "/marketing/coffee-480-a79de38cb41d.avif",
+        "width": 480,
+        "height": 270,
+        "bytes": 10847
+      },
+      {
+        "src": "/marketing/coffee-768-72c819d74a9a.avif",
+        "width": 768,
+        "height": 432,
+        "bytes": 18910
+      }
+    ],
+    "webp": [
+      {
+        "src": "/marketing/coffee-480-db6361d9536e.webp",
+        "width": 480,
+        "height": 270,
+        "bytes": 9968
+      },
+      {
+        "src": "/marketing/coffee-768-b1aef5ceeed2.webp",
+        "width": 768,
+        "height": 432,
+        "bytes": 19042
+      }
+    ]
+  }
+}

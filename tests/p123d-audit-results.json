@@ -1,0 +1,171 @@
+{
+  "step0_flag_reverted": true,
+  "step1_semantics": {
+    "conditional": {
+      "status": "rejected",
+      "name": "NotAllowedError",
+      "message": "The 'publickey-credentials-get' feature is not enabled in this document. Permissions Policy may be used to delegate Web Authentication capabilities to cross-origin child frames."
+    },
+    "explicit": {
+      "status": "rejected",
+      "name": "NotAllowedError",
+      "message": "The 'publickey-credentials-get' feature is not enabled in this document. Permissions Policy may be used to delegate Web Authentication capabilities to cross-origin child frames."
+    },
+    "isConditionalMediationAvailable": true
+  },
+  "step2_google_headers": {
+    "mainFrameCount": 3,
+    "responses": [
+      {
+        "url": "https://accounts.google.com/",
+        "statusCode": 302,
+        "permissionsPolicy": null,
+        "featurePolicy": null
+      },
+      {
+        "url": "https://accounts.google.com/ServiceLogin?passive=1209600&continue=https%3A%2F%2Faccounts.google.com%2F&followup=https%3A%2F%2Faccounts.google.com%2F",
+        "statusCode": 302,
+        "permissionsPolicy": [
+          "ch-ua-arch=*, ch-ua-bitness=*, ch-ua-full-version=*, ch-ua-full-version-list=*, ch-ua-model=*, ch-ua-wow64=*, ch-ua-form-factors=*, ch-ua-platform=*, ch-ua-platform-version=*"
+        ],
+        "featurePolicy": null
+      },
+      {
+        "url": "https://accounts.google.com/v3/signin/identifier?continue=https://accounts.google.com/&followup=https://accounts.google.com/&passive=1209600&flowName=GlifWebSignIn&flowEntry=ServiceLogin&dsh=S707260800:1788346490825438",
+        "statusCode": 200,
+        "permissionsPolicy": [
+          "ch-ua-arch=*, ch-ua-bitness=*, ch-ua-full-version=*, ch-ua-full-version-list=*, ch-ua-model=*, ch-ua-wow64=*, ch-ua-form-factors=*, ch-ua-platform=*, ch-ua-platform-version=*"
+        ],
+        "featurePolicy": null
+      }
+    ]
+  },
+  "step3_document_identity": {
+    "finalUrl": "https://accounts.google.com/v3/signin/identifier?continue=https://accounts.google.com/&followup=https://accounts.google.com/&passive=1209600&flowName=GlifWebSignIn&flowEntry=ServiceLogin&dsh=S707260800:1788346490825438",
+    "hostname": "accounts.google.com",
+    "pathname": "/v3/signin/identifier",
+    "search": "?continue=https://accounts.google.com/&followup=https://accounts.google.com/&passive=1209600&flowNam..."
+  },
+  "step4_narrow_policy_test": {
+    "interceptedCount": 2,
+    "existingGoogleHeader": [
+      "ch-ua-arch=*, ch-ua-bitness=*, ch-ua-full-version=*, ch-ua-full-version-list=*, ch-ua-model=*, ch-ua-wow64=*, ch-ua-form-factors=*, ch-ua-platform=*, ch-ua-platform-version=*"
+    ],
+    "hasEmailInput": true,
+    "inputVisible": true,
+    "credCalls": [
+      {
+        "time": 1788346501723,
+        "mediation": "conditional",
+        "hasPublicKey": true,
+        "rpId": "google.com",
+        "result": "rejected",
+        "errorName": "NotAllowedError",
+        "errorMessage": "The 'publickey-credentials-get' feature is not enabled in this document. Permissions Policy may be used to delegate Web Authentication capabilities to cross-origin child frames."
+      }
+    ]
+  },
+  "step5_google_lifecycle": {
+    "submitResult": {
+      "clicked": true,
+      "btnText": "Next"
+    },
+    "navigationEvents": [
+      {
+        "event": "did-start-navigation",
+        "url": "https://accounts.google.com/",
+        "isInPlace": false,
+        "isMainFrame": true,
+        "time": 1788346506442
+      },
+      {
+        "event": "did-navigate",
+        "url": "https://accounts.google.com/v3/signin/identifier?continue=https://accounts.google.com/&followup=https://accounts.google.com/&passive=1209600&flowName=GlifWebSignIn&flowEntry=ServiceLogin&dsh=S1141860834:1788346507100611",
+        "httpResponseCode": 200,
+        "time": 1788346510036
+      },
+      {
+        "event": "did-start-navigation",
+        "url": "https://accounts.google.com/v3/signin/identifier?continue=https://accounts.google.com/&followup=https://accounts.google.com/&passive=1209600&flowName=GlifWebSignIn&flowEntry=ServiceLogin&dsh=S1141860834:1788346507100611",
+        "isInPlace": true,
+        "isMainFrame": true,
+        "time": 1788346514880
+      },
+      {
+        "event": "did-navigate-in-page",
+        "url": "https://accounts.google.com/v3/signin/identifier?continue=https://accounts.google.com/&followup=https://accounts.google.com/&passive=1209600&flowName=GlifWebSignIn&flowEntry=ServiceLogin&dsh=S1141860834:1788346507100611",
+        "isMainFrame": true,
+        "time": 1788346514881
+      },
+      {
+        "event": "did-start-navigation",
+        "url": "https://accounts.youtube.com/accounts/CheckConnection?pmpo=https%3A%2F%2Faccounts.google.com&v=1861920269&timestamp=1788346515104",
+        "isInPlace": false,
+        "isMainFrame": false,
+        "time": 1788346515119
+      },
+      {
+        "event": "did-start-navigation",
+        "url": "https://accounts.google.com/_/bscframe",
+        "isInPlace": false,
+        "isMainFrame": false,
+        "time": 1788346515345
+      },
+      {
+        "event": "did-start-navigation",
+        "url": "about:blank",
+        "isInPlace": false,
+        "isMainFrame": false,
+        "time": 1788346515485
+      },
+      {
+        "event": "did-start-navigation",
+        "url": "about:blank",
+        "isInPlace": false,
+        "isMainFrame": false,
+        "time": 1788346515634
+      },
+      {
+        "event": "did-start-navigation",
+        "url": "https://accounts.google.com/v3/signin/rejected?continue=https%3A%2F%2Faccounts.google.com%2F&dsh=S1141860834%3A1788346507100611&epd=AY5a45Dy5y0eop17aRQRMNVVf58BzkWKP6K5zByFshr3UwtYqqJXJjS-OA&flowEntry=ServiceLogin&flowName=GlifWebSignIn&followup=https%3A%2F%2Faccounts.google.com%2F&idnf=audit-test-account-12345%40gmail.com&rhlk=le&rrk=46",
+        "isInPlace": true,
+        "isMainFrame": true,
+        "time": 1788346518918
+      },
+      {
+        "event": "did-navigate-in-page",
+        "url": "https://accounts.google.com/v3/signin/rejected?continue=https%3A%2F%2Faccounts.google.com%2F&dsh=S1141860834%3A1788346507100611&epd=AY5a45Dy5y0eop17aRQRMNVVf58BzkWKP6K5zByFshr3UwtYqqJXJjS-OA&flowEntry=ServiceLogin&flowName=GlifWebSignIn&followup=https%3A%2F%2Faccounts.google.com%2F&idnf=audit-test-account-12345%40gmail.com&rhlk=le&rrk=46",
+        "isMainFrame": true,
+        "time": 1788346518919
+      }
+    ],
+    "afterState": {
+      "currentUrl": "https://accounts.google.com/v3/signin/rejected?continue=https%3A%2F%2Faccounts.google.com%2F&dsh=S1141860834%3A1788346507100611&epd=AY5a45Dy5y0eop17aRQRMNVVf58BzkWKP6K5zByFshr3UwtYqqJXJjS-OA&flowEntry=ServiceLogin&flowName=GlifWebSignIn&followup=https%3A%2F%2Faccounts.google.com%2F&idnf=audit-test-account-12345%40gmail.com&rhlk=le&rrk=46",
+      "readyState": "complete"
+    }
+  },
+  "step6_controlled_navigation": {
+    "doc1_restricted": {
+      "status": "rejected",
+      "name": "NotAllowedError",
+      "message": "The 'publickey-credentials-get' feature is not enabled in this document. Permissions Policy may be used to delegate Web Authentication capabilities to cross-origin child frames."
+    },
+    "doc2_unrestricted": {
+      "status": "rejected",
+      "name": "SecurityError",
+      "message": "This is an invalid domain."
+    },
+    "doc1_blocked_by_policy": true,
+    "doc2_unblocked_by_policy": true,
+    "webauthn_restored_on_new_document": true
+  },
+  "step7_webrequest_safety": {
+    "sesA_called": true,
+    "sesB_called": false,
+    "sesDef_called": false,
+    "listener1_ran": false,
+    "listener2_ran": true,
+    "multi_listener_replaces_previous": true,
+    "session_independent": true
+  }
+}

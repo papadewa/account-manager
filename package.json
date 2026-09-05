@@ -1,0 +1,135 @@
+{
+  "name": "account-manager",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Account Manager - Local-first multi-account browser workspace manager. GROUP -> ACCOUNT -> Persistent Isolated Browser Profile",
+  "type": "module",
+  "main": "dist-electron/desktop/electron/main.js",
+  "scripts": {
+    "dev": "node desktop/scripts/start-dev.cjs",
+    "dev:electron": "node desktop/scripts/start-electron-dev.cjs",
+    "dev:renderer": "vite --config desktop/vite.config.ts",
+    "copy:assets": "node -e \"try{require('fs').mkdirSync('dist-electron/desktop/electron',{recursive:true});require('fs').copyFileSync('desktop/electron/preload.cjs','dist-electron/desktop/electron/preload.cjs');if(require('fs').existsSync('desktop/electron/tabPreload.cjs'))require('fs').copyFileSync('desktop/electron/tabPreload.cjs','dist-electron/desktop/electron/tabPreload.cjs');require('fs').copyFileSync('desktop/build/icon.ico','dist-electron/desktop/electron/icon.ico');require('fs').copyFileSync('desktop/build/icon.png','dist-electron/desktop/electron/icon.png');}catch(e){console.error(e)}\"",
+    "build": "tsc -p desktop/tsconfig.json && vite build --config desktop/vite.config.ts && node -e \"let f='desktop/dist/index.html';try{let c=require('fs').readFileSync(f,'utf8');c=c.replace(/ crossorigin/g,'');require('fs').writeFileSync(f,c);console.log('[build] fixed crossorigin for file://')}catch(e){}\" && tsc -p desktop/tsconfig.electron.json && npm run copy:assets",
+    "build:electron": "tsc -p desktop/tsconfig.electron.json && npm run copy:assets",
+    "package": "npm run build && electron-builder --dir",
+    "dist": "npm run build && electron-builder",
+    "dist:win": "npm run build && electron-builder --win --x64",
+    "dist:portable": "npm run build && electron-builder --win portable --x64",
+    "preview": "vite preview --config desktop/vite.config.ts",
+    "prepare:desktop-assets": "node -e \"const fs=require('fs');const path=require('path');const src=path.join(process.cwd(),'desktop','resources');const out=path.join(process.cwd(),'dist-electron','desktop','resources');fs.mkdirSync(out,{recursive:true});for(const f of fs.readdirSync(src,{withFileTypes:true})){const s=path.join(src,f.name);const d=path.join(out,f.name);if(f.isDirectory()) continue; fs.copyFileSync(s,d);}\"",
+    "electron": "electron .",
+    "start": "tsc -p desktop/tsconfig.electron.json && npm run copy:assets && vite build --config desktop/vite.config.ts && node -e \"let f='desktop/dist/index.html';try{let c=require('fs').readFileSync(f,'utf8');c=c.replace(/ crossorigin/g,'');require('fs').writeFileSync(f,c);console.log('[build] fixed crossorigin for file://')}catch(e){}\" && cross-env NODE_ENV=production electron . --enable-logging",
+    "test": "vitest run --reporter=verbose",
+    "test:watch": "vitest",
+    "server:dev": "tsx web/server/src/server.ts",
+    "server:start": "cross-env NODE_ENV=production tsx web/server/src/server.ts",
+    "server:typecheck": "tsc -p web/server/tsconfig.json --noEmit",
+    "public:dev": "vite --config web/public/vite.config.ts",
+    "public:build": "tsc -p web/public/tsconfig.json --noEmit && vite build --config web/public/vite.config.ts"
+  },
+  "dependencies": {
+    "better-sqlite3": "^13.0.3",
+    "pg": "^8.23.0",
+    "uuid": "^11.0.0"
+  },
+  "devDependencies": {
+    "@types/better-sqlite3": "^9.6.0",
+    "@types/cors": "^2.8.19",
+    "@types/express": "^5.0.6",
+    "@types/jsonwebtoken": "^9.0.10",
+    "@types/node": "^22.0.0",
+    "@types/pg": "^8.23.1",
+    "@types/react": "^19.1.0",
+    "@types/react-dom": "^19.1.0",
+    "@types/uuid": "^10.0.0",
+    "@vitejs/plugin-react": "^4.3.0",
+    "autoprefixer": "^10.4.20",
+    "concurrently": "^9.1.0",
+    "cors": "^2.8.6",
+    "cross-env": "^7.0.3",
+    "dotenv": "^17.4.2",
+    "electron": "^43.5.1",
+    "electron-builder": "^26.15.3",
+    "express": "^5.2.1",
+    "framer-motion": "^12.0.0",
+    "jsdom": "^25.0.0",
+    "jsonwebtoken": "^9.0.3",
+    "lucide-react": "^1.35.0",
+    "postcss": "^8.4.49",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0",
+    "tailwindcss": "^3.4.17",
+    "tsx": "^4.23.13",
+    "typescript": "^5.7.0",
+    "vite": "^6.2.0",
+    "vitest": "^3.0.0",
+    "wait-on": "^8.0.0"
+  },
+  "build": {
+    "npmRebuild": false,
+    "compression": "maximum",
+    "appId": "com.accountmanager.app",
+    "productName": "Account Manager",
+    "copyright": "Copyright © 2026 Account Manager",
+    "directories": {
+      "buildResources": "desktop/build",
+      "output": "release"
+    },
+    "files": [
+      "desktop/dist/**",
+      "dist-electron/**",
+      "shared/**",
+      "package.json",
+      "!**/*.tsbuildinfo",
+      "!**/*.d.ts",
+      "!**/*.map"
+    ],
+    "extraResources": [
+      {
+        "from": "desktop/resources/update-public-key.pem",
+        "to": "update-public-key.pem"
+      },
+      {
+        "from": "desktop/scripts",
+        "to": "scripts",
+        "filter": [
+          "**/*.cjs"
+        ]
+      }
+    ],
+    "extraMetadata": {
+      "main": "dist-electron/desktop/electron/main.js"
+    },
+    "win": {
+      "target": [
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "desktop/build/icon.ico",
+      "artifactName": "Account-Manager-v${version}-Windows-${arch}-Portable.${ext}",
+      "signAndEditExecutable": false,
+      "verifyUpdateCodeSignature": false
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "allowElevation": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Account Manager",
+      "deleteAppDataOnUninstall": false,
+      "include": "desktop/build/installer.nsh"
+    },
+    "portable": {
+      "artifactName": "Account-Manager-v${version}-Windows-${arch}-Portable.${ext}"
+    },
+    "publish": null
+  },
+  "productName": "Account Manager",
+  "author": "Account Manager Team"
+}

@@ -1,0 +1,207 @@
+{
+  "timestamp": "2026-09-02T14:40:19.892Z",
+  "electronVersion": "43.5.1",
+  "chromeVersion": "150.0.7871.250",
+  "tests": {
+    "test1_simulated_cancel": {
+      "webContentsState": {
+        "url": "https://accounts.google.com/v3/signin/identifier?continue=https://accounts.google.com/&followup=https://accounts.google.com/&passive=1209600&flowName=GlifWebSignIn&flowEntry=ServiceLogin&dsh=S-184462186:1788360020744019",
+        "title": "Sign in - Google Accounts",
+        "isLoading": false,
+        "isLoadingMainFrame": false,
+        "isDestroyed": false,
+        "processId": 5
+      },
+      "domState": {
+        "url": "https://accounts.google.com/v3/signin/identifier?continue=https://accounts.google.com/&followup=https://accounts.google.com/&passive=1209600&flowName=GlifWebSignIn&flowEntry=ServiceLogin&dsh=S-184462186:1788360020744019",
+        "readyState": "complete",
+        "visibilityState": "hidden",
+        "title": "Sign in - Google Accounts",
+        "bodyExists": true,
+        "bodyInnerHtmlLength": 304752,
+        "bodyChildrenCount": 4,
+        "docWidth": 1000,
+        "docHeight": 664,
+        "bodyWidth": 1000,
+        "bodyHeight": 664,
+        "bodyOpacity": "1",
+        "bodyDisplay": "block",
+        "bodyVisibility": "visible",
+        "hasHeading": true,
+        "headingText": "Sign in",
+        "hasEmailInput": true,
+        "hasInitialView": true,
+        "credLog": [
+          {
+            "time": 1788360022204,
+            "hasPublicKey": true,
+            "mediation": "conditional",
+            "rpId": "google.com",
+            "challengeLength": 98,
+            "hasSignal": true,
+            "signalAborted": false,
+            "rejectedAt": 1788360023168,
+            "rejectionName": "NotAllowedError",
+            "rejectionMessage": "The operation either timed out or was not allowed."
+          }
+        ]
+      },
+      "viewBounds": {
+        "x": 280,
+        "y": 136,
+        "width": 1000,
+        "height": 664
+      },
+      "events": [
+        {
+          "time": 1788360020020,
+          "event": "did-start-loading",
+          "url": ""
+        },
+        {
+          "time": 1788360020640,
+          "event": "did-navigate",
+          "url": "https://accounts.google.com/v3/signin/identifier?continue=https://accounts.google.com/&followup=https://accounts.google.com/&passive=1209600&flowName=GlifWebSignIn&flowEntry=ServiceLogin&dsh=S-184462186:1788360020744019"
+        },
+        {
+          "time": 1788360020931,
+          "event": "page-title-updated",
+          "title": "Sign in - Google Accounts"
+        },
+        {
+          "time": 1788360021710,
+          "event": "did-navigate-in-page",
+          "url": "https://accounts.google.com/v3/signin/identifier?continue=https://accounts.google.com/&followup=https://accounts.google.com/&passive=1209600&flowName=GlifWebSignIn&flowEntry=ServiceLogin&dsh=S-184462186:1788360020744019",
+          "isMainFrame": true
+        },
+        {
+          "time": 1788360023502,
+          "event": "did-finish-load",
+          "url": "https://accounts.google.com/v3/signin/identifier?continue=https://accounts.google.com/&followup=https://accounts.google.com/&passive=1209600&flowName=GlifWebSignIn&flowEntry=ServiceLogin&dsh=S-184462186:1788360020744019",
+          "title": "Sign in - Google Accounts"
+        },
+        {
+          "time": 1788360023502,
+          "event": "loadURL-resolved"
+        },
+        {
+          "time": 1788360023503,
+          "event": "did-stop-loading",
+          "url": "https://accounts.google.com/v3/signin/identifier?continue=https://accounts.google.com/&followup=https://accounts.google.com/&passive=1209600&flowName=GlifWebSignIn&flowEntry=ServiceLogin&dsh=S-184462186:1788360020744019"
+        },
+        {
+          "time": 1788360023602,
+          "event": "did-start-loading",
+          "url": "https://accounts.google.com/v3/signin/identifier?continue=https://accounts.google.com/&followup=https://accounts.google.com/&passive=1209600&flowName=GlifWebSignIn&flowEntry=ServiceLogin&dsh=S-184462186:1788360020744019"
+        },
+        {
+          "time": 1788360023615,
+          "event": "did-stop-loading",
+          "url": "https://accounts.google.com/v3/signin/identifier?continue=https://accounts.google.com/&followup=https://accounts.google.com/&passive=1209600&flowName=GlifWebSignIn&flowEntry=ServiceLogin&dsh=S-184462186:1788360020744019"
+        },
+        {
+          "time": 1788360024097,
+          "event": "did-start-loading",
+          "url": "https://accounts.google.com/v3/signin/identifier?continue=https://accounts.google.com/&followup=https://accounts.google.com/&passive=1209600&flowName=GlifWebSignIn&flowEntry=ServiceLogin&dsh=S-184462186:1788360020744019"
+        },
+        {
+          "time": 1788360024107,
+          "event": "did-stop-loading",
+          "url": "https://accounts.google.com/v3/signin/identifier?continue=https://accounts.google.com/&followup=https://accounts.google.com/&passive=1209600&flowName=GlifWebSignIn&flowEntry=ServiceLogin&dsh=S-184462186:1788360020744019"
+        },
+        {
+          "time": 1788360027536,
+          "event": "did-start-loading",
+          "url": "https://accounts.google.com/v3/signin/identifier?continue=https://accounts.google.com/&followup=https://accounts.google.com/&passive=1209600&flowName=GlifWebSignIn&flowEntry=ServiceLogin&dsh=S-184462186:1788360020744019"
+        },
+        {
+          "time": 1788360027682,
+          "event": "did-navigate",
+          "url": "https://accounts.google.com/v3/signin/identifier?continue=https://accounts.google.com/&followup=https://accounts.google.com/&passive=1209600&flowName=GlifWebSignIn&flowEntry=ServiceLogin&dsh=S-184462186:1788360020744019"
+        },
+        {
+          "time": 1788360029287,
+          "event": "did-finish-load",
+          "url": "https://accounts.google.com/v3/signin/identifier?continue=https://accounts.google.com/&followup=https://accounts.google.com/&passive=1209600&flowName=GlifWebSignIn&flowEntry=ServiceLogin&dsh=S-184462186:1788360020744019",
+          "title": "Sign in - Google Accounts"
+        },
+        {
+          "time": 1788360029288,
+          "event": "did-stop-loading",
+          "url": "https://accounts.google.com/v3/signin/identifier?continue=https://accounts.google.com/&followup=https://accounts.google.com/&passive=1209600&flowName=GlifWebSignIn&flowEntry=ServiceLogin&dsh=S-184462186:1788360020744019"
+        },
+        {
+          "time": 1788360029412,
+          "event": "did-start-loading",
+          "url": "https://accounts.google.com/v3/signin/identifier?continue=https://accounts.google.com/&followup=https://accounts.google.com/&passive=1209600&flowName=GlifWebSignIn&flowEntry=ServiceLogin&dsh=S-184462186:1788360020744019"
+        },
+        {
+          "time": 1788360029416,
+          "event": "did-stop-loading",
+          "url": "https://accounts.google.com/v3/signin/identifier?continue=https://accounts.google.com/&followup=https://accounts.google.com/&passive=1209600&flowName=GlifWebSignIn&flowEntry=ServiceLogin&dsh=S-184462186:1788360020744019"
+        },
+        {
+          "time": 1788360029878,
+          "event": "did-start-loading",
+          "url": "https://accounts.google.com/v3/signin/identifier?continue=https://accounts.google.com/&followup=https://accounts.google.com/&passive=1209600&flowName=GlifWebSignIn&flowEntry=ServiceLogin&dsh=S-184462186:1788360020744019"
+        },
+        {
+          "time": 1788360029888,
+          "event": "did-stop-loading",
+          "url": "https://accounts.google.com/v3/signin/identifier?continue=https://accounts.google.com/&followup=https://accounts.google.com/&passive=1209600&flowName=GlifWebSignIn&flowEntry=ServiceLogin&dsh=S-184462186:1788360020744019"
+        }
+      ],
+      "consoleMessages": [
+        {
+          "level": 1,
+          "message": "%c%s color: red; background: yellow; font-size: 24px; WARNING!",
+          "line": 561,
+          "sourceId": "https://www.gstatic.com/_/mss/boq-identity/_/js/k=boq-identity.AccountsSignInUi.en_US.OlgwoT0ghsQ.es5.O/am=IQIAAAAMeCMBQP7_vwEABBBsB3xfC6AJEDIAAAAAAAAAAIAlAABoCCA/d=1/excm=_b,_tp,identifierview/ed=1/dg=0/wt=2/ujg=1/rs=AOaEmlHcYWUuekskBjN-HGSEhgl0050Myg/dti=1/m=_b,_tp"
+        },
+        {
+          "level": 1,
+          "message": "%c%s font-size: 18px; Using this console may allow attackers to impersonate you and steal your information using an attack called Self-XSS.\nDo not enter or paste code that you do not understand.",
+          "line": 561,
+          "sourceId": "https://www.gstatic.com/_/mss/boq-identity/_/js/k=boq-identity.AccountsSignInUi.en_US.OlgwoT0ghsQ.es5.O/am=IQIAAAAMeCMBQP7_vwEABBBsB3xfC6AJEDIAAAAAAAAAAIAlAABoCCA/d=1/excm=_b,_tp,identifierview/ed=1/dg=0/wt=2/ujg=1/rs=AOaEmlHcYWUuekskBjN-HGSEhgl0050Myg/dti=1/m=_b,_tp"
+        },
+        {
+          "level": 2,
+          "message": "The powerPreference option is currently ignored when calling requestAdapter() on Windows. See https://crbug.com/369219127",
+          "line": 1,
+          "sourceId": ""
+        },
+        {
+          "level": 2,
+          "message": "The powerPreference option is currently ignored when calling requestAdapter() on Windows. See https://crbug.com/369219127",
+          "line": 1,
+          "sourceId": ""
+        }
+      ]
+    },
+    "test2_post_refresh": {
+      "domState": {
+        "url": "https://accounts.google.com/v3/signin/identifier?continue=https://accounts.google.com/&followup=https://accounts.google.com/&passive=1209600&flowName=GlifWebSignIn&flowEntry=ServiceLogin&dsh=S-184462186:1788360020744019",
+        "readyState": "complete",
+        "title": "Sign in - Google Accounts",
+        "bodyInnerHtmlLength": 305871,
+        "hasHeading": true,
+        "headingText": "Sign in",
+        "hasEmailInput": true,
+        "credLog": [
+          {
+            "time": 1788360029233,
+            "hasPublicKey": true,
+            "mediation": "conditional",
+            "rpId": "google.com",
+            "challengeLength": 98,
+            "hasSignal": true,
+            "signalAborted": false,
+            "rejectedAt": 1788360030379,
+            "rejectionName": "NotAllowedError",
+            "rejectionMessage": "The operation either timed out or was not allowed."
+          }
+        ]
+      }
+    }
+  }
+}

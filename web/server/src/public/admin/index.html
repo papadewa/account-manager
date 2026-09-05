@@ -1,0 +1,1577 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Account Manager — Admin Dashboard</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+  <style>
+    :root {
+      --bg: #090d14;
+      --sidebar: #0f1523;
+      --surface: #141c2e;
+      --surface-2: #1b263b;
+      --border: #23314d;
+      --accent: #f59e0b;
+      --accent-hover: #d97706;
+      --text: #f8fafc;
+      --text-muted: #94a3b8;
+      --text-dim: #64748b;
+      --danger: #ef4444;
+      --danger-bg: rgba(239, 68, 68, 0.12);
+      --success: #10b981;
+      --success-bg: rgba(16, 185, 129, 0.12);
+      --warning: #f59e0b;
+      --warning-bg: rgba(245, 158, 11, 0.12);
+      --radius: 10px;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: 'Plus Jakarta Sans', sans-serif;
+      background-color: var(--bg);
+      color: var(--text);
+      min-height: 100vh;
+      display: flex;
+    }
+    a { color: var(--accent); text-decoration: none; }
+    button { font-family: inherit; cursor: pointer; border: none; outline: none; }
+    input, select, textarea { font-family: inherit; }
+
+    /* Layout */
+    #sidebar {
+      width: 260px;
+      background: var(--sidebar);
+      border-right: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      flex-shrink: 0;
+      min-height: 100vh;
+    }
+    .brand {
+      padding: 24px 20px;
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      border-bottom: 1px solid var(--border);
+    }
+    .brand-icon {
+      width: 36px;
+      height: 36px;
+      background: linear-gradient(135deg, var(--accent), var(--accent-hover));
+      border-radius: 8px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-weight: 800;
+      color: #000;
+      font-size: 18px;
+    }
+    .brand-title { font-weight: 700; font-size: 16px; letter-spacing: -0.3px; }
+    .brand-badge { font-size: 10px; background: rgba(245,158,11,0.2); color: var(--accent); padding: 2px 6px; border-radius: 4px; font-weight: 600; text-transform: uppercase; }
+
+    .nav-links { padding: 16px 12px; flex: 1; display: flex; flex-direction: column; gap: 4px; }
+    .nav-item {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 10px 14px;
+      border-radius: var(--radius);
+      color: var(--text-muted);
+      font-weight: 500;
+      font-size: 14px;
+      transition: all 0.15s;
+    }
+    .nav-item:hover { background: var(--surface); color: var(--text); }
+    .nav-item.active { background: rgba(245,158,11,0.15); color: var(--accent); font-weight: 600; }
+    .nav-icon { font-size: 16px; width: 20px; text-align: center; }
+
+    #main {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+      overflow-y: auto;
+      max-height: 100vh;
+    }
+    header {
+      height: 70px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 32px;
+      background: rgba(15, 21, 35, 0.8);
+      backdrop-filter: blur(12px);
+      position: sticky;
+      top: 0;
+      z-index: 10;
+    }
+    .page-title { font-size: 20px; font-weight: 700; }
+    .header-user { display: flex; align-items: center; gap: 16px; }
+    .user-pill {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      padding: 6px 14px;
+      border-radius: 30px;
+      font-size: 13px;
+    }
+    .role-tag {
+      background: var(--accent);
+      color: #000;
+      font-weight: 700;
+      font-size: 10px;
+      padding: 2px 6px;
+      border-radius: 4px;
+    }
+    .btn-logout {
+      background: transparent;
+      color: var(--text-muted);
+      border: 1px solid var(--border);
+      padding: 6px 12px;
+      border-radius: var(--radius);
+      font-size: 12px;
+      font-weight: 600;
+      transition: all 0.15s;
+    }
+    .btn-logout:hover { color: var(--danger); border-color: var(--danger); background: var(--danger-bg); }
+
+    .content-area { padding: 32px; }
+
+    /* Cards & Stats */
+    .stats-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 16px;
+      margin-bottom: 32px;
+    }
+    .stat-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .stat-label { font-size: 12px; font-weight: 600; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.5px; }
+    .stat-val { font-size: 28px; font-weight: 800; color: var(--text); font-family: 'JetBrains Mono', monospace; }
+    .stat-desc { font-size: 11px; color: var(--text-dim); }
+
+    /* Tables */
+    .table-container {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      overflow: hidden;
+      margin-top: 16px;
+    }
+    .table-toolbar {
+      padding: 16px 20px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      border-bottom: 1px solid var(--border);
+    }
+    .search-input {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      color: var(--text);
+      padding: 8px 14px;
+      border-radius: var(--radius);
+      font-size: 13px;
+      width: 280px;
+    }
+    .search-input:focus { border-color: var(--accent); outline: none; }
+    .select-input {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      color: var(--text);
+      padding: 8px 12px;
+      border-radius: var(--radius);
+      font-size: 13px;
+    }
+
+    table { width: 100%; border-collapse: collapse; text-align: left; font-size: 13px; }
+    th {
+      background: rgba(15, 21, 35, 0.6);
+      color: var(--text-muted);
+      font-weight: 600;
+      padding: 12px 18px;
+      border-bottom: 1px solid var(--border);
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+    }
+    td {
+      padding: 14px 18px;
+      border-bottom: 1px solid rgba(35, 49, 77, 0.5);
+      color: var(--text);
+    }
+    tr:hover td { background: rgba(27, 38, 59, 0.4); }
+
+    /* Badges & Buttons */
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 3px 8px;
+      border-radius: 4px;
+      font-size: 11px;
+      font-weight: 600;
+      font-family: 'JetBrains Mono', monospace;
+    }
+    .badge-success { background: var(--success-bg); color: var(--success); border: 1px solid rgba(16,185,129,0.3); }
+    .badge-danger { background: var(--danger-bg); color: var(--danger); border: 1px solid rgba(239,68,68,0.3); }
+    .badge-warning { background: var(--warning-bg); color: var(--warning); border: 1px solid rgba(245,158,11,0.3); }
+    .badge-muted { background: rgba(100,116,139,0.15); color: var(--text-muted); border: 1px solid rgba(100,116,139,0.3); }
+
+    .btn-primary {
+      background: linear-gradient(135deg, var(--accent), var(--accent-hover));
+      color: #000;
+      font-weight: 700;
+      padding: 9px 18px;
+      border-radius: var(--radius);
+      font-size: 13px;
+      transition: opacity 0.15s;
+    }
+    .btn-primary:hover { opacity: 0.9; }
+    .btn-sm {
+      padding: 5px 10px;
+      border-radius: 6px;
+      font-size: 11px;
+      font-weight: 600;
+    }
+    .btn-action-danger { background: var(--danger-bg); color: var(--danger); border: 1px solid rgba(239,68,68,0.3); }
+    .btn-action-danger:hover { background: var(--danger); color: #fff; }
+    .btn-action-success { background: var(--success-bg); color: var(--success); border: 1px solid rgba(16,185,129,0.3); }
+    .btn-action-success:hover { background: var(--success); color: #fff; }
+    .btn-action-muted { background: var(--surface-2); color: var(--text); border: 1px solid var(--border); }
+    .btn-action-muted:hover { border-color: var(--accent); }
+
+    /* Modals */
+    .modal-overlay {
+      position: fixed;
+      inset: 0;
+      background: rgba(0,0,0,0.75);
+      backdrop-filter: blur(4px);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      z-index: 100;
+      padding: 20px;
+    }
+    .modal-card {
+      background: var(--sidebar);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      width: 100%;
+      max-width: 520px;
+      padding: 24px;
+      box-shadow: 0 20px 40px rgba(0,0,0,0.5);
+    }
+    .modal-header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 20px; }
+    .modal-title { font-size: 18px; font-weight: 700; }
+    .modal-close { color: var(--text-muted); background: none; font-size: 20px; }
+    .form-group { margin-bottom: 16px; display: flex; flex-direction: column; gap: 6px; }
+    .form-label { font-size: 12px; font-weight: 600; color: var(--text-muted); }
+    .form-control {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      color: var(--text);
+      padding: 10px 14px;
+      border-radius: var(--radius);
+      font-size: 13px;
+      width: 100%;
+    }
+    .form-control:focus { border-color: var(--accent); outline: none; }
+
+    /* Plaintext Key Banner */
+    .key-banner {
+      background: rgba(245,158,11,0.1);
+      border: 1px dashed var(--accent);
+      border-radius: var(--radius);
+      padding: 16px;
+      margin: 16px 0;
+      text-align: center;
+    }
+    .key-display {
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 18px;
+      font-weight: 700;
+      color: var(--accent);
+      user-select: all;
+      letter-spacing: 1px;
+      margin: 8px 0;
+    }
+
+    /* Auth Screen */
+    #auth-screen {
+      position: fixed;
+      inset: 0;
+      background: var(--bg);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      z-index: 200;
+    }
+    .auth-box {
+      background: var(--sidebar);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 40px;
+      width: 100%;
+      max-width: 440px;
+      text-align: center;
+      box-shadow: 0 25px 50px -12px rgba(0,0,0,0.5);
+    }
+    .auth-logo {
+      width: 56px;
+      height: 56px;
+      background: linear-gradient(135deg, var(--accent), var(--accent-hover));
+      border-radius: 14px;
+      margin: 0 auto 20px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 28px;
+      font-weight: 800;
+      color: #000;
+    }
+  </style>
+</head>
+<body>
+
+  <!-- AUTH SCREEN (shown when not authenticated) -->
+  <div id="auth-screen">
+    <div class="auth-box">
+      <div class="auth-logo">AM</div>
+      <h2 style="font-size: 22px; font-weight: 800; margin-bottom: 8px;">Admin Console</h2>
+      <p style="color: var(--text-muted); font-size: 13px; margin-bottom: 28px;">
+        Sign in with your Account Manager administrator account to manage users, licenses, and platform settings.
+      </p>
+
+      <div id="auth-error" style="display: none; background: var(--danger-bg); border: 1px solid var(--danger); color: var(--danger); padding: 12px; border-radius: var(--radius); font-size: 12px; margin-bottom: 20px; text-align: left;"></div>
+
+      <button id="btn-google-login" class="btn-primary" style="width: 100%; padding: 14px; font-size: 14px; display: flex; align-items: center; justify-content: center; gap: 10px;">
+        <span>🔐</span> Sign In with Google
+      </button>
+
+      <div id="dev-auth-section" style="margin-top: 24px; padding-top: 20px; border-top: 1px solid var(--border); display: none;">
+        <div style="font-size: 11px; color: var(--text-dim); text-transform: uppercase; font-weight: 700; margin-bottom: 12px;">Local Dev Session</div>
+        <form id="dev-login-form" style="display: flex; gap: 8px;">
+          <input type="email" id="dev-email" placeholder="admin@example.com" class="form-control" style="font-size: 12px;" required />
+          <button type="submit" class="btn-primary btn-sm" style="white-space: nowrap;">Dev Login</button>
+        </form>
+      </div>
+    </div>
+  </div>
+
+  <!-- SIDEBAR NAVIGATION -->
+  <aside id="sidebar">
+    <div class="brand">
+      <div class="brand-icon">AM</div>
+      <div>
+        <div class="brand-title">Account Manager</div>
+        <span class="brand-badge">Admin Platform</span>
+      </div>
+    </div>
+    <nav class="nav-links">
+      <a href="#overview" class="nav-item active" data-view="overview"><span class="nav-icon">📊</span> Overview</a>
+      <a href="#users" class="nav-item" data-view="users"><span class="nav-icon">👥</span> Users</a>
+      <a href="#licenses" class="nav-item" data-view="licenses"><span class="nav-icon">🔑</span> Licenses</a>
+      <a href="#inventory" class="nav-item" data-view="inventory"><span class="nav-icon">📦</span> Inventory</a>
+      <a href="#devices" class="nav-item" data-view="devices"><span class="nav-icon">💻</span> Devices</a>
+      <a href="#commerce" class="nav-item" data-view="commerce"><span class="nav-icon">🏷️</span> Commerce</a>
+      <a href="#audit" class="nav-item" data-view="audit"><span class="nav-icon">📜</span> Audit Log</a>
+      <a href="#settings" class="nav-item" data-view="settings"><span class="nav-icon">⚙️</span> Settings</a>
+    </nav>
+    <div style="padding: 16px 20px; font-size: 11px; color: var(--text-dim); border-top: 1px solid var(--border);">
+      Phase 11 Administration v1.0.0
+    </div>
+  </aside>
+
+  <!-- MAIN CONTENT VIEWPORT -->
+  <main id="main">
+    <header>
+      <div class="page-title" id="current-view-title">Overview</div>
+      <div class="header-user">
+        <div class="user-pill">
+          <span id="header-user-email">admin@example.com</span>
+          <span class="role-tag">ADMIN</span>
+        </div>
+        <button id="btn-refresh" class="btn-action-muted btn-sm">🔄 Refresh</button>
+        <button id="btn-logout" class="btn-logout">Sign Out</button>
+      </div>
+    </header>
+
+    <div class="content-area">
+      <!-- VIEW: OVERVIEW -->
+      <section id="view-overview">
+        <div class="stats-grid" id="stats-grid">
+          <div class="stat-card">
+            <span class="stat-label">Total Users</span>
+            <span class="stat-val" id="stat-total-users">-</span>
+            <span class="stat-desc">Registered across platform</span>
+          </div>
+          <div class="stat-card">
+            <span class="stat-label">FREE Users</span>
+            <span class="stat-val" id="stat-free-users">-</span>
+            <span class="stat-desc">Standard starter tier</span>
+          </div>
+          <div class="stat-card">
+            <span class="stat-label">PRO Monthly</span>
+            <span class="stat-val" id="stat-pro-monthly">-</span>
+            <span class="stat-desc">Active monthly subscriptions</span>
+          </div>
+          <div class="stat-card">
+            <span class="stat-label">PRO Yearly</span>
+            <span class="stat-val" id="stat-pro-yearly">-</span>
+            <span class="stat-desc">Active annual subscriptions</span>
+          </div>
+          <div class="stat-card">
+            <span class="stat-label">PRO Lifetime</span>
+            <span class="stat-val" id="stat-pro-lifetime">-</span>
+            <span class="stat-desc">Perpetual power licenses</span>
+          </div>
+          <div class="stat-card">
+            <span class="stat-label">Active Licenses</span>
+            <span class="stat-val" id="stat-active-licenses">-</span>
+            <span class="stat-desc">Currently usable</span>
+          </div>
+          <div class="stat-card">
+            <span class="stat-label">Inactive Licenses</span>
+            <span class="stat-val" id="stat-inactive-licenses">-</span>
+            <span class="stat-desc">Awaiting first activation</span>
+          </div>
+          <div class="stat-card">
+            <span class="stat-label">Expired / Revoked</span>
+            <span class="stat-val" id="stat-expired-licenses">-</span>
+            <span class="stat-desc">Lapsed or administratively revoked</span>
+          </div>
+          <div class="stat-card">
+            <span class="stat-label">Registered Devices</span>
+            <span class="stat-val" id="stat-devices">-</span>
+            <span class="stat-desc">Active device activations</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW: USERS -->
+      <section id="view-users" style="display: none;">
+        <div class="table-container">
+          <div class="table-toolbar">
+            <input type="text" id="user-search" class="search-input" placeholder="Search by name, email, ID..." />
+            <select id="user-status-filter" class="select-input">
+              <option value="">All Statuses</option>
+              <option value="ACTIVE">ACTIVE</option>
+              <option value="SUSPENDED">SUSPENDED</option>
+            </select>
+          </div>
+          <table>
+            <thead>
+              <tr>
+                <th>User</th>
+                <th>Role</th>
+                <th>Status</th>
+                <th>Registered</th>
+                <th>Last Login</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody id="users-table-body">
+              <tr><td colspan="6" style="text-align: center; color: var(--text-dim); padding: 40px;">Loading users...</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- VIEW: LICENSES -->
+      <section id="view-licenses" style="display: none;">
+        <div style="display: flex; justify-content: flex-end; margin-bottom: 12px;">
+          <button id="btn-open-generate-license" class="btn-primary">+ Generate License Key</button>
+        </div>
+        <div class="table-container">
+          <div class="table-toolbar">
+            <input type="text" id="license-search" class="search-input" placeholder="Search prefix, email, ID..." />
+            <select id="license-type-filter" class="select-input">
+              <option value="">All Types</option>
+              <option value="SUBSCRIPTION">SUBSCRIPTION</option>
+              <option value="LIFETIME">LIFETIME</option>
+            </select>
+            <select id="license-status-filter" class="select-input">
+              <option value="">All Statuses</option>
+              <option value="ACTIVE">ACTIVE</option>
+              <option value="INACTIVE">INACTIVE</option>
+              <option value="EXPIRED">EXPIRED</option>
+              <option value="REVOKED">REVOKED</option>
+            </select>
+          </div>
+          <table>
+            <thead>
+              <tr>
+                <th>Key Prefix</th>
+                <th>Type</th>
+                <th>Billing Cycle</th>
+                <th>Status</th>
+                <th>Bound User</th>
+                <th>Activated At</th>
+                <th>Expires At</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody id="licenses-table-body">
+              <tr><td colspan="8" style="text-align: center; color: var(--text-dim); padding: 40px;">Loading licenses...</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- VIEW: LICENSE INVENTORY -->
+      <section id="view-inventory" style="display: none;">
+        <div id="inventory-summary" class="stats-grid"></div>
+        <div class="table-container" style="padding: 20px; margin-top: 0;">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:16px; margin-bottom:16px;">
+            <div><h3 style="font-size:16px;">Create Reserved Inventory Batch</h3><div style="font-size:11px;color:var(--text-dim);margin-top:4px;">Keys are allocated internally to a sales channel. This is not live storefront stock.</div></div>
+            <div id="inventory-channel-control"></div>
+          </div>
+          <form id="create-batch-form" style="display:grid;grid-template-columns:2fr 1fr 1fr 2fr auto;gap:12px;align-items:end;">
+            <div class="form-group" style="margin:0"><label class="form-label">Product</label><select id="batch-product" class="form-control"><option value="PRO_MONTHLY">PRO Monthly</option><option value="PRO_YEARLY">PRO Yearly</option><option value="PRO_LIFETIME">PRO Lifetime</option></select></div>
+            <div class="form-group" style="margin:0"><label class="form-label">Quantity</label><input id="batch-quantity" type="number" class="form-control" value="10" min="1" max="100" required></div>
+            <div class="form-group" style="margin:0"><label class="form-label">Device Limit (public sale default: 2)</label><input id="batch-activation-limit" type="number" class="form-control" value="2" min="1" max="999" required></div>
+            <div class="form-group" style="margin:0"><label class="form-label">Sales Channel</label><select id="batch-channel" class="form-control"></select></div>
+            <button class="btn-primary" type="submit" style="height:38px">Generate Batch</button>
+          </form>
+        </div>
+        <div class="table-container">
+          <div class="table-toolbar"><strong>Inventory</strong><input id="inventory-search" class="search-input" placeholder="Search key prefix, license or batch"><select id="inventory-product-filter" class="select-input"><option value="">All Products</option><option value="PRO_MONTHLY">PRO Monthly</option><option value="PRO_YEARLY">PRO Yearly</option><option value="PRO_LIFETIME">PRO Lifetime</option></select><select id="inventory-allocation-filter" class="select-input"><option value="">All Allocations</option><option value="ALLOCATED">ALLOCATED</option><option value="ACTIVATED">ACTIVATED</option><option value="RELEASED">RELEASED</option></select></div>
+          <table><thead><tr><th>Key Prefix</th><th>Product</th><th>License</th><th>Allocation</th><th>Channel</th><th>Batch</th><th>Actions</th></tr></thead><tbody id="inventory-table-body"><tr><td colspan="7" style="text-align:center;padding:36px;color:var(--text-dim)">Loading inventory...</td></tr></tbody></table>
+        </div>
+        <div class="table-container">
+          <div class="table-toolbar"><strong>Batch History</strong></div>
+          <table><thead><tr><th>Batch</th><th>Product</th><th>Quantity</th><th>Device Limit</th><th>Channel</th><th>Created</th></tr></thead><tbody id="batch-history-body"></tbody></table>
+        </div>
+      </section>
+
+      <!-- VIEW: DEVICES -->
+      <section id="view-devices" style="display: none;">
+        <div class="table-container">
+          <div class="table-toolbar">
+            <input type="text" id="device-search" class="search-input" placeholder="Search device, user, identifier..." />
+            <select id="device-status-filter" class="select-input">
+              <option value="">All Statuses</option>
+              <option value="ACTIVE">ACTIVE</option>
+              <option value="DEACTIVATED">DEACTIVATED</option>
+            </select>
+          </div>
+          <table>
+            <thead>
+              <tr>
+                <th>Device Name</th>
+                <th>Identifier</th>
+                <th>User</th>
+                <th>Platform</th>
+                <th>Version</th>
+                <th>Status</th>
+                <th>Last Seen</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody id="devices-table-body">
+              <tr><td colspan="8" style="text-align: center; color: var(--text-dim); padding: 40px;">Loading devices...</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- VIEW: COMMERCE -->
+      <section id="view-commerce" style="display: none;">
+        <div class="table-container" style="padding:24px;margin-top:0;margin-bottom:24px">
+          <h3>Pricing &amp; Founder Reconciliation</h3>
+          <p style="margin:12px 0;color:var(--text-muted)">MANUAL_RECONCILIATION — Count is manually reconciled from TokoTelegram and is not live-synced. Account Manager cannot verify payments. Check completed paid purchases before saving; do not enter customer or payment data.</p>
+          <div id="founder-summary" role="status">Loading Founder status…</div>
+          <form id="founder-reconcile-form" style="margin-top:16px;max-width:600px">
+            <label class="form-label" for="founder-count">Set reconciled paid purchases (global limit 100)</label>
+            <input id="founder-count" type="number" class="form-control" min="0" max="100" step="1" required>
+            <label class="form-label" for="founder-reason">Operational reason (required for a decrease; no customer/payment details)</label>
+            <input id="founder-reason" class="form-control" maxlength="300" autocomplete="off">
+            <button id="founder-save" class="btn-primary" type="submit" style="margin-top:12px" disabled>Reconcile count</button>
+            <p id="founder-result" role="status"></p>
+          </form>
+          <p style="margin:16px 0">Closure at 100 is permanent. A downward correction does not reopen Founder. Storefront prices must be changed manually; a completed purchase at the displayed price is honored.</p>
+          <div style="overflow-x:auto"><table><thead><tr><th>Product</th><th>Founder</th><th>Standard</th><th>Devices</th><th>Status</th><th>Purchase URL (server configuration)</th></tr></thead><tbody id="commerce-products"></tbody></table></div>
+          <p style="margin-top:12px">Prices are locked server configuration. URL changes require a controlled configuration update. Coupons are external. The legacy settings below do not control TokoTelegram listings, coupons, or checkout.</p>
+        </div>
+        <div style="display: grid; grid-template-columns: 1fr 2fr; gap: 24px;">
+          <!-- Ordering Window Settings -->
+          <div class="table-container" style="padding: 24px; margin-top: 0;">
+            <h3 style="font-size: 16px; font-weight: 700; margin-bottom: 16px;">Order Session Settings</h3>
+            <form id="commerce-settings-form">
+              <div class="form-group">
+                <label class="form-label">Order Mode</label>
+                <select id="order-mode" class="form-control">
+                  <option value="MANUAL">MANUAL</option>
+                  <option value="SCHEDULED">SCHEDULED</option>
+                </select>
+              </div>
+              <div class="form-group">
+                <label class="form-label">Ordering Open (Manual)</label>
+                <select id="is-ordering-open" class="form-control">
+                  <option value="true">OPEN (Menerima Pesanan)</option>
+                  <option value="false">CLOSED (Tutup)</option>
+                </select>
+              </div>
+              <div class="form-group">
+                <label class="form-label">Scheduled Open Time</label>
+                <input type="time" id="scheduled-open-time" class="form-control" />
+              </div>
+              <div class="form-group">
+                <label class="form-label">Scheduled Close Time</label>
+                <input type="time" id="scheduled-close-time" class="form-control" />
+              </div>
+              <div class="form-group">
+                <label class="form-label">Timezone</label>
+                <input type="text" id="commerce-timezone" class="form-control" value="Asia/Jakarta" />
+              </div>
+              <div class="form-group">
+                <label class="form-label">Closed Message</label>
+                <textarea id="closed-message" class="form-control" rows="2"></textarea>
+              </div>
+              <button type="submit" class="btn-primary" style="width: 100%; margin-top: 8px;">Save Settings</button>
+            </form>
+          </div>
+
+          <!-- Promotions -->
+          <div>
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px;">
+              <h3 style="font-size: 16px; font-weight: 700;">Promotions</h3>
+              <button id="btn-open-create-promo" class="btn-primary btn-sm">+ Create Promo</button>
+            </div>
+            <div class="table-container" style="margin-top: 0;">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Code</th>
+                    <th>Discount</th>
+                    <th>Applies To</th>
+                    <th>Status</th>
+                    <th>Usage Limit</th>
+                    <th>Actions</th>
+                  </tr>
+                </thead>
+                <tbody id="promotions-table-body">
+                  <tr><td colspan="6" style="text-align: center; color: var(--text-dim); padding: 40px;">Loading promotions...</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW: AUDIT LOG -->
+      <section id="view-audit" style="display: none;">
+        <div class="table-container">
+          <div class="table-toolbar">
+            <select id="audit-action-filter" class="select-input">
+              <option value="">All Actions</option>
+              <option value="SUSPEND_USER">SUSPEND_USER</option>
+              <option value="RESTORE_USER">RESTORE_USER</option>
+              <option value="CREATE_LICENSE">CREATE_LICENSE</option>
+              <option value="LICENSE_BATCH_CREATED">LICENSE_BATCH_CREATED</option>
+              <option value="LICENSE_ALLOCATED_TO_CHANNEL">LICENSE_ALLOCATED_TO_CHANNEL</option>
+              <option value="LICENSE_ALLOCATION_ACTIVATED">LICENSE_ALLOCATION_ACTIVATED</option>
+              <option value="LICENSE_ALLOCATION_RELEASED">LICENSE_ALLOCATION_RELEASED</option>
+              <option value="SALES_CHANNEL_STATUS_CHANGED">SALES_CHANNEL_STATUS_CHANGED</option>
+              <option value="REVOKE_LICENSE">REVOKE_LICENSE</option>
+              <option value="RESTORE_LICENSE">RESTORE_LICENSE</option>
+              <option value="RELEASE_DEVICE">RELEASE_DEVICE</option>
+              <option value="UPDATE_COMMERCE_SETTINGS">UPDATE_COMMERCE_SETTINGS</option>
+              <option value="COMMERCE_FOUNDER_COUNT_RECONCILED">COMMERCE_FOUNDER_COUNT_RECONCILED</option>
+              <option value="COMMERCE_FOUNDER_CLOSED">COMMERCE_FOUNDER_CLOSED</option>
+              <option value="CREATE_PROMOTION">CREATE_PROMOTION</option>
+              <option value="UPDATE_PROMOTION">UPDATE_PROMOTION</option>
+              <option value="TOGGLE_PROMOTION">TOGGLE_PROMOTION</option>
+              <option value="UPDATE_NOTIFICATION_SETTINGS">UPDATE_NOTIFICATION_SETTINGS</option>
+              <option value="SEND_TEST_EMAIL">SEND_TEST_EMAIL</option>
+            </select>
+          </div>
+          <table>
+            <thead>
+              <tr>
+                <th>Timestamp</th>
+                <th>Admin Actor</th>
+                <th>Action</th>
+                <th>Target</th>
+                <th>Details</th>
+              </tr>
+            </thead>
+            <tbody id="audit-table-body">
+              <tr><td colspan="5" style="text-align: center; color: var(--text-dim); padding: 40px;">Loading audit logs...</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- VIEW: SETTINGS -->
+      <section id="view-settings" style="display: none;">
+        <div class="table-container" style="max-width: 600px; padding: 28px; margin-top: 0;">
+          <h3 style="font-size: 18px; font-weight: 700; margin-bottom: 20px;">Admin Notifications</h3>
+          <form id="notification-settings-form">
+            <div class="form-group">
+              <label class="form-label">Recipient Emails (Comma-separated)</label>
+              <input type="text" id="notif-recipient-emails" class="form-control" placeholder="admin@example.com, alerts@example.com" />
+              <span style="font-size: 11px; color: var(--text-dim);">Single-admin today, multi-admin ready tomorrow.</span>
+            </div>
+            <div style="margin: 20px 0; display: flex; flex-direction: column; gap: 12px;">
+              <label style="display: flex; align-items: center; gap: 10px; font-size: 13px; cursor: pointer;">
+                <input type="checkbox" id="notif-payment-proof" />
+                <span>Notify on Payment Proof Submissions</span>
+              </label>
+              <label style="display: flex; align-items: center; gap: 10px; font-size: 13px; cursor: pointer;">
+                <input type="checkbox" id="notif-license-alert" />
+                <span>Notify on License Expiry & Revocation Alerts</span>
+              </label>
+              <label style="display: flex; align-items: center; gap: 10px; font-size: 13px; cursor: pointer;">
+                <input type="checkbox" id="notif-system-alert" />
+                <span>Notify on Critical System & Security Alerts</span>
+              </label>
+              <label style="display: flex; align-items: center; gap: 10px; font-size: 13px; cursor: pointer;">
+                <input type="checkbox" id="notif-enabled" />
+                <span>Enable Notification Dispatching</span>
+              </label>
+            </div>
+            <div style="display: flex; gap: 12px; margin-top: 24px;">
+              <button type="submit" class="btn-primary" style="flex: 1;">Save Preferences</button>
+              <button type="button" id="btn-test-email" class="btn-action-muted" style="padding: 10px 16px; border-radius: var(--radius); font-weight: 600; font-size: 13px;">Send Test Email</button>
+            </div>
+            <div id="test-email-feedback" style="margin-top: 16px; font-size: 12px; display: none;"></div>
+          </form>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <!-- MODAL: GENERATE LICENSE -->
+  <div id="modal-generate-license" class="modal-overlay" style="display: none;">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3 class="modal-title">Generate License Key</h3>
+        <button class="modal-close" data-admin-action="close-generate-license">&times;</button>
+      </div>
+
+      <div id="gen-form-content">
+        <form id="generate-license-form">
+          <div class="form-group">
+            <label class="form-label">Plan</label>
+            <input type="text" class="form-control" value="PRO" readonly />
+          </div>
+          <div class="form-group">
+            <label class="form-label">License Type</label>
+            <select id="gen-license-type" class="form-control">
+              <option value="SUBSCRIPTION">PRO SUBSCRIPTION</option>
+              <option value="LIFETIME">PRO LIFETIME (Perpetual)</option>
+            </select>
+          </div>
+          <div class="form-group" id="gen-cycle-group">
+            <label class="form-label">Billing Cycle (Mandatory for Subscription)</label>
+            <select id="gen-billing-cycle" class="form-control">
+              <option value="MONTHLY">MONTHLY (1 Calendar Month)</option>
+              <option value="YEARLY">YEARLY (1 Calendar Year)</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label class="form-label">Device Activation Limit</label>
+            <input type="number" id="gen-activation-limit" class="form-control" value="1" min="1" max="999" />
+          </div>
+          <div style="display: flex; gap: 10px; margin-top: 20px;">
+            <button type="button" class="btn-action-muted" style="flex: 1; padding: 10px;" data-admin-action="close-generate-license">Cancel</button>
+            <button type="submit" class="btn-primary" style="flex: 1; padding: 10px;">Generate Key</button>
+          </div>
+        </form>
+      </div>
+
+      <!-- Result Banner shown ONLY ONCE -->
+      <div id="gen-result-content" style="display: none;">
+        <div class="key-banner">
+          <div style="font-size: 12px; color: var(--text-muted);">Plaintext License Key:</div>
+          <div class="key-display" id="gen-plaintext-key">AM-PRO-XXXX-XXXX</div>
+          <button id="btn-copy-key" class="btn-primary btn-sm" style="margin-top: 8px;">📋 Copy Key</button>
+        </div>
+        <div style="font-size: 12px; color: var(--warning); background: var(--warning-bg); border: 1px solid rgba(245,158,11,0.3); padding: 12px; border-radius: var(--radius); margin-bottom: 20px;">
+          ⚠️ <strong>PERINGATAN:</strong> Simpan kunci ini di tempat aman sekarang. Kunci plaintext tidak dapat ditampilkan atau diambil kembali dari server setelah dialog ini ditutup.
+        </div>
+        <button class="btn-primary" style="width: 100%;" data-admin-action="dismiss-generate-license">Dismiss Dialog</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="modal-batch-result" class="modal-overlay" style="display:none;">
+    <div class="modal-card" style="max-width:760px;">
+      <div class="modal-header"><h3 class="modal-title">One-time License Batch</h3><button class="modal-close" data-admin-action="close-batch-result">&times;</button></div>
+      <div style="font-size:12px;color:var(--warning);background:var(--warning-bg);border:1px solid rgba(245,158,11,.3);padding:12px;border-radius:var(--radius);">Save these plaintext keys now. The server does not store them and they cannot be retrieved after this dialog closes.</div>
+      <pre id="batch-plaintext-keys" style="max-height:320px;overflow:auto;background:var(--bg);padding:14px;border:1px solid var(--border);border-radius:var(--radius);margin:14px 0;font:12px 'JetBrains Mono';white-space:pre-wrap;"></pre>
+      <div style="display:flex;gap:10px"><button id="btn-copy-batch" class="btn-primary">Copy All</button><button id="btn-download-batch-txt" class="btn-action-muted" style="padding:9px 18px;border-radius:var(--radius)">Download TXT</button><button id="btn-download-batch-csv" class="btn-action-muted" style="padding:9px 18px;border-radius:var(--radius)">Download CSV</button><button class="btn-action-danger" style="padding:9px 18px;border-radius:var(--radius);margin-left:auto" data-admin-action="close-batch-result">Close & Clear</button></div>
+    </div>
+  </div>
+
+  <div id="modal-release-allocation" class="modal-overlay" style="display:none;">
+    <div class="modal-card">
+      <div class="modal-header"><h3 class="modal-title">Release Reserved Allocation</h3><button class="modal-close" data-admin-action="close-release-allocation">&times;</button></div>
+      <p style="font-size:12px;color:var(--text-muted);line-height:1.6">This permanently marks the allocation RELEASED. It can never be allocated again. The inactive key remains technically activatable and external storefront removal may still be required.</p>
+      <div class="form-group" style="margin-top:16px"><label class="form-label">Optional note (max 500)</label><textarea id="release-note" class="form-control" maxlength="500" rows="3"></textarea></div>
+      <label style="display:flex;gap:10px;align-items:flex-start;font-size:12px;line-height:1.5"><input id="release-ack" type="checkbox">I understand this allocation cannot be reused and storefront cleanup is separate.</label>
+      <button id="btn-confirm-release" class="btn-action-danger" disabled style="width:100%;padding:10px;border-radius:var(--radius);margin-top:18px">Release Allocation</button>
+    </div>
+  </div>
+
+  <!-- MODAL: CREATE PROMOTION -->
+  <div id="modal-create-promo" class="modal-overlay" style="display: none;">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3 class="modal-title">Create Promotion</h3>
+        <button class="modal-close" data-admin-action="close-create-promo">&times;</button>
+      </div>
+      <form id="create-promo-form">
+        <div class="form-group">
+          <label class="form-label">Promo Code</label>
+          <input type="text" id="promo-code" class="form-control" placeholder="SUMMERSALE" required style="text-transform: uppercase;" />
+        </div>
+        <div class="form-group">
+          <label class="form-label">Discount Type</label>
+          <select id="promo-discount-type" class="form-control">
+            <option value="PERCENTAGE">PERCENTAGE (%)</option>
+            <option value="FIXED">FIXED AMOUNT (IDR / USD)</option>
+          </select>
+        </div>
+        <div class="form-group">
+          <label class="form-label">Discount Value</label>
+          <input type="number" id="promo-discount-value" class="form-control" placeholder="20" min="1" step="any" required />
+        </div>
+        <div class="form-group">
+          <label class="form-label">Applies To Plans</label>
+          <select id="promo-applies-to" class="form-control">
+            <option value="ALL">ALL (Monthly, Yearly, Lifetime)</option>
+            <option value="MONTHLY">MONTHLY ONLY</option>
+            <option value="YEARLY">YEARLY ONLY</option>
+            <option value="LIFETIME">LIFETIME ONLY</option>
+          </select>
+        </div>
+        <div class="form-group">
+          <label class="form-label">Usage Limit (Optional)</label>
+          <input type="number" id="promo-usage-limit" class="form-control" placeholder="Unlimited" min="1" />
+        </div>
+        <div style="display: flex; gap: 10px; margin-top: 20px;">
+          <button type="button" class="btn-action-muted" style="flex: 1; padding: 10px;" data-admin-action="close-create-promo">Cancel</button>
+          <button type="submit" class="btn-primary" style="flex: 1; padding: 10px;">Create Promotion</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <script>
+    // State management using sessionStorage for secure token handling
+    let authToken = sessionStorage.getItem("am_admin_token") || "";
+    let currentAdmin = null;
+    let activeView = "overview";
+    let oneTimeBatchResult = null;
+    let pendingReleaseAllocationId = null;
+
+    function apiHeaders() {
+      return {
+        "Content-Type": "application/json",
+        "Authorization": `Bearer ${authToken}`
+      };
+    }
+
+    async function apiFetch(path, options = {}) {
+      const res = await fetch(`/api/v1${path}`, {
+        ...options,
+        headers: { ...apiHeaders(), ...(options.headers || {}) }
+      });
+      if (res.status === 401 || res.status === 403) {
+        if (res.status === 403) {
+          const data = await res.json().catch(() => ({}));
+          if (data.error?.code === "FORBIDDEN") {
+            showAuthError("Access Denied: Account does not have ADMIN privileges.");
+            logout();
+            throw new Error("Access Denied");
+          }
+        }
+      }
+      return res;
+    }
+
+    function escapeHtml(value) {
+      return String(value ?? "").replace(/[&<>'"]/g, ch => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "'": "&#39;", '"': "&quot;" })[ch]);
+    }
+    function appendTextCell(row, value, className = "") {
+      const cell = document.createElement("td");
+      if (className) cell.className = className;
+      cell.textContent = String(value ?? "-");
+      row.appendChild(cell);
+      return cell;
+    }
+    function appendActionButton(cell, label, className, handler) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = className;
+      button.textContent = label;
+      button.addEventListener("click", handler);
+      cell.appendChild(button);
+    }
+
+    // Modal Helpers
+    function openModal(id) { document.getElementById(id).style.display = "flex"; }
+    function closeModal(id) {
+      document.getElementById(id).style.display = "none";
+      if (id === "modal-generate-license") document.getElementById("gen-plaintext-key").textContent = "";
+    }
+    function toggleGenCycle() {
+      const type = document.getElementById("gen-license-type").value;
+      document.getElementById("gen-cycle-group").style.display = type === "SUBSCRIPTION" ? "flex" : "none";
+    }
+
+    function showAuthError(msg) {
+      const el = document.getElementById("auth-error");
+      el.textContent = msg;
+      el.style.display = "block";
+    }
+
+    function logout() {
+      sessionStorage.removeItem("am_admin_token");
+      authToken = "";
+      currentAdmin = null;
+      document.getElementById("auth-screen").style.display = "flex";
+    }
+
+    async function checkAuthSession() {
+      if (!authToken) {
+        document.getElementById("auth-screen").style.display = "flex";
+        checkDevAuthAvailability();
+        return;
+      }
+      try {
+        const res = await apiFetch("/auth/me");
+        if (!res.ok) throw new Error("Auth failed");
+        const json = await res.json();
+        if (json.data.role !== "ADMIN") {
+          showAuthError("Access Denied: Your account role is not ADMIN.");
+          logout();
+          return;
+        }
+        currentAdmin = json.data;
+        document.getElementById("header-user-email").textContent = currentAdmin.email;
+        document.getElementById("auth-screen").style.display = "none";
+        loadCurrentView();
+      } catch (err) {
+        logout();
+      }
+    }
+
+    async function checkDevAuthAvailability() {
+      try {
+        const res = await fetch("/api/v1/auth/google/config");
+        const json = await res.json();
+        // Show dev login section when in local non-production environment
+        document.getElementById("dev-auth-section").style.display = "block";
+      } catch {}
+    }
+
+    // Navigation
+    document.querySelectorAll(".nav-item").forEach(item => {
+      item.addEventListener("click", (e) => {
+        e.preventDefault();
+        const view = item.getAttribute("data-view");
+        switchView(view);
+      });
+    });
+
+    function switchView(view) {
+      activeView = view;
+      document.querySelectorAll(".nav-item").forEach(i => i.classList.remove("active"));
+      document.querySelector(`[data-view="${view}"]`)?.classList.add("active");
+      
+      const titles = {
+        overview: "Overview",
+        users: "User Management",
+        licenses: "License Management",
+        inventory: "License Inventory",
+        devices: "Device Management",
+        commerce: "Commerce & Promotions",
+        audit: "Audit Logs",
+        settings: "Settings & Notifications"
+      };
+      document.getElementById("current-view-title").textContent = titles[view] || "Admin Console";
+
+      document.querySelectorAll(".content-area > section").forEach(s => s.style.display = "none");
+      document.getElementById(`view-${view}`).style.display = "block";
+
+      loadCurrentView();
+    }
+
+    function loadCurrentView() {
+      if (activeView === "overview") loadOverview();
+      else if (activeView === "users") loadUsers();
+      else if (activeView === "licenses") loadLicenses();
+      else if (activeView === "inventory") loadInventory();
+      else if (activeView === "devices") loadDevices();
+      else if (activeView === "commerce") loadCommerce();
+      else if (activeView === "audit") loadAudit();
+      else if (activeView === "settings") loadSettings();
+    }
+
+    function refreshCurrentView() { loadCurrentView(); }
+
+    // 1. Overview
+    async function loadOverview() {
+      const res = await apiFetch("/admin/overview");
+      if (!res.ok) return;
+      const json = await res.json();
+      const s = json.data;
+      document.getElementById("stat-total-users").textContent = s.total_users;
+      document.getElementById("stat-free-users").textContent = s.free_users;
+      document.getElementById("stat-pro-monthly").textContent = s.pro_monthly;
+      document.getElementById("stat-pro-yearly").textContent = s.pro_yearly;
+      document.getElementById("stat-pro-lifetime").textContent = s.pro_lifetime;
+      document.getElementById("stat-active-licenses").textContent = s.active_licenses;
+      document.getElementById("stat-inactive-licenses").textContent = s.inactive_licenses;
+      document.getElementById("stat-expired-licenses").textContent = s.expired_licenses + s.revoked_licenses;
+      document.getElementById("stat-devices").textContent = s.registered_devices;
+    }
+
+    // 2. Users
+    async function loadUsers() {
+      const q = document.getElementById("user-search").value;
+      const st = document.getElementById("user-status-filter").value;
+      const res = await apiFetch(`/admin/users?search=${encodeURIComponent(q)}&status=${encodeURIComponent(st)}`);
+      if (!res.ok) return;
+      const json = await res.json();
+      const tbody = document.getElementById("users-table-body");
+      if (json.data.users.length === 0) {
+        tbody.innerHTML = `<tr><td colspan="6" style="text-align: center; color: var(--text-dim); padding: 40px;">No users found.</td></tr>`;
+        return;
+      }
+      tbody.replaceChildren();
+      for (const u of json.data.users) {
+        const row = document.createElement("tr");
+        const identity = document.createElement("td");
+        const name = document.createElement("div"); name.textContent = String(u.display_name ?? "");
+        const email = document.createElement("div"); email.textContent = String(u.email ?? "");
+        identity.append(name, email); row.appendChild(identity);
+        appendTextCell(row, u.role);
+        appendTextCell(row, u.status);
+        appendTextCell(row, new Date(u.created_at).toLocaleDateString());
+        appendTextCell(row, u.last_login_at ? new Date(u.last_login_at).toLocaleDateString() : "-");
+        const actions = document.createElement("td");
+        if (u.status === "ACTIVE") appendActionButton(actions, "Suspend", "btn-sm btn-action-danger", () => confirmSuspendUser(String(u.id), String(u.email)));
+        else appendActionButton(actions, "Restore", "btn-sm btn-action-success", () => confirmRestoreUser(String(u.id), String(u.email)));
+        row.appendChild(actions); tbody.appendChild(row);
+      }
+    }
+
+    async function confirmSuspendUser(id, email) {
+      if (!confirm(`Suspend user ${email}? The user will be blocked from logging in. No data or license dates will be deleted.`)) return;
+      const res = await apiFetch(`/admin/users/${id}/suspend`, { method: "POST" });
+      if (res.ok) loadUsers();
+      else alert("Failed to suspend user");
+    }
+
+    async function confirmRestoreUser(id, email) {
+      if (!confirm(`Restore user ${email} to ACTIVE status?`)) return;
+      const res = await apiFetch(`/admin/users/${id}/restore`, { method: "POST" });
+      if (res.ok) loadUsers();
+      else alert("Failed to restore user");
+    }
+
+    // 3. Licenses
+    async function loadLicenses() {
+      const q = document.getElementById("license-search").value;
+      const type = document.getElementById("license-type-filter").value;
+      const st = document.getElementById("license-status-filter").value;
+      const res = await apiFetch(`/admin/licenses?search=${encodeURIComponent(q)}&license_type=${encodeURIComponent(type)}&status=${encodeURIComponent(st)}`);
+      if (!res.ok) return;
+      const json = await res.json();
+      const tbody = document.getElementById("licenses-table-body");
+      if (json.data.licenses.length === 0) {
+        tbody.innerHTML = `<tr><td colspan="8" style="text-align: center; color: var(--text-dim); padding: 40px;">No licenses found.</td></tr>`;
+        return;
+      }
+      tbody.replaceChildren();
+      for (const l of json.data.licenses) {
+        const row = document.createElement("tr");
+        appendTextCell(row, l.key_prefix); appendTextCell(row, l.license_type);
+        appendTextCell(row, l.billing_cycle || "-"); appendTextCell(row, l.status);
+        appendTextCell(row, l.user_email || "Unbound");
+        appendTextCell(row, l.activated_at ? new Date(l.activated_at).toLocaleDateString() : "-");
+        appendTextCell(row, l.expires_at ? new Date(l.expires_at).toLocaleDateString() : (l.license_type === "LIFETIME" ? "PERPETUAL" : "-"));
+        const actions = document.createElement("td");
+        if (l.status === "ACTIVE" || l.status === "INACTIVE") appendActionButton(actions, "Revoke", "btn-sm btn-action-danger", () => confirmRevokeLicense(String(l.id), String(l.key_prefix), String(l.allocation_status || "")));
+        else appendActionButton(actions, "Restore", "btn-sm btn-action-success", () => confirmRestoreLicense(String(l.id), String(l.key_prefix)));
+        row.appendChild(actions); tbody.appendChild(row);
+      }
+    }
+
+    async function confirmRevokeLicense(id, prefix, allocationStatus) {
+      const inventoryWarning = allocationStatus === "ALLOCATED" ? " This key is allocated to a sales channel; external storefront removal may still be required." : "";
+      if (!confirm(`Revoke license ${prefix}? The license will be marked REVOKED and entitlement will be revoked.${inventoryWarning}`)) return;
+      const res = await apiFetch(`/admin/licenses/${id}/revoke`, { method: "POST" });
+      if (res.ok) loadLicenses();
+      else alert("Failed to revoke license");
+    }
+
+    async function confirmRestoreLicense(id, prefix) {
+      if (!confirm(`Restore license ${prefix}? If expired, it will safely resolve to EXPIRED.`)) return;
+      const res = await apiFetch(`/admin/licenses/${id}/restore`, { method: "POST" });
+      if (res.ok) loadLicenses();
+      else alert("Failed to restore license");
+    }
+
+    // License Generation
+    document.getElementById("btn-open-generate-license").addEventListener("click", () => {
+      document.getElementById("gen-form-content").style.display = "block";
+      document.getElementById("gen-result-content").style.display = "none";
+      toggleGenCycle();
+      openModal("modal-generate-license");
+    });
+
+    document.getElementById("generate-license-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const type = document.getElementById("gen-license-type").value;
+      const cycle = type === "SUBSCRIPTION" ? document.getElementById("gen-billing-cycle").value : null;
+      const limit = parseInt(document.getElementById("gen-activation-limit").value, 10) || 1;
+
+      const res = await apiFetch("/admin/licenses/generate", {
+        method: "POST",
+        body: JSON.stringify({
+          plan_code: "PRO",
+          license_type: type,
+          billing_cycle: cycle,
+          activation_limit: limit
+        })
+      });
+
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        alert(err.error?.message || "Failed to generate license");
+        return;
+      }
+
+      const json = await res.json();
+      document.getElementById("gen-plaintext-key").textContent = json.data.raw_key;
+      document.getElementById("gen-form-content").style.display = "none";
+      document.getElementById("gen-result-content").style.display = "block";
+    });
+
+    document.getElementById("btn-copy-key").addEventListener("click", () => {
+      const key = document.getElementById("gen-plaintext-key").textContent;
+      navigator.clipboard.writeText(key);
+      alert("Plaintext key copied to clipboard!");
+    });
+
+    // Phase 13B: internal reserved inventory. Plaintext exists only in this variable while the result modal is open.
+    function productLabel(item) {
+      return item.license_type === "LIFETIME" ? "PRO Lifetime" : item.billing_cycle === "YEARLY" ? "PRO Yearly" : "PRO Monthly";
+    }
+
+    async function loadInventory() {
+      const [summaryRes, inventoryRes, batchesRes, channelsRes] = await Promise.all([
+        apiFetch("/admin/license-inventory/summary"),
+        apiFetch(`/admin/license-inventory?product=${encodeURIComponent(document.getElementById("inventory-product-filter").value)}&allocation_status=${encodeURIComponent(document.getElementById("inventory-allocation-filter").value)}&search=${encodeURIComponent(document.getElementById("inventory-search").value)}`),
+        apiFetch("/admin/license-batches?limit=50"),
+        apiFetch("/admin/sales-channels")
+      ]);
+      if (![summaryRes, inventoryRes, batchesRes, channelsRes].every(res => res.ok)) return;
+      const summary = (await summaryRes.json()).data.products;
+      const inventory = (await inventoryRes.json()).data.licenses;
+      const batches = (await batchesRes.json()).data.batches;
+      const channels = (await channelsRes.json()).data.channels;
+
+      document.getElementById("inventory-summary").innerHTML = summary.map(row => `
+        <div class="stat-card"><span class="stat-label">${escapeHtml(row.product.replaceAll("_", " "))}</span><span class="stat-val">${row.remaining_reserved}</span><span class="stat-desc">Remaining Reserved</span><div style="font:11px 'JetBrains Mono';color:var(--text-muted);line-height:1.7;margin-top:8px">Generated ${row.generated} · Allocated ${row.allocated_total}<br>Activated ${row.activated} · Released ${row.released} · Revoked ${row.revoked}</div></div>
+      `).join("");
+
+      document.getElementById("inventory-table-body").innerHTML = inventory.length ? inventory.map(item => `
+        <tr><td style="font-family:'JetBrains Mono';color:var(--accent)">${escapeHtml(item.key_prefix)}</td><td>${escapeHtml(productLabel(item))}</td><td><span class="badge ${item.license_status === 'ACTIVE' ? 'badge-success' : item.license_status === 'REVOKED' ? 'badge-danger' : 'badge-muted'}">${escapeHtml(item.license_status)}</span></td><td><span class="badge ${item.allocation_status === 'ACTIVATED' ? 'badge-success' : item.allocation_status === 'RELEASED' ? 'badge-danger' : 'badge-warning'}">${escapeHtml(item.allocation_status)}</span></td><td>${escapeHtml(item.channel_name)}</td><td title="${escapeHtml(item.batch_id)}" style="font-family:'JetBrains Mono';font-size:11px">${escapeHtml(item.batch_id.slice(-8))}</td><td>${item.allocation_status === 'ALLOCATED' ? `<button class="btn-sm btn-action-danger" data-admin-action="release-allocation" data-allocation-id="${escapeHtml(item.allocation_id)}">Release</button>` : '<span style="font-size:11px;color:var(--text-dim)">No action</span>'}</td></tr>
+      `).join("") : '<tr><td colspan="7" style="text-align:center;padding:36px;color:var(--text-dim)">No inventory found.</td></tr>';
+
+      document.getElementById("batch-history-body").innerHTML = batches.length ? batches.map(batch => `
+        <tr><td title="${escapeHtml(batch.id)}" style="font-family:'JetBrains Mono';color:var(--accent)">${escapeHtml(batch.id.slice(-10))}</td><td>${escapeHtml(productLabel(batch))}</td><td>${batch.quantity}</td><td>${batch.activation_limit}</td><td>${escapeHtml(batch.channel_name)}</td><td>${new Date(batch.created_at).toLocaleString()}</td></tr>
+      `).join("") : '<tr><td colspan="6" style="text-align:center;padding:30px;color:var(--text-dim)">No batches yet.</td></tr>';
+
+      const channelSelect = document.getElementById("batch-channel");
+      const selectedChannel = channelSelect.value;
+      channelSelect.innerHTML = channels.map(channel => `<option value="${escapeHtml(channel.code)}" ${channel.status !== 'ACTIVE' ? 'disabled' : ''}>${escapeHtml(channel.display_name)} — ${escapeHtml(channel.status)}</option>`).join("");
+      if (selectedChannel && [...channelSelect.options].some(option => option.value === selectedChannel && !option.disabled)) channelSelect.value = selectedChannel;
+      document.getElementById("inventory-channel-control").innerHTML = channels.map(channel => `<button class="btn-sm ${channel.status === 'ACTIVE' ? 'btn-action-danger' : 'btn-action-success'}" data-admin-action="toggle-inventory-channel" data-channel-id="${escapeHtml(channel.id)}" data-next-status="${channel.status === 'ACTIVE' ? 'DISABLED' : 'ACTIVE'}">${channel.status === 'ACTIVE' ? 'Disable' : 'Enable'} ${escapeHtml(channel.display_name)}</button>`).join(" ");
+    }
+
+    document.getElementById("create-batch-form").addEventListener("submit", async event => {
+      event.preventDefault();
+      const res = await apiFetch("/admin/license-batches", { method: "POST", body: JSON.stringify({
+        product: document.getElementById("batch-product").value,
+        quantity: Number(document.getElementById("batch-quantity").value),
+        activation_limit: Number(document.getElementById("batch-activation-limit").value),
+        sales_channel_code: document.getElementById("batch-channel").value
+      }) });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) return alert(json.error?.message || "Failed to generate batch");
+      oneTimeBatchResult = { batch: json.data.batch, product: json.data.product, keys: json.data.keys.map(item => ({ ...item })) };
+      document.getElementById("batch-plaintext-keys").textContent = oneTimeBatchResult.keys.map(item => item.raw_key).join("\n");
+      openModal("modal-batch-result");
+      loadInventory();
+    });
+
+    function closeBatchResult() {
+      if (oneTimeBatchResult?.keys) oneTimeBatchResult.keys.forEach(item => { item.raw_key = ""; });
+      oneTimeBatchResult = null;
+      document.getElementById("batch-plaintext-keys").textContent = "";
+      closeModal("modal-batch-result");
+    }
+
+    function downloadBatch(format) {
+      if (!oneTimeBatchResult) return;
+      const isCsv = format === "csv";
+      const content = isCsv
+        ? `license_id,key_prefix,license_key\n${oneTimeBatchResult.keys.map(item => [item.license_id, item.key_prefix, item.raw_key].map(value => `"${String(value).replaceAll('"', '""')}"`).join(",")).join("\n")}`
+        : oneTimeBatchResult.keys.map(item => item.raw_key).join("\n");
+      const url = URL.createObjectURL(new Blob([content], { type: isCsv ? "text/csv;charset=utf-8" : "text/plain;charset=utf-8" }));
+      const link = document.createElement("a"); link.href = url; link.download = `${oneTimeBatchResult.batch.id}.${format}`; link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 0);
+    }
+
+    document.getElementById("btn-copy-batch").addEventListener("click", () => oneTimeBatchResult && navigator.clipboard.writeText(oneTimeBatchResult.keys.map(item => item.raw_key).join("\n")));
+    document.getElementById("btn-download-batch-txt").addEventListener("click", () => downloadBatch("txt"));
+    document.getElementById("btn-download-batch-csv").addEventListener("click", () => downloadBatch("csv"));
+
+    async function toggleInventoryChannel(id, status) {
+      const res = await apiFetch(`/admin/sales-channels/${id}/status`, { method: "PATCH", body: JSON.stringify({ status }) });
+      if (res.ok) loadInventory(); else alert("Failed to update channel status");
+    }
+
+    function openReleaseAllocation(id) {
+      pendingReleaseAllocationId = id;
+      document.getElementById("release-note").value = "";
+      document.getElementById("release-ack").checked = false;
+      document.getElementById("btn-confirm-release").disabled = true;
+      openModal("modal-release-allocation");
+    }
+    function closeReleaseAllocation() { pendingReleaseAllocationId = null; document.getElementById("release-note").value = ""; closeModal("modal-release-allocation"); }
+    document.getElementById("release-ack").addEventListener("change", event => { document.getElementById("btn-confirm-release").disabled = !event.target.checked; });
+    document.getElementById("btn-confirm-release").addEventListener("click", async () => {
+      if (!pendingReleaseAllocationId || !document.getElementById("release-ack").checked) return;
+      const res = await apiFetch(`/admin/license-allocations/${pendingReleaseAllocationId}/release`, { method: "POST", body: JSON.stringify({ acknowledged: true, note: document.getElementById("release-note").value }) });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) return alert(json.error?.message || "Failed to release allocation");
+      closeReleaseAllocation(); loadInventory();
+    });
+
+    // 4. Devices
+    async function loadDevices() {
+      const q = document.getElementById("device-search").value;
+      const st = document.getElementById("device-status-filter").value;
+      const res = await apiFetch(`/admin/devices?search=${encodeURIComponent(q)}&status=${encodeURIComponent(st)}`);
+      if (!res.ok) return;
+      const json = await res.json();
+      const tbody = document.getElementById("devices-table-body");
+      if (json.data.devices.length === 0) {
+        tbody.innerHTML = `<tr><td colspan="8" style="text-align: center; color: var(--text-dim); padding: 40px;">No devices found.</td></tr>`;
+        return;
+      }
+      tbody.replaceChildren();
+      for (const d of json.data.devices) {
+        const row = document.createElement("tr");
+        appendTextCell(row, d.device_name);
+        appendTextCell(row, d.device_identifier);
+        const owner = document.createElement("td");
+        const ownerName = document.createElement("div"); ownerName.textContent = String(d.user_name || "-");
+        const ownerEmail = document.createElement("div"); ownerEmail.textContent = String(d.user_email || "-");
+        owner.append(ownerName, ownerEmail); row.appendChild(owner);
+        appendTextCell(row, `${String(d.platform || "-")} (${String(d.architecture || "-")})`);
+        appendTextCell(row, d.application_version);
+        appendTextCell(row, d.status);
+        appendTextCell(row, new Date(d.last_seen_at).toLocaleDateString());
+        const actions = document.createElement("td");
+        if (d.status === "ACTIVE") appendActionButton(actions, "Release Device", "btn-sm btn-action-danger", () => confirmReleaseDevice(String(d.id), String(d.device_name)));
+        else actions.textContent = "Released";
+        row.appendChild(actions); tbody.appendChild(row);
+      }
+    }
+
+    async function confirmReleaseDevice(id, name) {
+      if (!confirm(`Release device "${name}"? This will deactivate the device registration and free the activation slot for the user.`)) return;
+      const res = await apiFetch(`/admin/devices/${id}/release`, { method: "POST" });
+      if (res.ok) loadDevices();
+      else alert("Failed to release device");
+    }
+
+    // 5. Commerce
+    let founderSnapshot = null;
+    let founderSaving = false;
+    const rupiahFormatter = new Intl.NumberFormat("id-ID", { style: "currency", currency: "IDR", maximumFractionDigits: 0 });
+    function formatCommercePrice(value) { return rupiahFormatter.format(value).replace(/\s/g, ""); }
+    async function loadCommercePricing() {
+      const button = document.getElementById("founder-save");
+      button.disabled = true;
+      founderSnapshot = null;
+      try {
+        const response = await apiFetch("/admin/commerce/pricing");
+        if (!response.ok) throw new Error("Pricing configuration could not be loaded.");
+        const data = (await response.json()).data;
+        founderSnapshot = data.founder;
+        const f = data.founder;
+        document.getElementById("founder-summary").textContent = `Founder Pricing: ${f.status} · Limit: ${f.founder_purchase_limit} · Reconciled paid purchases: ${f.founder_purchase_count} · Last reconciled: ${f.last_reconciled_at ? new Date(f.last_reconciled_at).toLocaleString() : 'Never'} · Closed: ${f.founder_closed_at ? new Date(f.founder_closed_at).toLocaleString() : 'Not closed'} · Channel: ${data.channel?.status || 'Unavailable'}`;
+        document.getElementById("founder-count").value = f.founder_purchase_count;
+        document.getElementById("commerce-products").innerHTML = data.products.map(p => `<tr><td>${escapeHtml(p.product_code)}</td><td>${formatCommercePrice(p.founder_price)}</td><td>${formatCommercePrice(p.standard_price)}</td><td>${p.activation_limit}</td><td>${escapeHtml(p.status)}</td><td>${escapeHtml(p.external_purchase_url || 'Not configured — purchase disabled')}</td></tr>`).join("");
+        button.disabled = false;
+      } catch { document.getElementById("founder-summary").textContent = "Pricing unavailable. Reload before making changes."; }
+    }
+    document.getElementById("founder-reconcile-form").addEventListener("submit", async event => {
+      event.preventDefault();
+      if (!founderSnapshot || founderSaving) return;
+      const count = Number(document.getElementById("founder-count").value);
+      const reason = document.getElementById("founder-reason").value.trim();
+      const decreasing = count < founderSnapshot.founder_purchase_count;
+      const closing = count === 100 && founderSnapshot.founder_closed_at === null;
+      if (decreasing && !reason) return alert("A decrease requires an operational reason.");
+      if (!confirm(`Reconcile paid purchases from ${founderSnapshot.founder_purchase_count} to ${count}?${decreasing ? ' This is an exceptional downward correction.' : ''}${closing ? ' Founder will close PERMANENTLY. Update all three TokoTelegram prices manually after saving.' : ''}`)) return;
+      founderSaving = true;
+      document.getElementById("founder-save").disabled = true;
+      try {
+        const response = await apiFetch("/admin/commerce/founder/reconcile", { method: "POST", body: JSON.stringify({ count, expected_revision: founderSnapshot.revision, reason, confirm_decrease: decreasing, confirm_close: closing }) });
+        const result = await response.json();
+        document.getElementById("founder-result").textContent = response.ok ? "Count reconciled and audited. No TokoTelegram prices were changed automatically." : result.error?.message || "Reconciliation failed.";
+        if (response.ok) document.getElementById("founder-reason").value = "";
+      } catch { document.getElementById("founder-result").textContent = "Result uncertain. Reload the count before trying again."; }
+      finally { founderSaving = false; await loadCommercePricing(); }
+    });
+    async function loadCommerce() {
+      await loadCommercePricing();
+      // Load Settings
+      const setRes = await apiFetch("/admin/commerce/settings");
+      if (setRes.ok) {
+        const setJson = await setRes.json();
+        const s = setJson.data;
+        document.getElementById("order-mode").value = s.order_mode;
+        document.getElementById("is-ordering-open").value = s.is_ordering_open ? "true" : "false";
+        document.getElementById("scheduled-open-time").value = s.scheduled_open_time || "09:00";
+        document.getElementById("scheduled-close-time").value = s.scheduled_close_time || "21:00";
+        document.getElementById("commerce-timezone").value = s.timezone || "Asia/Jakarta";
+        document.getElementById("closed-message").value = s.closed_message || "";
+      }
+
+      // Load Promotions
+      const promoRes = await apiFetch("/admin/commerce/promotions");
+      if (promoRes.ok) {
+        const promoJson = await promoRes.json();
+        const tbody = document.getElementById("promotions-table-body");
+        if (promoJson.data.length === 0) {
+          tbody.innerHTML = `<tr><td colspan="6" style="text-align: center; color: var(--text-dim); padding: 30px;">No promotions defined.</td></tr>`;
+          return;
+        }
+        tbody.innerHTML = promoJson.data.map(p => `
+          <tr>
+            <td style="font-family: 'JetBrains Mono'; font-weight: 700; color: var(--accent);">${p.code}</td>
+            <td>${p.discount_type === 'PERCENTAGE' ? `${p.discount_value}%` : `IDR ${p.discount_value.toLocaleString()}`}</td>
+            <td><span class="badge badge-muted">${p.applicable_plans}</span></td>
+            <td><span class="badge ${p.status === 'ACTIVE' ? 'badge-success' : 'badge-muted'}">${p.status}</span></td>
+            <td>${p.usage_limit ?? 'Unlimited'}</td>
+            <td>
+              <button class="btn-sm btn-action-muted" data-admin-action="toggle-promo" data-promo-id="${escapeHtml(p.id)}" data-next-status="${p.status === 'ACTIVE' ? 'INACTIVE' : 'ACTIVE'}">
+                ${p.status === 'ACTIVE' ? 'Deactivate' : 'Activate'}
+              </button>
+            </td>
+          </tr>
+        `).join("");
+      }
+    }
+
+    async function togglePromo(id, newStatus) {
+      const res = await apiFetch(`/admin/commerce/promotions/${id}/status`, {
+        method: "PATCH",
+        body: JSON.stringify({ status: newStatus })
+      });
+      if (res.ok) loadCommerce();
+    }
+
+    document.getElementById("commerce-settings-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const res = await apiFetch("/admin/commerce/settings", {
+        method: "PUT",
+        body: JSON.stringify({
+          order_mode: document.getElementById("order-mode").value,
+          is_ordering_open: document.getElementById("is-ordering-open").value === "true",
+          scheduled_open_time: document.getElementById("scheduled-open-time").value,
+          scheduled_close_time: document.getElementById("scheduled-close-time").value,
+          timezone: document.getElementById("commerce-timezone").value,
+          closed_message: document.getElementById("closed-message").value
+        })
+      });
+      if (res.ok) alert("Commerce settings updated successfully!");
+      else alert("Failed to update settings");
+    });
+
+    document.getElementById("btn-open-create-promo").addEventListener("click", () => openModal("modal-create-promo"));
+
+    document.getElementById("create-promo-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const res = await apiFetch("/admin/commerce/promotions", {
+        method: "POST",
+        body: JSON.stringify({
+          code: document.getElementById("promo-code").value,
+          discount_type: document.getElementById("promo-discount-type").value,
+          discount_value: parseFloat(document.getElementById("promo-discount-value").value),
+          applicable_plans: document.getElementById("promo-applies-to").value,
+          usage_limit: document.getElementById("promo-usage-limit").value ? parseInt(document.getElementById("promo-usage-limit").value, 10) : null
+        })
+      });
+      if (res.ok) {
+        closeModal("modal-create-promo");
+        loadCommerce();
+      } else {
+        const err = await res.json().catch(() => ({}));
+        alert(err.error?.message || "Failed to create promo");
+      }
+    });
+
+    // 6. Audit Log
+    async function loadAudit() {
+      const action = document.getElementById("audit-action-filter").value;
+      const res = await apiFetch(`/admin/audit-logs?action=${encodeURIComponent(action)}`);
+      if (!res.ok) return;
+      const json = await res.json();
+      const tbody = document.getElementById("audit-table-body");
+      if (json.data.logs.length === 0) {
+        tbody.innerHTML = `<tr><td colspan="5" style="text-align: center; color: var(--text-dim); padding: 40px;">No audit records found.</td></tr>`;
+        return;
+      }
+      tbody.replaceChildren();
+      for (const a of json.data.logs) {
+        const row = document.createElement("tr");
+        appendTextCell(row, new Date(a.created_at).toLocaleString());
+        appendTextCell(row, a.admin_email || a.admin_user_id);
+        appendTextCell(row, a.action);
+        appendTextCell(row, `${String(a.target_type || "-")}${a.target_id ? ` #${String(a.target_id).slice(-6)}` : ""}`);
+        appendTextCell(row, a.metadata ? JSON.stringify(a.metadata) : "-");
+        tbody.appendChild(row);
+      }
+    }
+
+    // 7. Settings & Notifications
+    async function loadSettings() {
+      const res = await apiFetch("/admin/notifications/settings");
+      if (!res.ok) return;
+      const json = await res.json();
+      const s = json.data;
+      document.getElementById("notif-recipient-emails").value = s.recipient_emails || "";
+      document.getElementById("notif-payment-proof").checked = s.notify_on_payment_proof;
+      document.getElementById("notif-license-alert").checked = s.notify_on_license_alert;
+      document.getElementById("notif-system-alert").checked = s.notify_on_system_alert;
+      document.getElementById("notif-enabled").checked = s.is_enabled;
+    }
+
+    document.getElementById("notification-settings-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const res = await apiFetch("/admin/notifications/settings", {
+        method: "PUT",
+        body: JSON.stringify({
+          recipient_emails: document.getElementById("notif-recipient-emails").value,
+          notify_on_payment_proof: document.getElementById("notif-payment-proof").checked,
+          notify_on_license_alert: document.getElementById("notif-license-alert").checked,
+          notify_on_system_alert: document.getElementById("notif-system-alert").checked,
+          is_enabled: document.getElementById("notif-enabled").checked
+        })
+      });
+      if (res.ok) alert("Notification preferences saved successfully!");
+      else alert("Failed to save preferences");
+    });
+
+    document.getElementById("btn-test-email").addEventListener("click", async () => {
+      const feedback = document.getElementById("test-email-feedback");
+      feedback.style.display = "block";
+      feedback.textContent = "Sending test notification email...";
+      feedback.style.color = "var(--text-muted)";
+
+      const res = await apiFetch("/admin/notifications/test-email", { method: "POST" });
+      const json = await res.json().catch(() => ({}));
+      if (res.ok) {
+        feedback.textContent = json.data?.message || "Test email sent!";
+        feedback.style.color = "var(--success)";
+      } else {
+        feedback.textContent = json.error?.message || "Failed to send test email.";
+        feedback.style.color = "var(--danger)";
+      }
+    });
+
+    // Global Event Handlers
+    document.getElementById("btn-refresh").addEventListener("click", () => refreshCurrentView());
+    document.getElementById("btn-logout").addEventListener("click", () => logout());
+    document.getElementById("gen-license-type").addEventListener("change", () => toggleGenCycle());
+    document.addEventListener("click", event => {
+      const button = event.target.closest("[data-admin-action]");
+      if (!button) return;
+      const action = button.dataset.adminAction;
+      if (action === "close-generate-license") closeModal("modal-generate-license");
+      else if (action === "dismiss-generate-license") { closeModal("modal-generate-license"); refreshCurrentView(); }
+      else if (action === "close-batch-result") closeBatchResult();
+      else if (action === "close-release-allocation") closeReleaseAllocation();
+      else if (action === "close-create-promo") closeModal("modal-create-promo");
+      else if (action === "release-allocation") openReleaseAllocation(button.dataset.allocationId);
+      else if (action === "toggle-inventory-channel") toggleInventoryChannel(button.dataset.channelId, button.dataset.nextStatus);
+      else if (action === "toggle-promo") togglePromo(button.dataset.promoId, button.dataset.nextStatus);
+    });
+
+    // Search filters
+    document.getElementById("user-search")?.addEventListener("input", () => loadUsers());
+    document.getElementById("user-status-filter")?.addEventListener("change", () => loadUsers());
+    document.getElementById("license-search")?.addEventListener("input", () => loadLicenses());
+    document.getElementById("license-type-filter")?.addEventListener("change", () => loadLicenses());
+    document.getElementById("license-status-filter")?.addEventListener("change", () => loadLicenses());
+    document.getElementById("inventory-search")?.addEventListener("input", () => loadInventory());
+    document.getElementById("inventory-product-filter")?.addEventListener("change", () => loadInventory());
+    document.getElementById("inventory-allocation-filter")?.addEventListener("change", () => loadInventory());
+    document.getElementById("device-search")?.addEventListener("input", () => loadDevices());
+    document.getElementById("device-status-filter")?.addEventListener("change", () => loadDevices());
+    document.getElementById("audit-action-filter")?.addEventListener("change", () => loadAudit());
+
+    // Dev Login Submit
+    document.getElementById("dev-login-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const email = document.getElementById("dev-email").value.trim();
+      const res = await fetch("/api/v1/auth/dev-session", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email, role: "ADMIN" })
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        showAuthError(err.error?.message || "Dev login failed");
+        return;
+      }
+      const json = await res.json();
+      sessionStorage.setItem("am_admin_token", json.data.token);
+      authToken = json.data.token;
+      checkAuthSession();
+    });
+
+    // Google Login Action
+    document.getElementById("btn-google-login").addEventListener("click", async () => {
+      const res = await fetch("/api/v1/auth/google/config");
+      const json = await res.json();
+      if (!json.data.is_configured) {
+        alert("Google OAuth is not configured in this environment (.env GOOGLE_CLIENT_ID missing). Use Dev Login below.");
+        return;
+      }
+      const url = `${json.data.auth_endpoint}?client_id=${json.data.client_id}&response_type=code&scope=${encodeURIComponent(json.data.scopes.join(" "))}&redirect_uri=${encodeURIComponent(window.location.origin + "/callback")}`;
+      window.location.href = url;
+    });
+
+    // Boot
+    checkAuthSession();
+  </script>
+</body>
+</html>

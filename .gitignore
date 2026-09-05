@@ -1,0 +1,47 @@
+# Dependencies
+node_modules/
+
+# Isolated local PostgreSQL binaries, credentials and test cluster
+.local-postgres/
+
+# Generated Build Outputs
+dist/
+dist-electron/
+desktop/dist/
+desktop/dist-electron/
+release/
+out/
+
+# Logs
+*.log
+
+# Icons generated during packaging
+desktop/build/icon.png
+desktop/build/icon.ico
+build/icon.png
+build/icon.ico
+
+# Environment variables and secrets
+.env
+.env.*
+**/.env
+**/.env.*
+!.env.example
+!**/*.env.example
+
+# Databases and SQLite journals
+*.db
+*.db-journal
+*.db-wal
+web/server/database/*.db
+web/server/database/*.db-journal
+web/server/database/*.db-wal
+web/server/database/backups/
+scratch/
+
+# Local Desktop user data and browser runtime
+Data/
+START-DEV.bat
+LIFETIME_Plan.png
+PRO_Plan_Bulanan.png
+PRO_Plan_Tahunan.png

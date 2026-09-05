@@ -1,0 +1,23 @@
+{
+  "manifest_version": 2,
+  "name": "Session Isolation Test Extension",
+  "version": "1.0.0",
+  "description": "Minimal test-only extension fixture to verify Account session isolation",
+  "permissions": [
+    "storage",
+    "tabs",
+    "http://*/*",
+    "https://*/*"
+  ],
+  "background": {
+    "scripts": ["background.js"],
+    "persistent": false
+  },
+  "content_scripts": [
+    {
+      "matches": ["http://*/*", "https://*/*"],
+      "js": ["content.js"],
+      "run_at": "document_start"
+    }
+  ]
+}

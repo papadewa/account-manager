@@ -1,0 +1,19 @@
+{
+  "manifest_version": 3,
+  "name": "Test MV3 Partial Extension",
+  "version": "1.0.0",
+  "description": "A partially compatible MV3 test extension using foreground content script and storage only.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA0TestMv3KeyHere==",
+  "permissions": [
+    "storage"
+  ],
+  "host_permissions": [
+    "https://*.example.com/*"
+  ],
+  "content_scripts": [
+    {
+      "matches": ["https://*.example.com/*"],
+      "js": ["content.js"]
+    }
+  ]
+}

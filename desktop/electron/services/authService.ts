@@ -1,0 +1,321 @@
+import http from "http";
+import crypto from "crypto";
+import fs from "fs";
+import path from "path";
+import { shell } from "electron";
+import { getSettingsDir } from "../portable.js";
+import { ApiClientError, apiClient } from "./apiClient.js";
+import { UserEntity } from "../../../shared/api-types.js";
+
+export interface StoredSession {
+  token: string;
+  user: UserEntity;
+  saved_at: number;
+}
+
+export class AuthService {
+  private currentSession: StoredSession | null = null;
+  private activeLoopbackServer: http.Server | null = null;
+
+  constructor() {
+    this.loadSessionFromDisk();
+  }
+
+  static generateRandomString(length: number = 32): string {
+    return crypto.randomBytes(length).toString("hex");
+  }
+
+  static generateCodeVerifier(): string {
+    return crypto.randomBytes(32).toString("base64url");
+  }
+
+  static generateCodeChallenge(verifier: string): string {
+    return crypto.createHash("sha256").update(verifier).digest("base64url");
+  }
+
+  getSessionPath(): string {
+    return path.join(getSettingsDir(), "session.json");
+  }
+
+  loadSessionFromDisk(): StoredSession | null {
+    try {
+      const p = this.getSessionPath();
+      if (fs.existsSync(p)) {
+        const raw = fs.readFileSync(p, "utf-8");
+        const parsed = JSON.parse(raw) as StoredSession;
+        if (parsed && parsed.token && parsed.user) {
+          this.currentSession = parsed;
+          apiClient.setAuthenticatedSession(parsed.token, parsed.user.id);
+          return parsed;
+        }
+      }
+    } catch (e: any) {
+      console.warn("[authService] failed to load session:", e?.message);
+    }
+    this.currentSession = null;
+    apiClient.clearAuthenticatedSession();
+    return null;
+  }
+
+  saveSessionToDisk(token: string, user: UserEntity): StoredSession {
+    const session: StoredSession = {
+      token,
+      user,
+      saved_at: Date.now(),
+    };
+
+    try {
+      const p = this.getSessionPath();
+      fs.mkdirSync(path.dirname(p), { recursive: true });
+      const tmp = p + ".tmp";
+      fs.writeFileSync(tmp, JSON.stringify(session, null, 2), "utf-8");
+      fs.renameSync(tmp, p);
+    } catch (e: any) {
+      console.warn("[authService] failed to save session to disk:", e?.message);
+    }
+
+    this.currentSession = session;
+    apiClient.setAuthenticatedSession(token, user.id);
+    return session;
+  }
+
+  getCurrentUser(): UserEntity | null {
+    if (this.currentSession) return this.currentSession.user;
+    return null;
+  }
+
+  getSession(): StoredSession | null {
+    return this.currentSession;
+  }
+
+  async restoreSession(): Promise<UserEntity | null> {
+    const saved = this.loadSessionFromDisk();
+    if (!saved) return null;
+
+    try {
+      // Validate session with online platform
+      const user = await apiClient.fetchCurrentUser();
+      if (user) {
+        this.saveSessionToDisk(saved.token, user);
+        return user;
+      }
+    } catch (err) {
+      // A genuine transport outage may retain the saved local session. Any
+      // server response (especially 401/403) is authoritative and logs out.
+      if (err instanceof ApiClientError && err.kind === "transport" && saved.user) {
+        return saved.user;
+      }
+      this.logout();
+    }
+    return null;
+  }
+
+  logout(): boolean {
+    this.currentSession = null;
+    apiClient.clearCachedEntitlement();
+    apiClient.clearAuthenticatedSession();
+    try {
+      const p = this.getSessionPath();
+      if (fs.existsSync(p)) {
+        fs.unlinkSync(p);
+      }
+    } catch (e: any) {
+      console.warn("[authService] failed to remove session file:", e?.message);
+    }
+    return true;
+  }
+
+  /**
+   * Google OAuth Flow with Loopback Listener and PKCE (RFC 8252)
+   */
+  async startGoogleLogin(): Promise<UserEntity> {
+    if (this.activeLoopbackServer) {
+      try { this.activeLoopbackServer.close(); } catch {}
+      this.activeLoopbackServer = null;
+    }
+
+    const state = AuthService.generateRandomString(16);
+    const codeVerifier = AuthService.generateCodeVerifier();
+    const codeChallenge = AuthService.generateCodeChallenge(codeVerifier);
+
+    return new Promise((resolve, reject) => {
+      let resolved = false;
+
+      const server = http.createServer(async (req, res) => {
+        try {
+          if (!req.url?.startsWith("/callback")) {
+            res.writeHead(404, { "Content-Type": "text/plain" });
+            res.end("Not Found");
+            return;
+          }
+
+          const urlObj = new URL(req.url, `http://127.0.0.1:${(server.address() as any).port}`);
+          const returnedCode = urlObj.searchParams.get("code");
+          const returnedState = urlObj.searchParams.get("state");
+          const error = urlObj.searchParams.get("error");
+
+          if (error) {
+            res.writeHead(400, { "Content-Type": "text/html" });
+            res.end(this.renderAuthResultHtml("Authentication Cancelled", "You closed or denied Google authorization.", false));
+            cleanup();
+            reject(new Error(`Google authentication error: ${error}`));
+            return;
+          }
+
+          if (!returnedState || returnedState !== state) {
+            res.writeHead(400, { "Content-Type": "text/html" });
+            res.end(this.renderAuthResultHtml("Security Verification Failed", "Invalid OAuth state parameter (potential CSRF).", false));
+            cleanup();
+            reject(new Error("State verification mismatch (CSRF protection triggered)."));
+            return;
+          }
+
+          if (!returnedCode) {
+            res.writeHead(400, { "Content-Type": "text/html" });
+            res.end(this.renderAuthResultHtml("Missing Authorization Code", "No authorization code returned from Google.", false));
+            cleanup();
+            reject(new Error("No authorization code provided."));
+            return;
+          }
+
+          const redirectUri = `http://127.0.0.1:${(server.address() as any).port}/callback`;
+
+          // Exchange auth code with server platform
+          const authResult = await apiClient.exchangeGoogleAuth(returnedCode, codeVerifier, redirectUri);
+          this.saveSessionToDisk(authResult.token, authResult.user);
+
+          res.writeHead(200, { "Content-Type": "text/html" });
+          res.end(this.renderAuthResultHtml("Login Successful!", `Welcome, ${authResult.user.display_name}. You can close this tab and return to Account Manager.`, true));
+
+          resolved = true;
+          cleanup();
+          resolve(authResult.user);
+        } catch (err: any) {
+          res.writeHead(500, { "Content-Type": "text/html" });
+          res.end(this.renderAuthResultHtml("Login Error", err.message || "Failed to complete authentication.", false));
+          cleanup();
+          reject(err);
+        }
+      });
+
+      const timeout = setTimeout(() => {
+        if (!resolved) {
+          cleanup();
+          reject(new Error("Google authentication timed out. Please try again."));
+        }
+      }, 120000); // 2 minutes timeout
+
+      const cleanup = () => {
+        clearTimeout(timeout);
+        try {
+          server.close();
+        } catch {}
+        this.activeLoopbackServer = null;
+      };
+
+      server.listen(0, "127.0.0.1", async () => {
+        this.activeLoopbackServer = server;
+        const port = (server.address() as any).port;
+        const redirectUri = `http://127.0.0.1:${port}/callback`;
+
+        try {
+          const config = await apiClient.fetchGoogleOAuthConfig();
+          if (!config.client_id) {
+            cleanup();
+            reject(new Error("Google OAuth client ID is not configured in the online platform."));
+            return;
+          }
+
+          const params = new URLSearchParams({
+            client_id: config.client_id,
+            redirect_uri: redirectUri,
+            response_type: "code",
+            scope: config.scopes.join(" ") || "openid email profile",
+            state: state,
+            code_challenge: codeChallenge,
+            code_challenge_method: "S256",
+            access_type: "online",
+            prompt: "select_account",
+          });
+
+          const authUrl = `${config.auth_endpoint}?${params.toString()}`;
+          console.log("[authService] opening Google OAuth in system browser...");
+          shell.openExternal(authUrl);
+        } catch (e: any) {
+          cleanup();
+          reject(e);
+        }
+      });
+
+      server.on("error", (err) => {
+        cleanup();
+        reject(err);
+      });
+    });
+  }
+
+  /**
+   * Helper for development/test mode login
+   */
+  async loginWithDevUser(email: string, displayName?: string): Promise<UserEntity> {
+    const authResult = await apiClient.loginDevSession(email, displayName);
+    this.saveSessionToDisk(authResult.token, authResult.user);
+    return authResult.user;
+  }
+
+  private renderAuthResultHtml(title: string, message: string, success: boolean): string {
+    const primaryColor = success ? "#D4AF37" : "#EF4444";
+    return `
+      <!DOCTYPE html>
+      <html>
+      <head>
+        <title>Account Manager — ${title}</title>
+        <meta charset="utf-8">
+        <style>
+          body {
+            background-color: #0F0E0D;
+            color: #E6E1DC;
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            height: 100vh;
+            margin: 0;
+          }
+          .card {
+            background-color: #211A15;
+            border: 1px solid rgba(212, 175, 55, 0.3);
+            border-radius: 12px;
+            padding: 36px 40px;
+            text-align: center;
+            max-width: 420px;
+            box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5);
+          }
+          h1 { color: ${primaryColor}; margin-top: 0; font-size: 24px; font-weight: 700; }
+          p { color: #A8A29E; font-size: 14px; line-height: 1.6; }
+          .badge {
+            display: inline-block;
+            margin-top: 16px;
+            padding: 6px 14px;
+            background: rgba(212, 175, 55, 0.15);
+            border: 1px solid #D4AF37;
+            border-radius: 20px;
+            color: #D4AF37;
+            font-size: 12px;
+            font-weight: 600;
+          }
+        </style>
+      </head>
+      <body>
+        <div class="card">
+          <h1>${title}</h1>
+          <p>${message}</p>
+          <div class="badge">Account Manager Desktop</div>
+        </div>
+      </body>
+      </html>
+    `;
+  }
+}
+
+export const authService = new AuthService();
