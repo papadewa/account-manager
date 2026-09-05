@@ -3219,27 +3219,42 @@ export default function App(){
                             key={group.id} 
                             className="rounded-card bg-surface border border-border p-5 batik-corner hover:border-accent/40 hover:shadow-gold-glow transition-all duration-200 group/card flex flex-col"
                           >
-                            <div className="flex gap-3 items-start">
-                              <div className="w-11 h-11 rounded-xl bg-bg border border-border flex items-center justify-center overflow-hidden shrink-0">
-                                <img src={fav} alt="" className="w-6 h-6 object-contain" onError={(e)=>{(e.target as HTMLImageElement).style.display="none"}} />
-                              </div>
-                              <div className="flex-1 min-w-0">
-                                <div className="font-semibold text-text-primary truncate text-base">{group.name}</div>
-                                <div className="text-xs text-text-muted truncate">
-                                  {new URL(group.url.startsWith("http")?group.url:"https://"+group.url).hostname}
+                            <div className="flex gap-4 items-stretch">
+                              <div className="w-24 h-24 sm:w-28 sm:h-28 rounded-2xl bg-bg border border-border/80 flex items-center justify-center overflow-hidden shrink-0 shadow-inner relative group-hover/card:border-accent/40 transition-colors">
+                                <img 
+                                  src={group.icon || fav} 
+                                  alt="" 
+                                  className="w-14 h-14 sm:w-16 sm:h-16 object-contain drop-shadow-md transition-transform group-hover/card:scale-105" 
+                                  onError={(e)=>{
+                                    const target = e.target as HTMLImageElement;
+                                    target.style.display = "none";
+                                    const fb = target.nextElementSibling as HTMLElement;
+                                    if(fb) fb.style.display = "flex";
+                                  }} 
+                                />
+                                <div className="hidden w-full h-full items-center justify-center font-bold text-2xl text-accent bg-accent/10">
+                                  {groupInitials(group.name)}
                                 </div>
                               </div>
-                              <span className={`text-xs px-2 py-0.5 rounded-full border font-mono ${count?"bg-success/10 border-success/20 text-success":"bg-text-muted/10 border-border text-text-muted"}`}>
-                                {count}
-                              </span>
-                            </div>
-
-                            <div className="mt-3 text-xs text-text-muted line-clamp-2 min-h-[32px]">
-                              {group.description || "Tanpa deskripsi tambahan"}
-                            </div>
-
-                            <div className="mt-2 text-[11px] text-text-muted font-mono">
-                              Last: {last ? timeAgo(last) : "Never"} • <span className="tabular-nums">{count}</span> accounts
+                              <div className="flex-1 min-w-0 flex flex-col justify-between py-0.5">
+                                <div>
+                                  <div className="flex items-start justify-between gap-1">
+                                    <div className="font-semibold text-text-primary truncate text-base leading-tight">{group.name}</div>
+                                    <span className={`text-xs px-2 py-0.5 rounded-full border font-mono shrink-0 ${count?"bg-success/10 border-success/20 text-success":"bg-text-muted/10 border-border text-text-muted"}`}>
+                                      {count}
+                                    </span>
+                                  </div>
+                                  <div className="text-xs text-text-muted truncate mt-0.5">
+                                    {new URL(group.url.startsWith("http")?group.url:"https://"+group.url).hostname}
+                                  </div>
+                                </div>
+                                <div className="text-xs text-text-muted line-clamp-2 mt-1">
+                                  {group.description || "Tanpa deskripsi tambahan"}
+                                </div>
+                                <div className="text-[11px] text-text-muted font-mono mt-1">
+                                  Last: {last ? timeAgo(last) : "Never"} • <span className="tabular-nums">{count}</span> accounts
+                                </div>
+                              </div>
                             </div>
 
                             <div className="mt-4 grid grid-cols-2 gap-2 pt-2 border-t border-border/50">
