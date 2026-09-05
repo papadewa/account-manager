@@ -111,6 +111,7 @@ export function createWebAuthRoutes(
       setWebSessionCookie(res, result.issued.token);
       res.redirect(303, consumed.returnTo);
     } catch (error) {
+      console.error("[web-auth] Google OAuth callback error (sqlite):", error);
       res.redirect(303, `/login?auth_error=${encodeURIComponent(callbackFailureCode(error))}`);
     }
   });

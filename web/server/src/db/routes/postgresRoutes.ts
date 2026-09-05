@@ -366,6 +366,7 @@ export function createPostgresApiV1Routes(deps: PostgresRouteDependencies): Rout
       setWebSessionCookie(res, issued.token);
       res.redirect(303, consumed.returnTo);
     } catch (error) {
+      console.error("[web-auth] Google OAuth callback error:", error);
       res.redirect(303, `/login?auth_error=${encodeURIComponent(callbackFailureCode(error))}`);
     }
   });

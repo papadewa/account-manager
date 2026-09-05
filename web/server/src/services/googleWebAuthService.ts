@@ -25,9 +25,9 @@ export interface GoogleWebAuthConfig {
 }
 
 export function getGoogleWebAuthConfig(): GoogleWebAuthConfig | null {
-  const clientId = process.env.GOOGLE_WEB_CLIENT_ID?.trim() || "";
-  const clientSecret = process.env.GOOGLE_WEB_CLIENT_SECRET?.trim() || "";
-  const redirectUri = process.env.GOOGLE_WEB_REDIRECT_URI?.trim()
+  const clientId = process.env.GOOGLE_WEB_CLIENT_ID?.trim().replace(/^["']|["']$/g, "") || "";
+  const clientSecret = process.env.GOOGLE_WEB_CLIENT_SECRET?.trim().replace(/^["']|["']$/g, "") || "";
+  const redirectUri = process.env.GOOGLE_WEB_REDIRECT_URI?.trim().replace(/^["']|["']$/g, "")
     || "http://127.0.0.1:4000/api/v1/web-auth/google/callback";
   if (!clientId || !clientSecret || clientId.includes("your_") || clientSecret.includes("your_")) return null;
   return { clientId, clientSecret, redirectUri };
@@ -161,18 +161,30 @@ export class DefaultGoogleWebAuthProvider implements GoogleWebAuthProvider {
         code_verifier: input.codeVerifier,
       }),
     });
-    if (!tokenResponse.ok) throw new AppError(401, "GOOGLE_WEB_AUTH_FAILED", "Google authentication failed.");
+    if (!tokenResponse.ok) {
+      const errBody = await tokenResponse.text().catch(() => "");
+      console.error(`[web-auth] Google token exchange failed (HTTP ${tokenResponse.status}): ${errBody}`);
+      throw new AppError(401, "GOOGLE_WEB_AUTH_FAILED", "Google authentication failed.");
+    }
     const tokenData = await tokenResponse.json() as { access_token?: string };
-    if (!tokenData.access_token) throw new AppError(401, "GOOGLE_WEB_AUTH_FAILED", "Google authentication failed.");
+    if (!tokenData.access_token) {
+      console.error("[web-auth] Google token response missing access_token");
+      throw new AppError(401, "GOOGLE_WEB_AUTH_FAILED", "Google authentication failed.");
+    }
 
     const profileResponse = await fetch("https://www.googleapis.com/oauth2/v3/userinfo", {
       headers: { Authorization: `Bearer ${tokenData.access_token}` },
     });
-    if (!profileResponse.ok) throw new AppError(401, "GOOGLE_WEB_PROFILE_FAILED", "Google profile retrieval failed.");
+    if (!profileResponse.ok) {
+      const errBody = await profileResponse.text().catch(() => "");
+      console.error(`[web-auth] Google profile retrieval failed (HTTP ${profileResponse.status}): ${errBody}`);
+      throw new AppError(401, "GOOGLE_WEB_PROFILE_FAILED", "Google profile retrieval failed.");
+    }
     const profile = await profileResponse.json() as {
       sub?: string; email?: string; email_verified?: boolean; name?: string; picture?: string;
     };
     if (!profile.sub || !profile.email || profile.email_verified !== true) {
+      console.error("[web-auth] Google identity incomplete or unverified:", { hasSub: Boolean(profile.sub), hasEmail: Boolean(profile.email), verified: profile.email_verified });
       throw new AppError(401, "GOOGLE_WEB_IDENTITY_INVALID", "Google identity is incomplete or unverified.");
     }
     return {
