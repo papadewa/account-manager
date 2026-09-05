@@ -97,6 +97,7 @@ declare global {
       browserOpenExternal: (url:string) => Promise<any>;
       browserGetState: () => Promise<BrowserState | null>;
       onBrowserState: (cb:(s:BrowserState)=>void)=>void;
+      tabsSleep?: (tabId: string) => Promise<{ success: boolean; alreadySleeping?: boolean; reason?: string }>;
       // Presets (Phase 8.5)
       presetList?: () => Promise<Preset[]>;
       presetGet?: (id:string) => Promise<Preset | null>;

@@ -147,6 +147,7 @@ type Tab = {
   canGoBack: boolean;
   canGoForward: boolean;
   pinned?: boolean;
+  isSleeping?: boolean;
 };
 
 export default function App(){
@@ -2623,14 +2624,17 @@ export default function App(){
                     key={tab.id} 
                     onClick={()=>switchTab(tab.id)} 
                     onContextMenu={(e)=>{ e.preventDefault(); setContextMenu({tabId:tab.id, x:e.clientX, y:e.clientY}); }} 
-                    className={`group/tab flex items-center gap-2 h-8 px-3 rounded-full border text-xs whitespace-nowrap cursor-pointer transition-all duration-150 ${isActive ? "bg-surface border-accent/40 text-text-primary shadow-gold-glow" : "bg-surface/60 border-border text-text-muted hover:border-accent/20 hover:text-text-primary"}`} 
+                    className={`group/tab flex items-center gap-2 h-8 px-3 rounded-full border text-xs whitespace-nowrap cursor-pointer transition-all duration-150 ${isActive ? "bg-surface border-accent/40 text-text-primary shadow-gold-glow" : tab.isSleeping ? "bg-surface/35 border-border/70 text-text-muted/80 hover:border-accent/25 hover:text-text-primary" : "bg-surface/60 border-border text-text-muted hover:border-accent/20 hover:text-text-primary"}`} 
                     style={isActive ? { boxShadow:"0 0 12px rgba(212,175,55,0.2)" } : {}}
                   >
                     {tab.pinned && (
                       <Pin size={11} className="text-accent fill-current" />
                     )}
-                    <img src={fav} alt="" className="w-4 h-4 rounded object-contain" onError={(e)=>{(e.target as HTMLImageElement).style.display="none"}} />
+                    <img src={fav} alt="" className={`w-4 h-4 rounded object-contain ${tab.isSleeping ? "grayscale opacity-70" : ""}`} onError={(e)=>{(e.target as HTMLImageElement).style.display="none"}} />
                     <span className="font-medium max-w-[120px] truncate">{acc?.name || tab.title}</span>
+                    {tab.isSleeping && (
+                      <span title={t.tabSleepingBadge || "Tidur (Hemat RAM)"} className="text-[10px] text-accent/90 font-mono font-bold bg-accent/10 px-1 py-0.2 rounded border border-accent/20">💤</span>
+                    )}
                     <span className="text-[10px] text-text-muted hidden md:inline truncate max-w-[80px]">({grp?.name})</span>
                     {tab.isLoading && (
                       <RotateCw size={11} className="animate-spin text-accent" />
@@ -2683,6 +2687,20 @@ export default function App(){
               >
                 {tabs.find(t=>t.id===contextMenu.tabId)?.pinned ? <><PinOff size={13} /> Unpin Tab</> : <><Pin size={13} /> Pin Tab</>}
               </button>
+              {contextMenu.tabId !== activeTabId && !tabs.find(t=>t.id===contextMenu.tabId)?.isSleeping && (
+                <button 
+                  onClick={async()=>{ 
+                    const id=contextMenu.tabId; 
+                    setContextMenu(null); 
+                    if(isElectron() && (window as any).api?.tabsSleep) {
+                      await (window as any).api.tabsSleep(id);
+                    }
+                  }} 
+                  className="w-full text-left px-3 py-1.5 text-xs hover:bg-bg text-accent flex items-center gap-2"
+                >
+                  <Activity size={13} /> {t.sleepThisTab || "Tidurkan Tab Ini (Hemat RAM)"}
+                </button>
+              )}
               <div className="h-px bg-border my-1"></div>
               <button 
                 onClick={()=>{ 
@@ -3819,6 +3837,63 @@ export default function App(){
                           <div className="text-[11px] text-text-muted px-2 flex items-center gap-1.5 break-all">
                             <span className="shrink-0">{t.lastDownloadFolder}</span> 
                             <span className="font-mono text-accent bg-surface px-2 py-0.5 rounded border border-border">{appSettings.lastDownloadLocation}</span>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Memory Optimization / Sleeping Tabs */}
+                    <div className="rounded-card bg-bg border border-border p-4">
+                      <div className="font-medium text-text-primary text-sm flex items-center gap-2">
+                        <Activity size={14} className="text-accent" /> {t.memoryOptimization}
+                      </div>
+                      <div className="text-xs text-text-muted mt-1">{t.memoryOptimizationDesc}</div>
+                      <div className="mt-3 space-y-3">
+                        <label className="flex items-start gap-2.5 p-2 rounded-xl hover:bg-surface cursor-pointer text-sm">
+                          <input 
+                            type="checkbox" 
+                            className="mt-0.5"
+                            checked={appSettings.sleepingTabsEnabled !== false} 
+                            onChange={async(e)=>{ 
+                              const s = { ...appSettings, sleepingTabsEnabled: e.target.checked }; 
+                              setAppSettings(s); 
+                              if(isElectron()) await (window as any).api.saveSettings(s); 
+                            }} 
+                          />
+                          <div>
+                            <div className="text-text-primary font-medium">{t.sleepingTabsToggle}</div>
+                            <div className="text-[11px] text-text-muted mt-0.5">{t.sleepingTabsToggleDesc}</div>
+                          </div>
+                        </label>
+
+                        {appSettings.sleepingTabsEnabled !== false && (
+                          <div className="pl-7 pt-1">
+                            <div className="text-xs font-semibold text-text-primary mb-2">{t.sleepingTabsTimeout}</div>
+                            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                              {[
+                                { min: 15, label: t.min15 },
+                                { min: 30, label: t.min30 },
+                                { min: 60, label: t.min60 },
+                                { min: 120, label: t.min120 }
+                              ].map(opt => (
+                                <button
+                                  key={opt.min}
+                                  type="button"
+                                  onClick={async()=>{
+                                    const s = { ...appSettings, sleepingTabTimeoutMinutes: opt.min };
+                                    setAppSettings(s);
+                                    if(isElectron()) await (window as any).api.saveSettings(s);
+                                  }}
+                                  className={`h-8 px-2 rounded-input border text-xs font-medium transition-all ${
+                                    (appSettings.sleepingTabTimeoutMinutes ?? 30) === opt.min
+                                      ? "bg-accent text-sidebar border-accent font-semibold shadow-gold-glow"
+                                      : "bg-surface border-border text-text-secondary hover:border-accent/30"
+                                  }`}
+                                >
+                                  {opt.label}
+                                </button>
+                              ))}
+                            </div>
                           </div>
                         )}
                       </div>

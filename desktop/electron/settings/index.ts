@@ -13,6 +13,8 @@ export interface AppSettings {
   confirmClearCache: boolean;
   rememberLastDownloadLocation?: boolean;
   lastDownloadLocation?: string;
+  sleepingTabsEnabled?: boolean;
+  sleepingTabTimeoutMinutes?: number;
 }
 
 const defaults: AppSettings = {
@@ -25,11 +27,13 @@ const defaults: AppSettings = {
   confirmClearCache: true,
   rememberLastDownloadLocation: true,
   lastDownloadLocation: "",
+  sleepingTabsEnabled: true,
+  sleepingTabTimeoutMinutes: 30,
 };
 
 function settingsPath(){
   const canonical = path.join(getSettingsDir(), "settings.json");
-  const legacy = path.join(app.getPath("userData"), "settings.json");
+  const legacy = (app && typeof app.getPath === "function") ? path.join(app.getPath("userData"), "settings.json") : canonical;
   const legacy2 = path.join(getDataRoot(), "settings.json");
   try {
     if (fs.existsSync(canonical)) return canonical;
@@ -78,6 +82,16 @@ function validateSettings(s:any): AppSettings {
   if(s.lastDownloadLocation !== undefined){
     if(typeof s.lastDownloadLocation !== "string") throw new Error("Invalid settings: lastDownloadLocation must be string");
     out.lastDownloadLocation = s.lastDownloadLocation;
+  }
+  if(s.sleepingTabsEnabled !== undefined){
+    if(typeof s.sleepingTabsEnabled !== "boolean") throw new Error("Invalid settings: sleepingTabsEnabled must be boolean");
+    out.sleepingTabsEnabled = s.sleepingTabsEnabled;
+  }
+  if(s.sleepingTabTimeoutMinutes !== undefined){
+    if(typeof s.sleepingTabTimeoutMinutes !== "number" || !Number.isFinite(s.sleepingTabTimeoutMinutes) || s.sleepingTabTimeoutMinutes < 1){
+      throw new Error("Invalid settings: sleepingTabTimeoutMinutes must be a positive number");
+    }
+    out.sleepingTabTimeoutMinutes = Math.max(5, Math.min(1440, Math.round(s.sleepingTabTimeoutMinutes)));
   }
   // whitelist only — strip unknown keys prevents prototype pollution
   return out;

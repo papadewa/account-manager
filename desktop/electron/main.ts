@@ -15,6 +15,11 @@ try {
 // Development launchers can opt into software rendering on hosts whose GPU
 // process cannot start (for example, restricted CI/remote Windows sessions).
 try {
+  // Memory & Cache Constraints (Tahap 1 Memory Optimization)
+  app.commandLine.appendSwitch("disk-cache-size", "268435456"); // 256 MB max disk cache
+  app.commandLine.appendSwitch("media-cache-size", "67108864"); // 64 MB max media cache
+  app.commandLine.appendSwitch("enable-features", "AutomaticTabDiscarding");
+
   const disableGpu = process.env.ACCOUNT_MANAGER_DISABLE_GPU === "1" || process.env.ACCOUNT_MANAGER_DISABLE_GPU === "true";
   if (disableGpu) {
     app.disableHardwareAcceleration();
@@ -163,8 +168,10 @@ interface TabState {
   canGoBack: boolean;
   canGoForward: boolean;
   zoomPercent: number;
+  lastActiveAt?: number;
+  isSleeping?: boolean;
 }
-const tabs = new Map<string, { view: any, state: TabState }>();
+const tabs = new Map<string, { view: any | null, state: TabState }>();
 let activeTabId: string | null = null;
 let WebContentsViewCtor: any = null;
 try {
@@ -432,7 +439,7 @@ function createMainWindow(){
 }
 function getTabsForRenderer(){
   return Array.from(tabs.entries())
-    .filter(([, t]) => t.view && !t.view.webContents?.isDestroyed())
+    .filter(([, t]) => t.state.isSleeping || (t.view && !t.view.webContents?.isDestroyed()))
     .map(([id, t])=> ({ ...t.state, id }));
 }
 function getActiveTab(){
@@ -444,8 +451,9 @@ function getActiveTab(){
 function hideAllTabs(){
   if(!mainWindow || mainWindow.isDestroyed()) return;
   for(const [id, t] of Array.from(tabs.entries())){
+    if(t.state.isSleeping || !t.view) continue;
     try{
-      if(!t.view || t.view.webContents?.isDestroyed()){
+      if(t.view.webContents?.isDestroyed()){
         tabs.delete(id);
         continue;
       }
@@ -457,24 +465,140 @@ function hideAllTabs(){
     }catch{}
   }
 }
+
+function wakeTab(entry: { view: any | null; state: TabState }, bounds?: any) {
+  if (!WebContentsViewCtor) return;
+  const accounts = store.getAccounts();
+  const acc = accounts.find(a => a.id === entry.state.accountId);
+  const groups = store.getGroups();
+  const grp = groups.find(g => g.id === entry.state.groupId);
+  if (!acc || !grp) return;
+
+  profileManager.ensureProfileDir(acc.profileId);
+  const partition = partitionFor(acc.profileId);
+  setupProfileSession(partition);
+
+  const tabPreloadPath = path.join(__dirname, "tabPreload.cjs");
+  const view = new WebContentsViewCtor({
+    webPreferences: {
+      partition,
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      webviewTag: false,
+      allowRunningInsecureContent: false,
+      navigateOnDragDrop: false,
+      preload: tabPreloadPath,
+      backgroundThrottling: true,
+      spellcheck: false,
+    }
+  });
+  entry.view = view;
+  entry.state.isSleeping = false;
+  entry.state.isLoading = true;
+  entry.state.lastActiveAt = Date.now();
+
+  const cleanBounds = validateBounds(bounds);
+  wireTabEvents(entry.state.id, view, entry.state, acc, grp, partition, cleanBounds);
+
+  const targetUrl = entry.state.url || grp.url;
+  view.webContents.loadURL(targetUrl).catch(() => {});
+  logTab(`wakeTab ${entry.state.id} url=${targetUrl}`);
+}
+
+function hibernateTab(tabId: string) {
+  const entry = tabs.get(tabId);
+  if (!entry) return { success: false, reason: "not_found" };
+  if (activeTabId === tabId) return { success: false, reason: "tab_is_active" };
+  if (entry.state.isSleeping) return { success: true, alreadySleeping: true };
+  if (entry.state.isLoading) return { success: false, reason: "tab_is_loading" };
+
+  // Don't sleep if background audio is playing (e.g. YouTube, Spotify, meeting)
+  if (entry.view && !entry.view.webContents?.isDestroyed()) {
+    try {
+      if (typeof entry.view.webContents.isCurrentlyAudible === 'function' && entry.view.webContents.isCurrentlyAudible()) {
+        return { success: false, reason: "tab_is_audible" };
+      }
+    } catch {}
+  }
+
+  logTab(`hibernateTab ${tabId} (${entry.state.title})`);
+  entry.state.isSleeping = true;
+
+  if (entry.view && !entry.view.webContents?.isDestroyed()) {
+    const wc = entry.view.webContents;
+    try { wc.setAudioMuted(true); } catch {}
+    try { wc.stop(); } catch {}
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      try {
+        if (mainWindow.contentView.children.includes(entry.view)) {
+          mainWindow.contentView.removeChildView(entry.view);
+        }
+      } catch {}
+    }
+    try { wc.loadURL("about:blank").catch(() => {}); } catch {}
+    try {
+      if (typeof wc.close === "function") wc.close();
+      else if (typeof (wc as any).destroy === "function") (wc as any).destroy();
+    } catch {}
+  }
+  entry.view = null;
+
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send("tabs:updated", getTabsForRenderer());
+  }
+  return { success: true };
+}
+
+let sleepingTabsCheckTimer: NodeJS.Timeout | null = null;
+function startSleepingTabsMonitor() {
+  if (sleepingTabsCheckTimer) clearInterval(sleepingTabsCheckTimer);
+  sleepingTabsCheckTimer = setInterval(() => {
+    try {
+      const settings = loadSettings();
+      if (!settings.sleepingTabsEnabled) return;
+      const timeoutMinutes = settings.sleepingTabTimeoutMinutes || 30;
+      const timeoutMs = timeoutMinutes * 60 * 1000;
+      const now = Date.now();
+
+      for (const [id, entry] of tabs.entries()) {
+        if (id === activeTabId) continue;
+        if (entry.state.isSleeping || !entry.view) continue;
+        if (entry.state.isLoading) continue;
+        const lastActive = entry.state.lastActiveAt || 0;
+        if (now - lastActive >= timeoutMs) {
+          hibernateTab(id);
+        }
+      }
+    } catch (e: any) {
+      console.warn("[sleeping-tabs] check error:", e?.message);
+    }
+  }, 60000);
+}
+
 function showTab(tabId:string, bounds?:any){
   if(!mainWindow || mainWindow.isDestroyed()) return;
   const entry=tabs.get(tabId);
   if(!entry) throw new Error("Tab not found");
-  if(!entry.view || entry.view.webContents?.isDestroyed()){
-    tabs.delete(tabId);
-    if(activeTabId===tabId){
-      activeTabId=null;
-      const next=Array.from(tabs.keys()).pop();
-      if(next) showTab(next);
-      else {
-        mainWindow.webContents.send("tabs:updated", getTabsForRenderer());
-        mainWindow.webContents.send("tabs:active", null);
-        mainWindow.webContents.send("browser:state", null);
+  if(entry.state.isSleeping || !entry.view || entry.view.webContents?.isDestroyed()){
+    if (entry.state.isSleeping) {
+      wakeTab(entry, bounds);
+    } else {
+      tabs.delete(tabId);
+      if(activeTabId===tabId){
+        activeTabId=null;
+        const next=Array.from(tabs.keys()).pop();
+        if(next) showTab(next);
+        else {
+          mainWindow.webContents.send("tabs:updated", getTabsForRenderer());
+          mainWindow.webContents.send("tabs:active", null);
+          mainWindow.webContents.send("browser:state", null);
+        }
       }
+      return;
     }
-    return;
   }
+  entry.state.lastActiveAt = Date.now();
   const isCrashed = (entry.state as any)?.isCrashed || 
                     (typeof entry.view.webContents?.isCrashed === 'function' && entry.view.webContents.isCrashed());
   if (isCrashed) {
@@ -517,8 +641,9 @@ function showTab(tabId:string, bounds?:any){
   // Hide other tabs
   for(const [id, t] of Array.from(tabs.entries())){
     if(id === tabId) continue;
+    if(t.state.isSleeping || !t.view) continue;
     try{
-      if(!t.view || t.view.webContents?.isDestroyed()){
+      if(t.view.webContents?.isDestroyed()){
         tabs.delete(id);
         continue;
       }
@@ -582,6 +707,7 @@ function logTab(msg:string, data?:any){
 
 function setupProfileSession(partition: string) {
   const ses = session.fromPartition(partition);
+  try { ses.setSpellCheckerEnabled(false); } catch {}
   // Sanitize User-Agent to pure desktop Google Chrome (removes Electron/x.y and app name for Google OAuth compatibility)
   const defaultUa = ses.getUserAgent();
   const cleanUa = defaultUa
@@ -730,7 +856,9 @@ function createTab(account:any, group:any, bounds?:any, initialUrl?:string, acti
       webviewTag:false,
       allowRunningInsecureContent:false,
       navigateOnDragDrop:false,
-      preload: tabPreloadPath
+      preload: tabPreloadPath,
+      backgroundThrottling: true,
+      spellcheck: false,
     }
   });
   const state: TabState={
@@ -745,9 +873,34 @@ function createTab(account:any, group:any, bounds?:any, initialUrl?:string, acti
     canGoBack: false,
     canGoForward: false,
     zoomPercent: 100,
+    lastActiveAt: Date.now(),
+    isSleeping: false,
   };
   tabs.set(tabId, { view, state });
-  // events
+
+  wireTabEvents(tabId, view, state, account, group, partition, cleanBounds);
+
+  // Attach and position view in mainWindow BEFORE loading URL, so Chromium compositor is active
+  if (activate) {
+    showTab(tabId, cleanBounds);
+  } else {
+    try {
+      if (cleanBounds) {
+        view.setBounds({ x: -10000, y: -10000, width: cleanBounds.width, height: cleanBounds.height });
+      }
+      if (typeof (view as any).setVisible === 'function') {
+        (view as any).setVisible(false);
+      }
+    } catch {}
+    mainWindow.webContents.send("tabs:updated", getTabsForRenderer());
+  }
+  view.webContents.loadURL(validatedUrl).catch(() => {});
+  store.setLastOpened(account.id);
+  mainWindow.webContents.send("db:changed");
+  return { tabId, partition, state };
+}
+
+function wireTabEvents(tabId: string, view: any, state: TabState, account: any, group: any, partition: string, cleanBounds?: any) {
   const wc=view.webContents;
   void wc.setVisualZoomLevelLimits(Math.log(0.5)/Math.log(1.2),Math.log(2)/Math.log(1.2)).catch(()=>undefined);
   wc.on("zoom-changed",(event:any,direction:"in"|"out")=>{
@@ -838,6 +991,10 @@ function createTab(account:any, group:any, bounds?:any, initialUrl?:string, acti
     if(updateStateTimer) clearTimeout(updateStateTimer);
     logTab(`wc destroyed ${tabId}`);
     if(tabs.has(tabId)){
+      const entry = tabs.get(tabId);
+      // If the tab was hibernated, do not delete the tab state
+      if (entry?.state?.isSleeping) return;
+
       tabs.delete(tabId);
       if(activeTabId===tabId){
         activeTabId=null;
@@ -857,6 +1014,9 @@ function createTab(account:any, group:any, bounds?:any, initialUrl?:string, acti
     logTab(`render-process-gone ${tabId}`, details);
     // Only handle actual crashes (not clean exits from tab close)
     if (details?.reason === 'clean-exit') return;
+    const entry = tabs.get(tabId);
+    if (entry?.state?.isSleeping) return;
+
     // Mark tab as crashed so renderer can show a reload prompt
     (state as any).isCrashed = true;
     state.isLoading = false;
@@ -894,6 +1054,7 @@ function createTab(account:any, group:any, bounds?:any, initialUrl?:string, acti
   wc.on("did-fail-load", (_e:any,code:number, desc:string, url:string)=>{ logTab(`did-fail-load ${tabId} code=${code} desc=${desc} url=${url}`); state.isLoading=false; updateState(true); });
 
   // Handle popups (OAuth, QR barcode login, dialogs) as native child windows to preserve window.opener
+  const tabPreloadPath = path.join(__dirname, "tabPreload.cjs");
   wc.setWindowOpenHandler((details:any)=>{
     const { url, features, disposition } = details;
     let targetUrl = url;
@@ -942,6 +1103,8 @@ function createTab(account:any, group:any, bounds?:any, initialUrl?:string, acti
             webviewTag: false,
             allowRunningInsecureContent: false,
             preload: tabPreloadPath,
+            backgroundThrottling: true,
+            spellcheck: false,
           }
         }
       };
@@ -994,6 +1157,8 @@ function createTab(account:any, group:any, bounds?:any, initialUrl?:string, acti
                 contextIsolation: true,
                 nodeIntegration: false,
                 sandbox: true,
+                backgroundThrottling: true,
+                spellcheck: false,
               }
             }
           };
@@ -1011,9 +1176,6 @@ function createTab(account:any, group:any, bounds?:any, initialUrl?:string, acti
   });
 
   // Suppress unsolicited conditional WebAuthn mediation that triggers Windows Security dialog.
-  // Only intercepts navigator.credentials.get({ mediation: "conditional" }) — the automatic,
-  // page-initiated passkey autofill prompt. Explicit user-initiated passkey / security-key
-  // flows (mediation: "optional" / "required" / undefined) are fully preserved.
   wc.on("dom-ready", () => {
     if (wc.isDestroyed()) return;
     wc.executeJavaScript(`(function(){
@@ -1032,25 +1194,6 @@ function createTab(account:any, group:any, bounds?:any, initialUrl?:string, acti
       };
     })();`).catch(function(){});
   });
-
-  // Attach and position view in mainWindow BEFORE loading URL, so Chromium compositor is active
-  if (activate) {
-    showTab(tabId, cleanBounds);
-  } else {
-    try {
-      if (cleanBounds) {
-        view.setBounds({ x: -10000, y: -10000, width: cleanBounds.width, height: cleanBounds.height });
-      }
-      if (typeof (view as any).setVisible === 'function') {
-        (view as any).setVisible(false);
-      }
-    } catch {}
-    mainWindow.webContents.send("tabs:updated", getTabsForRenderer());
-  }
-  wc.loadURL(validatedUrl).catch(() => {});
-  store.setLastOpened(account.id);
-  mainWindow.webContents.send("db:changed");
-  return { tabId, partition, state };
 }
 function closeTab(tabId:string){
   const entry=tabs.get(tabId);
@@ -1459,6 +1602,10 @@ ipcMain.handle("tabs:close", (_e:any, tabId:string)=> {
 ipcMain.handle("tabs:closeOthers", (_e:any, keepId:string)=> {
   if(typeof keepId !== "string" || !keepId.startsWith("tab_")) throw new Error("Invalid tabId");
   return closeOthers(keepId);
+});
+ipcMain.handle("tabs:sleep", (_e:any, tabId:string)=> {
+  if(typeof tabId !== "string" || !tabId.startsWith("tab_")) throw new Error("Invalid tabId");
+  return hibernateTab(tabId);
 });
 ipcMain.handle("tabs:duplicate", (_e:any, tabId:string, bounds:any)=> {
   if(typeof tabId !== "string" || !tabId.startsWith("tab_")) throw new Error("Invalid tabId");
@@ -2169,6 +2316,7 @@ app.whenReady().then(()=>{
   });
 
   createMainWindow();
+  startSleepingTabsMonitor();
 app.whenReady().then(() => {
   if (!isDev) {
     void updater.checkForUpdates(undefined, { silent: true }).catch(() => undefined);
@@ -2185,6 +2333,12 @@ app.on("window-all-closed", ()=>{
   if(mainWindow && !mainWindow.isDestroyed()) return;
   if(process.platform!=="darwin") app.quit();
 });
-app.on("before-quit", (e:any)=>{ console.log("[app] before-quit", e?.preventDefault ? "preventable" : ""); });
+app.on("before-quit", (e:any)=>{ 
+  if (sleepingTabsCheckTimer) {
+    clearInterval(sleepingTabsCheckTimer);
+    sleepingTabsCheckTimer = null;
+  }
+  console.log("[app] before-quit", e?.preventDefault ? "preventable" : ""); 
+});
 app.on("will-quit", ()=> console.log("[app] will-quit"));
 app.on("quit", (_e:any, code:number)=> console.log("[app] quit code", code));
