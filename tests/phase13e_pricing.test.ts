@@ -8,7 +8,7 @@ import { LicenseRepository } from "../web/server/src/repositories/licenseReposit
 import { PlanRepository } from "../web/server/src/repositories/planRepository.js";
 import { AuditRepository } from "../web/server/src/repositories/auditRepository.js";
 import { LicenseInventoryService, resolveInventoryProduct } from "../web/server/src/services/licenseInventoryService.js";
-import { safePurchaseUrl } from "../web/server/src/config/productCatalog.js";
+import { OFFICIAL_PURCHASE_URLS, safePurchaseUrl } from "../web/server/src/config/productCatalog.js";
 import { createApp } from "../web/server/src/app.js";
 import { generateToken } from "../web/server/src/middleware/auth.js";
 
@@ -124,7 +124,7 @@ describe("Phase 13E — pricing, manual Founder reconciliation and inventory ali
     expect(JSON.stringify(tables)).not.toMatch(/"(?:orders|payments|payment_events|payment_proofs)"/);
   });
   it.each(["javascript:alert(1)", "data:text/html,x", "file:///private", "http://store.test", "https://user:pass@store.test", "https://user@store.test", "//store.test", "not a url", "https://store.test/\nsecret"])("disables unsafe purchase destination %s", url => expect(safePurchaseUrl(url)).toBeNull());
-  it("supports a shared HTTPS storefront and per-product override without hardcoded listing identity", () => {
+  it("gives shared and per-product HTTPS configuration precedence over official defaults", () => {
     for (const key of ["COMMERCE_PRO_MONTHLY_PURCHASE_URL", "COMMERCE_PRO_YEARLY_PURCHASE_URL", "COMMERCE_PRO_LIFETIME_PURCHASE_URL"]) delete process.env[key];
     vi.stubEnv("COMMERCE_STOREFRONT_URL", "https://store.example.test/shop");
     expect(pricing.publicPlans().slice(1).every(p => p.external_purchase_url === "https://store.example.test/shop")).toBe(true);
@@ -132,6 +132,16 @@ describe("Phase 13E — pricing, manual Founder reconciliation and inventory ali
     expect(pricing.publicPlans()[2].external_purchase_url).toBe("https://store.example.test/yearly");
     vi.stubEnv("COMMERCE_PRO_YEARLY_PURCHASE_URL", "javascript:alert(1)");
     expect(pricing.publicPlans()[2].external_purchase_url).toBeNull();
+  });
+  it("uses the centralized official TokoTelegram links when production overrides are absent", () => {
+    for (const key of ["COMMERCE_STOREFRONT_URL", "COMMERCE_PRO_MONTHLY_PURCHASE_URL", "COMMERCE_PRO_YEARLY_PURCHASE_URL", "COMMERCE_PRO_LIFETIME_PURCHASE_URL"]) delete process.env[key];
+    const paidPlans = pricing.publicPlans().slice(1);
+    expect(paidPlans.map(plan => plan.external_purchase_url)).toEqual([
+      OFFICIAL_PURCHASE_URLS.PRO_MONTHLY,
+      OFFICIAL_PURCHASE_URLS.PRO_YEARLY,
+      OFFICIAL_PURCHASE_URLS.PRO_LIFETIME,
+    ]);
+    expect(paidPlans.every(plan => plan.purchaseAvailability === "AVAILABLE")).toBe(true);
   });
   it("shows prices but disables purchase when URLs are absent or channel is disabled", () => {
     expect(pricing.publicPlans()[1]).toMatchObject({ current_price: 15900, external_purchase_url: null, purchaseAvailability: "COMING_SOON" });

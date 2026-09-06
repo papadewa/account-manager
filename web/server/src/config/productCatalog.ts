@@ -2,6 +2,11 @@ import type { CommerceProductCode } from "../../../../shared/api-types.js";
 
 // Locked Phase 13D prices: integer Rupiah. Founder is a price, never a license type.
 export const PUBLIC_PRO_DEVICE_LIMIT = 2;
+export const OFFICIAL_PURCHASE_URLS: Record<CommerceProductCode, string> = {
+  PRO_MONTHLY: "https://tokotelegram.com/toko/account-manager-d790ac55/p/cmtl93ehs002pd57xlvdy8rqp",
+  PRO_YEARLY: "https://tokotelegram.com/toko/account-manager-d790ac55/p/cmtl9uj2l0034d57x0tvkv8ab",
+  PRO_LIFETIME: "https://tokotelegram.com/toko/account-manager-d790ac55/p/cmtl94svv002rd57x936oc84j",
+};
 export const PRODUCT_CATALOG = [
   { product_code: "PRO_MONTHLY", name: "PRO Monthly", plan: "PRO", license_type: "SUBSCRIPTION", billing_cycle: "MONTHLY", standard_price: 30000, founder_price: 19900, activation_limit: PUBLIC_PRO_DEVICE_LIMIT, status: "ACTIVE", display_order: 1 },
   { product_code: "PRO_YEARLY", name: "PRO Yearly", plan: "PRO", license_type: "SUBSCRIPTION", billing_cycle: "YEARLY", standard_price: 100000, founder_price: 89900, activation_limit: PUBLIC_PRO_DEVICE_LIMIT, status: "ACTIVE", display_order: 2 },
@@ -23,5 +28,9 @@ export function safePurchaseUrl(value: unknown): string | null {
 
 export function purchaseUrl(code: CommerceProductCode): string | null {
   // A configured but invalid product URL fails closed, not to an unrelated listing.
-  return safePurchaseUrl(process.env[`COMMERCE_${code}_PURCHASE_URL`] ?? process.env.COMMERCE_STOREFRONT_URL);
+  return safePurchaseUrl(
+    process.env[`COMMERCE_${code}_PURCHASE_URL`]
+      ?? process.env.COMMERCE_STOREFRONT_URL
+      ?? OFFICIAL_PURCHASE_URLS[code],
+  );
 }
