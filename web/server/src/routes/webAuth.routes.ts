@@ -21,6 +21,7 @@ import {
   parseDesktopBridgeReturnTo,
 } from "../services/googleWebAuthService.js";
 import { WEB_SESSION_IDLE_TIMEOUT_MS, WebSessionService } from "../services/webSessionService.js";
+import { emailService } from "../services/emailService.js";
 
 function positiveInteger(value: string | undefined, fallback: number): number {
   const parsed = Number.parseInt(value || "", 10);
@@ -102,7 +103,10 @@ export function createWebAuthRoutes(
         redirectUri: config.redirectUri,
       });
 
-      const result = db.transaction((): { user: ReturnType<UserRepository["findById"]>; issued: ReturnType<WebSessionService["issue"]>; blockedCode?: never } | { user?: never; issued?: never; blockedCode: "USER_SUSPENDED" | "USER_DISABLED" } => {
+      const result = db.transaction((): { user: ReturnType<UserRepository["findById"]>; issued: ReturnType<WebSessionService["issue"]>; isNewUser: boolean; blockedCode?: never } | { user?: never; issued?: never; isNewUser?: never; blockedCode: "USER_SUSPENDED" | "USER_DISABLED" } => {
+        const existing = users.findByProvider("google", identity.sub) || users.findByEmail(identity.email);
+        const isNew = !existing;
+
         const user = users.upsertGoogleUser(identity.sub, identity.email, identity.displayName, identity.avatarUrl);
         const currentUser = users.findById(user.id)!;
         if (currentUser.status === "SUSPENDED") {
@@ -113,7 +117,7 @@ export function createWebAuthRoutes(
           sessions.revokeAllForUser(currentUser.id, Date.now());
           return { blockedCode: "USER_DISABLED" };
         }
-        return { user: currentUser, issued: sessionService.issue(currentUser.id) };
+        return { user: currentUser, issued: sessionService.issue(currentUser.id), isNewUser: isNew };
       })();
 
       if (result.blockedCode === "USER_SUSPENDED") {
@@ -127,6 +131,16 @@ export function createWebAuthRoutes(
       }
 
       setWebSessionCookie(res, result.issued.token);
+
+      if (result.isNewUser) {
+        // Asynchronous, non-blocking welcome & privacy assurance email
+        emailService.sendWelcomePrivacyEmail({
+          to: result.user.email,
+          name: result.user.display_name || identity.displayName || "Pengguna",
+        }).catch((emailErr) => {
+          console.error("[web-auth:sqlite] Failed to dispatch welcome email:", emailErr);
+        });
+      }
 
       if (desktopBridge) {
         const desktopToken = generateToken({

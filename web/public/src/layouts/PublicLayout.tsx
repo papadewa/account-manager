@@ -4,6 +4,7 @@ import { useAuth } from "../app/AuthContext";
 import { Link, useRouter } from "../app/router";
 import { Brand } from "../components/Brand";
 import { GoldenConnection } from "../components/ObsidianVisual";
+import { ScrollRevealController } from "../components/ScrollRevealController";
 
 const links = [["/", "Home"], ["/features", "Features"], ["/pricing", "Pricing"], ["/download", "Download"]] as const;
 
@@ -14,6 +15,7 @@ export function PublicLayout({ children }: { children: ReactNode }) {
   useEffect(() => setOpen(false), [path]);
 
   return <div className="public-shell">
+    <ScrollRevealController routeKey={path} />
     <header className="public-header">
       <div className="nav-wrap">
         <Brand />

@@ -478,6 +478,7 @@ export function createAdminRoutes(
         data: {
           license_id: item.license_id,
           raw_key: item.raw_key,
+          license_key: item.raw_key,
           key_prefix: item.key_prefix,
           plan_code: "PRO",
           license_type: batch.license_type,

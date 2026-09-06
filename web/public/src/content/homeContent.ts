@@ -5,7 +5,7 @@ export const homeContent = {
   hero: {
     eyebrow: "Workspace ini sangat cocok untukmu.",
     heading: "Terlalu banyak akun.", emphasis: "Terlalu banyak login ulang ?",
-    description: "Kelola akun kerja, creator, dan berbagai layanan web dari satu aplikasi—tanpa terus keluar-masuk akun.",
+    description: "Kelola akun kerja, creator, dan berbagai layanan web dari satu aplikasi — tanpa terus keluar-masuk akun.",
     support: "Setiap AKUN punya ruang browser dan login sendiri. Pekerjaan tetap terpisah dan lebih mudah dilanjutkan.",
     primaryCta: "Download Gratis", secondaryCta: "Lihat Cara Kerjanya",
     microcopy: "Mulai gratis • Tanpa daftar • Windows",

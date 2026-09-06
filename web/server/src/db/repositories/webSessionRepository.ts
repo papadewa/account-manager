@@ -37,8 +37,8 @@ export class PostgresWebSessionRepository {
   async revoke(id: string, now: number): Promise<boolean> {
     return (await this.db.query('UPDATE web_sessions SET revoked_at=COALESCE(revoked_at,$1) WHERE id=$2', [toTimestamp(now),id])).rowCount! > 0;
   }
-  async revokeAllForUser(id: string, now: number): Promise<number> {
-    return (await this.db.query('UPDATE web_sessions SET revoked_at=$1 WHERE user_id=$2 AND revoked_at IS NULL', [toTimestamp(now),id])).rowCount!;
+  async revokeAllForUser(id: string, now: number, client: SqlClient = this.db): Promise<number> {
+    return (await client.query('UPDATE web_sessions SET revoked_at=$1 WHERE user_id=$2 AND revoked_at IS NULL', [toTimestamp(now),id])).rowCount!;
   }
   async cleanup(now: number, client: SqlClient = this.db): Promise<number> {
     return (await client.query('DELETE FROM web_sessions WHERE expires_at <= $1 OR (revoked_at IS NOT NULL AND revoked_at <= $2)',

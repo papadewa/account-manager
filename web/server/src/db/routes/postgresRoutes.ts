@@ -39,6 +39,7 @@ import {
 } from "../../services/googleWebAuthService.js";
 import { WEB_SESSION_IDLE_TIMEOUT_MS, generateOpaqueToken, hashOpaqueToken } from "../../services/webSessionService.js";
 import { parseActivationLimit } from "../../services/licensePolicy.js";
+import { emailService } from "../../services/emailService.js";
 import { PostgresDatabase } from "../postgres.js";
 import { PostgresUserRepository } from "../repositories/userRepository.js";
 import { PostgresPlanRepository } from "../repositories/planRepository.js";
@@ -369,7 +370,11 @@ export function createPostgresApiV1Routes(deps: PostgresRouteDependencies): Rout
         redirectUri: config.redirectUri,
       });
 
-      const { user: currentUser, session: issued } = await deps.postgres.transaction(async (tx) => {
+      const { user: currentUser, session: issued, isNewUser } = await deps.postgres.transaction(async (tx) => {
+        const existing = (typeof deps.userRepo.findByProvider === "function" ? await deps.userRepo.findByProvider("google", identity.sub, tx) : null)
+          || (typeof deps.userRepo.findByEmail === "function" ? await deps.userRepo.findByEmail(identity.email, tx) : null);
+        const isNew = !existing;
+
         const user = await deps.userRepo.upsertGoogleUser(identity.sub, identity.email, identity.displayName, identity.avatarUrl, tx);
         const current = (await deps.userRepo.findById(user.id, tx))!;
         if (current.status === "SUSPENDED") {
@@ -381,10 +386,20 @@ export function createPostgresApiV1Routes(deps: PostgresRouteDependencies): Rout
           throw new AppError(403, "USER_DISABLED", "User account is disabled.");
         }
         const session = await deps.sessionService.issue(current.id, Date.now(), tx);
-        return { user: current, session };
+        return { user: current, session, isNewUser: isNew };
       });
 
       setWebSessionCookie(res, issued.token);
+
+      if (isNewUser) {
+        // Asynchronous, non-blocking welcome & privacy assurance email
+        emailService.sendWelcomePrivacyEmail({
+          to: currentUser.email,
+          name: currentUser.display_name || identity.displayName || "Pengguna",
+        }).catch((emailErr) => {
+          console.error("[web-auth] Failed to dispatch welcome email:", emailErr);
+        });
+      }
 
       if (desktopBridge) {
         const desktopToken = generateToken({
@@ -804,6 +819,7 @@ export function createPostgresApiV1Routes(deps: PostgresRouteDependencies): Rout
         id: `lic_${uuidv4().replace(/-/g, "").slice(0, 16)}`,
         keyHash,
         keyPrefix,
+        rawKey,
         user_id: user_id || null,
         plan_id,
         license_type: license_type as LicenseType,
@@ -1527,6 +1543,65 @@ export function createPostgresApiV1Routes(deps: PostgresRouteDependencies): Rout
     } catch (err) { next(err); }
   });
 
+  admin.post("/users/:id/suspend", async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const user = await deps.userRepo.findById(String(req.params.id));
+      if (!user) throw new AppError(404, "USER_NOT_FOUND", "User not found.");
+
+      await deps.postgres.transaction(async (tx) => {
+        await deps.userRepo.updateStatus(user.id, "SUSPENDED", tx);
+        await deps.webSessionRepo.revokeAllForUser(user.id, Date.now(), tx);
+
+        await deps.auditRepo.log({
+          admin_user_id: req.user!.id,
+          action: "SUSPEND_USER",
+          target_type: "USER",
+          target_id: user.id,
+          metadata: {
+            user_email: user.email,
+            previous_status: user.status,
+            new_status: "SUSPENDED",
+          },
+        }, tx);
+      });
+
+      const updatedUser = (await deps.userRepo.findById(user.id))!;
+      res.json({
+        success: true,
+        data: { user: updatedUser, suspended: true },
+      });
+    } catch (err) { next(err); }
+  });
+
+  admin.post("/users/:id/restore", async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const user = await deps.userRepo.findById(String(req.params.id));
+      if (!user) throw new AppError(404, "USER_NOT_FOUND", "User not found.");
+
+      await deps.postgres.transaction(async (tx) => {
+        await deps.userRepo.updateStatus(user.id, "ACTIVE", tx);
+
+        await deps.auditRepo.log({
+          admin_user_id: req.user!.id,
+          action: "RESTORE_USER",
+          target_type: "USER",
+          target_id: user.id,
+          metadata: {
+            user_email: user.email,
+            previous_status: user.status,
+            new_status: "ACTIVE",
+          },
+        }, tx);
+      });
+
+      const updatedUser = (await deps.userRepo.findById(user.id))!;
+      res.json({
+        success: true,
+        data: { user: updatedUser, restored: true },
+      });
+    } catch (err) { next(err); }
+  });
+
   admin.patch("/users/:id/role", async (req: Request, res: Response, next: NextFunction) => {
     try {
       const { role } = req.body;
@@ -1603,6 +1678,7 @@ export function createPostgresApiV1Routes(deps: PostgresRouteDependencies): Rout
         data: {
           license_id: item.license_id,
           raw_key: item.raw_key,
+          license_key: item.raw_key,
           key_prefix: item.key_prefix,
           plan_code: "PRO",
           license_type: batch.license_type,

@@ -23,12 +23,15 @@ function LicenseDetails({ license, history = false }: { license: PortalLicenseDt
 }
 
 const claimMessages: Record<string, string> = {
-  INVALID_LICENSE_KEY: "Kunci lisensi tidak valid. Periksa kembali lalu coba lagi.",
-  LICENSE_CLAIM_NOT_ELIGIBLE: "Kunci lisensi tidak valid atau tidak dapat diklaim.",
-  ACTIVE_LICENSE_EXISTS: "Akun ini sudah memiliki lisensi PRO aktif.",
-  UNSTARTED_LICENSE_EXISTS: "Akun ini sudah memiliki lisensi yang siap diaktifkan di Desktop.",
-  RATE_LIMIT_EXCEEDED: "Terlalu banyak percobaan. Tunggu beberapa saat lalu coba lagi.",
+  INVALID_LICENSE_KEY: "Kunci lisensi tidak valid. Periksa kembali format kunci yang dimasukkan.",
+  MASKED_KEY_ENTERED: "Kunci yang dimasukkan adalah format tersensor (prefix). Harap gunakan kunci lisensi lengkap (plaintext) yang diperoleh saat pembuatan.",
+  LICENSE_CLAIM_NOT_ELIGIBLE: "Kunci lisensi tidak valid, sudah dipakai, atau tidak dapat diklaim.",
+  ACTIVE_LICENSE_EXISTS: "Akun ini sudah memiliki lisensi PRO yang sedang aktif.",
+  UNSTARTED_LICENSE_EXISTS: "Akun ini sudah memiliki lisensi PRO yang siap diaktifkan di Desktop.",
+  RATE_LIMIT_EXCEEDED: "Terlalu banyak percobaan klaim. Tunggu beberapa saat lalu coba lagi.",
   CSRF_VALIDATION_FAILED: "Sesi keamanan telah berubah. Muat ulang halaman lalu coba lagi.",
+  CSRF_TOKEN_INVALID: "Sesi keamanan telah berubah. Muat ulang halaman lalu coba lagi.",
+  SESSION_NOT_READY: "Sesi keamanan sedang disiapkan. Harap tunggu beberapa detik lalu coba lagi.",
 };
 
 export function LicensePage() {
@@ -43,10 +46,22 @@ export function LicensePage() {
 
   const claim = async (event: FormEvent) => {
     event.preventDefault();
-    if (!csrfToken || !licenseKey.trim() || claiming) return;
+    const raw = licenseKey.trim();
+    if (!raw || claiming) return;
+
+    if (raw.includes("*")) {
+      setClaimError(claimMessages.MASKED_KEY_ENTERED);
+      return;
+    }
+
+    if (!csrfToken) {
+      setClaimError(claimMessages.SESSION_NOT_READY);
+      return;
+    }
+
     setClaiming(true); setClaimError(null); setClaimSuccess(false);
     try {
-      await api.claimLicense(licenseKey.trim(), csrfToken);
+      await api.claimLicense(raw, csrfToken);
       setLicenseKey("");
       setClaimSuccess(true);
       await retry();
@@ -66,7 +81,7 @@ export function LicensePage() {
     {claimSuccess && <div className="notice success"><strong>License claimed successfully.</strong><br />Your subscription has not started yet. It will begin on your first successful Account Manager Desktop sign-in.</div>}
     {data.claimConflict && <div className="notice error">Lebih dari satu lisensi belum dimulai ditemukan. Hubungi administrator agar aktivasi Desktop tidak memilih secara ambigu.</div>}
     {data.claimedLicense ? <LicenseDetails license={data.claimedLicense} /> : <LicenseDetails license={data.currentLicense} />}
-    {canClaim && <section className="claim-panel"><div><ShieldCheck /><h2>Claim a license key</h2><p>Sudah menerima kunci dari kanal penjualan? Klaim kepemilikan di sini. Masa langganan dan slot perangkat baru dimulai di aplikasi Desktop.</p></div><form onSubmit={claim} autoComplete="off"><label htmlFor="portal-license-key">License Key</label><input id="portal-license-key" type="text" value={licenseKey} onChange={event => setLicenseKey(event.target.value)} placeholder="AM-PRO-…" spellCheck={false} autoCapitalize="characters" autoComplete="off" required /><button className="button" disabled={claiming || !licenseKey.trim()}>{claiming ? "Claiming…" : "Claim License"}</button></form>{claimError && <div className="notice error" role="alert">{claimError}</div>}</section>}
+    {canClaim && <section className="claim-panel"><div><ShieldCheck /><h2>Claim a license key</h2><p>Sudah menerima kunci dari kanal penjualan? Klaim kepemilikan di sini. Masa langganan dan slot perangkat baru dimulai di aplikasi Desktop.</p></div><form onSubmit={claim} autoComplete="off"><label htmlFor="portal-license-key">License Key</label><input id="portal-license-key" type="text" value={licenseKey} onChange={event => setLicenseKey(event.target.value)} placeholder="AM-PRO-…" spellCheck={false} autoCapitalize="characters" autoComplete="off" required /><button className="button" disabled={claiming || !licenseKey.trim() || !csrfToken}>{claiming ? "Claiming…" : "Claim License"}</button></form>{claimError && <div className="notice error" role="alert">{claimError}</div>}</section>}
     <h2 className="section-title">License History</h2>{data.history.length ? <div className="history-list">{data.history.map((license, index) => <LicenseDetails key={`${license.maskedKey}-${license.activatedAt}-${index}`} license={license} history />)}</div> : <EmptyState title="Belum ada riwayat lisensi" message="Perubahan lisensi sebelumnya akan muncul di sini." />}
   </div>;
 }
