@@ -52,7 +52,7 @@ export const fallbackStore={
       const g = d.groups.find(x => x.id === it.groupId);
       const a = d.accounts.find(x => x.id === it.accountId);
       if (!g || !a || a.groupId !== it.groupId) continue;
-      validItems.push({ preset_id: pid, group_id: it.groupId, account_id: it.accountId });
+      validItems.push({ preset_id: pid, group_id: it.groupId, account_id: it.accountId, url: (it as any).url });
     }
     const preset: Preset = { id: pid, name: name.trim(), items: validItems, createdAt: Date.now(), updatedAt: Date.now() };
     d.presets = d.presets || [];
@@ -60,7 +60,7 @@ export const fallbackStore={
     save(d);
     return preset;
   },
-  async presetUpdate(id: string, patch: { name?: string; items?: { groupId: string; accountId: string }[] }): Promise<Preset> {
+  async presetUpdate(id: string, patch: { name?: string; items?: { groupId: string; accountId: string; url?: string }[] }): Promise<Preset> {
     const d = load();
     const idx = (d.presets || []).findIndex(p => p.id === id);
     if (idx === -1) throw new Error("Preset not found");
@@ -72,7 +72,7 @@ export const fallbackStore={
         const g = d.groups.find(x => x.id === it.groupId);
         const a = d.accounts.find(x => x.id === it.accountId);
         if (!g || !a || a.groupId !== it.groupId) continue;
-        validItems.push({ preset_id: id, group_id: it.groupId, account_id: it.accountId });
+        validItems.push({ preset_id: id, group_id: it.groupId, account_id: it.accountId, url: (it as any).url });
       }
       p.items = validItems;
     }
@@ -86,7 +86,7 @@ export const fallbackStore={
     save(d);
     return true;
   },
-  async presetAddItems(presetId: string, items: { groupId: string; accountId: string }[]): Promise<Preset> {
+  async presetAddItems(presetId: string, items: { groupId: string; accountId: string; url?: string }[]): Promise<Preset> {
     const d = load();
     const p = (d.presets || []).find(x => x.id === presetId);
     if (!p) throw new Error("Preset not found");
@@ -98,7 +98,7 @@ export const fallbackStore={
       const key = `${it.groupId}:${it.accountId}`;
       if (!seen.has(key)) {
         seen.add(key);
-        p.items.push({ preset_id: presetId, group_id: it.groupId, account_id: it.accountId });
+        p.items.push({ preset_id: presetId, group_id: it.groupId, account_id: it.accountId, url: (it as any).url });
       }
     }
     p.updatedAt = Date.now();

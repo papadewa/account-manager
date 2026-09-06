@@ -207,9 +207,9 @@ export class LicenseAllocationRepository {
     if (filters.channel_id) { where.push("a.sales_channel_id = ?"); params.push(filters.channel_id); }
     if (filters.batch_id) { where.push("b.id = ?"); params.push(filters.batch_id); }
     if (filters.search) {
-      where.push("(l.id LIKE ? OR l.key_prefix LIKE ? OR b.id LIKE ?)");
+      where.push("(l.id LIKE ? OR l.key_prefix LIKE ? OR l.license_key LIKE ? OR b.id LIKE ?)");
       const term = `%${filters.search.trim()}%`;
-      params.push(term, term, term);
+      params.push(term, term, term, term);
     }
     const whereSql = `WHERE ${where.join(" AND ")}`;
     const total = (this.db.prepare(`
@@ -219,7 +219,7 @@ export class LicenseAllocationRepository {
       ${whereSql}
     `).get(...params) as { total: number }).total;
     const licenses = this.db.prepare(`
-      SELECT l.id AS license_id, l.key_prefix, l.license_type, l.billing_cycle, l.status AS license_status,
+      SELECT l.id AS license_id, l.key_prefix, l.license_key, l.license_type, l.billing_cycle, l.status AS license_status,
              l.activation_limit, l.activated_devices, l.activated_at, l.expires_at, l.created_at,
              b.id AS batch_id, a.id AS allocation_id, a.status AS allocation_status, a.allocated_at,
              a.released_at, a.release_note, c.id AS channel_id, c.code AS channel_code, c.display_name AS channel_name

@@ -156,7 +156,7 @@ describe("Phase 13E.1 — communication and authoritative pricing", () => {
   it("shows Founder preview using API current price, not standard fallback", async () => {
     const plans = officialPlans(); plans[1].current_price = 12345;
     await render(plans); expect(section("pricing").textContent).toContain("Rp12.345");
-    expect(section("pricing").textContent).toContain("Founder Pricing"); expect(section("pricing").textContent).not.toContain("Rp19.900");
+    expect(section("pricing").textContent).toContain(pricingContent.founder.title); expect(section("pricing").textContent).not.toContain("Rp19.900");
   });
   it("reflects Standard mode and API billing period without Founder leftovers", async () => {
     const plans = officialPlans(); plans[1] = { ...plans[1], current_price: plans[1].standard_price, pricing_mode: "STANDARD", billing_cycle: "YEARLY" };

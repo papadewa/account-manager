@@ -59,6 +59,8 @@ export class LicenseRepository {
       id: license.id,
       license_key_hash: hash,
       key_prefix: prefix,
+      // Raw keys are returned once to the caller and must never be persisted.
+      license_key: null,
       user_id: license.user_id ?? null,
       plan_id: license.plan_id,
       license_type: license.license_type,
@@ -74,8 +76,8 @@ export class LicenseRepository {
     };
 
     const stmt = this.db.prepare(`
-      INSERT INTO licenses (id, license_key_hash, key_prefix, user_id, plan_id, license_type, billing_cycle, status, activation_limit, activated_devices, activated_at, starts_at, expires_at, created_at, updated_at, generation_batch_id)
-      VALUES (@id, @license_key_hash, @key_prefix, @user_id, @plan_id, @license_type, @billing_cycle, @status, @activation_limit, @activated_devices, @activated_at, @starts_at, @expires_at, @created_at, @updated_at, @generation_batch_id)
+      INSERT INTO licenses (id, license_key_hash, key_prefix, license_key, user_id, plan_id, license_type, billing_cycle, status, activation_limit, activated_devices, activated_at, starts_at, expires_at, created_at, updated_at, generation_batch_id)
+      VALUES (@id, @license_key_hash, @key_prefix, @license_key, @user_id, @plan_id, @license_type, @billing_cycle, @status, @activation_limit, @activated_devices, @activated_at, @starts_at, @expires_at, @created_at, @updated_at, @generation_batch_id)
     `);
 
     stmt.run({ ...entity, generation_batch_id: license.generation_batch_id ?? null });
@@ -210,9 +212,9 @@ export class LicenseRepository {
       params.push(filters.license_type);
     }
     if (filters.search) {
-      whereClauses.push("(l.key_prefix LIKE ? OR u.email LIKE ? OR l.id LIKE ?)");
+      whereClauses.push("(l.key_prefix LIKE ? OR l.license_key LIKE ? OR u.email LIKE ? OR l.id LIKE ?)");
       const term = `%${filters.search.trim()}%`;
-      params.push(term, term, term);
+      params.push(term, term, term, term);
     }
 
     const whereSql = whereClauses.length > 0 ? "WHERE " + whereClauses.join(" AND ") : "";
@@ -230,7 +232,7 @@ export class LicenseRepository {
     const offset = filters.offset ?? 0;
 
     const listStmt = this.db.prepare(`
-      SELECT l.id, l.key_prefix, l.user_id, l.plan_id, l.license_type, l.billing_cycle, l.status,
+      SELECT l.id, l.key_prefix, l.license_key, l.user_id, l.plan_id, l.license_type, l.billing_cycle, l.status,
              l.activation_limit, l.activated_devices, l.activated_at, l.starts_at, l.expires_at,
              l.created_at, l.updated_at, l.generation_batch_id,
              u.email as user_email, p.code as plan_code,

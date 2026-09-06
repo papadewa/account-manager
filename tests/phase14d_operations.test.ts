@@ -5,7 +5,7 @@ import Database from "better-sqlite3";
 import { createApp } from "../web/server/src/app.js";
 import { encryptData, decryptData } from "../web/server/scripts/backup-production.cjs";
 import { runRestoreDrill } from "../web/server/scripts/restore-drill.cjs";
-import { CANONICAL_RELEASE_METADATA } from "../shared/constants.js";
+import { CANONICAL_RELEASE_METADATA } from "../web/server/src/config/releaseMetadata.js";
 import jwt from "jsonwebtoken";
 
 const JWT_SECRET = "phase14d-operations-jwt-secret-with-32-chars";
@@ -258,8 +258,8 @@ describe("Phase 14D — Production Monitoring, Runbooks & Operational Launch", (
     it("defines locked production distribution attributes in CANONICAL_RELEASE_METADATA", () => {
       expect(CANONICAL_RELEASE_METADATA.version).toBe("1.0.0");
       expect(CANONICAL_RELEASE_METADATA.filename).toBe("Account-Manager-v1.0.0-Windows-x64-Portable.exe");
-      expect(CANONICAL_RELEASE_METADATA.sizeBytes).toBe(102188586);
-      expect(CANONICAL_RELEASE_METADATA.sha256).toBe("ea05bb840bd6ac5c0eec2420c3f25bc4cc0666715985af6110cce41109c7f15f");
+      expect(CANONICAL_RELEASE_METADATA.sizeBytes).toBe(102189821);
+      expect(CANONICAL_RELEASE_METADATA.sha256).toBe("af45d7d97e8f6d8258350f6307a118a540762c8533fe27f7e6da75d9d9b06b20");
       expect(CANONICAL_RELEASE_METADATA.downloadUrl).toBe("https://downloads.accountmanager.my.id/releases/1.0.0/Account-Manager-v1.0.0-Windows-x64-Portable.exe");
     });
   });

@@ -49,6 +49,7 @@ export interface LicenseEntity {
   id: string;
   license_key_hash: string;
   key_prefix: string; // e.g. "AM-PRO-XXXX" (safe for display, never plaintext secret)
+    license_key?: string | null; // Legacy nullable field; raw keys must never be persisted
   user_id: string | null; // Unbound admin-generated keys start with null
   plan_id: string;
   /**
@@ -481,4 +482,35 @@ export function evaluateResourceEntitlement(
     activePresetIds,
     lockedPresetIds,
   };
+}
+
+// Feedback & Testimonials (Phase 15 / In-App Rating)
+export interface FeedbackSubmitDto {
+  rating: number; // 1 to 5
+  comment?: string;
+  display_name?: string;
+}
+
+export interface PublicTestimonialDto {
+  id: string;
+  rating: number;
+  comment: string;
+  display_name: string;
+  created_at: number;
+}
+
+export interface AdminFeedbackDto {
+  id: string;
+  user_id: string | null;
+  device_id?: string | null;
+  rating: number;
+  comment: string | null;
+  display_name: string | null;
+  app_version: string | null;
+  platform: string | null;
+  is_featured: boolean;
+  status: "NEW" | "APPROVED" | "REJECTED" | "ARCHIVED";
+  admin_notes: string | null;
+  created_at: number;
+  updated_at: number;
 }

@@ -299,4 +299,59 @@ describe("Phase 8.5 — Presets & Bulk Operations", () => {
       expect(a3?.status).not.toBe("archived");
     });
   });
+
+  describe("4. PRO Feature: Open Tab Active URL Preservation in Presets", () => {
+    it("creates a Preset containing active URLs for open tabs", () => {
+      const preset = store.createPreset("PRO Research Session", [
+        { groupId: "grp_1", accountId: "acc_1", url: "https://google.com/search?q=account+manager" },
+        { groupId: "grp_2", accountId: "acc_3", url: "https://canva.com/folder/projects" },
+        { groupId: "grp_3", accountId: "acc_5" }, // Account without specific url
+      ]);
+
+      expect(preset).toBeDefined();
+      expect(preset.items).toHaveLength(3);
+      expect(preset.items[0].url).toBe("https://google.com/search?q=account+manager");
+      expect(preset.items[1].url).toBe("https://canva.com/folder/projects");
+      expect(preset.items[2].url).toBeUndefined();
+
+      // Read back from store
+      const retrieved = store.getPreset(preset.id);
+      expect(retrieved?.items[0].url).toBe("https://google.com/search?q=account+manager");
+      expect(retrieved?.items[1].url).toBe("https://canva.com/folder/projects");
+      expect(retrieved?.items[2].url).toBeUndefined();
+    });
+
+    it("updates Preset items and preserves updated active tab URLs", () => {
+      const created = store.createPreset("Initial Set", [
+        { groupId: "grp_1", accountId: "acc_1" },
+      ]);
+      expect(created.items[0].url).toBeUndefined();
+
+      const updated = store.updatePreset(created.id, {
+        items: [
+          { groupId: "grp_1", accountId: "acc_1", url: "https://mail.google.com/inbox" },
+          { groupId: "grp_2", accountId: "acc_4", url: "https://canva.com/design/new" },
+        ],
+      });
+
+      expect(updated.items).toHaveLength(2);
+      expect(updated.items[0].url).toBe("https://mail.google.com/inbox");
+      expect(updated.items[1].url).toBe("https://canva.com/design/new");
+    });
+
+    it("addAccountsToPreset adds items while preserving custom active tab URLs", () => {
+      const created = store.createPreset("Append Set", [
+        { groupId: "grp_1", accountId: "acc_1" },
+      ]);
+
+      const updated = store.addAccountsToPreset(created.id, [
+        { groupId: "grp_2", accountId: "acc_3", url: "https://canva.com/templates" },
+      ]);
+
+      expect(updated.items).toHaveLength(2);
+      expect(updated.items[0].url).toBeUndefined();
+      expect(updated.items[1].url).toBe("https://canva.com/templates");
+    });
+  });
 });
+

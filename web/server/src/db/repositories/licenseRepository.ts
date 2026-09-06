@@ -7,6 +7,7 @@ function toLicenseEntity(row: Record<string, any>): LicenseEntity {
     id: row.id,
     license_key_hash: row.license_key_hash,
     key_prefix: row.key_prefix,
+    license_key: row.license_key || null,
     user_id: row.user_id,
     plan_id: row.plan_id,
     license_type: row.license_type as LicenseType,
@@ -56,6 +57,7 @@ export class PostgresLicenseRepository {
     id: string;
     keyHash: string;
     keyPrefix: string;
+    rawKey?: string | null;
     user_id?: string | null;
     plan_id: string;
     license_type: LicenseType;
@@ -72,6 +74,8 @@ export class PostgresLicenseRepository {
       id: license.id,
       license_key_hash: license.keyHash,
       key_prefix: license.keyPrefix,
+      // Raw keys are returned once to the caller and must never be persisted.
+      license_key: null,
       user_id: license.user_id ?? null,
       plan_id: license.plan_id,
       license_type: license.license_type,
@@ -88,17 +92,18 @@ export class PostgresLicenseRepository {
 
     const sql = `
       INSERT INTO licenses (
-        id, license_key_hash, key_prefix, user_id, plan_id, license_type, billing_cycle,
+        id, license_key_hash, key_prefix, license_key, user_id, plan_id, license_type, billing_cycle,
         status, activation_limit, activated_devices, activated_at, starts_at, expires_at,
         created_at, updated_at, generation_batch_id
       )
-      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
       RETURNING *
     `;
     const res = await client.query(sql, [
       entity.id,
       entity.license_key_hash,
       entity.key_prefix,
+      entity.license_key,
       entity.user_id,
       entity.plan_id,
       entity.license_type,
@@ -251,7 +256,7 @@ export class PostgresLicenseRepository {
       params.push(filters.plan_id);
     }
     if (filters.search) {
-      whereClauses.push(`(l.key_prefix ILIKE $${paramIndex} OR u.email ILIKE $${paramIndex} OR l.id ILIKE $${paramIndex})`);
+      whereClauses.push(`(l.key_prefix ILIKE $${paramIndex} OR l.license_key ILIKE $${paramIndex} OR u.email ILIKE $${paramIndex} OR l.id ILIKE $${paramIndex})`);
       paramIndex++;
       params.push(`%${filters.search.trim()}%`);
     }
@@ -274,7 +279,7 @@ export class PostgresLicenseRepository {
 
     // Strictly excludes license_key_hash from SELECT
     const listRes = await client.query(`
-      SELECT l.id, l.key_prefix, l.user_id, l.plan_id, l.license_type, l.billing_cycle, l.status,
+      SELECT l.id, l.key_prefix, l.license_key, l.user_id, l.plan_id, l.license_type, l.billing_cycle, l.status,
              l.activation_limit, l.activated_devices, l.activated_at, l.starts_at, l.expires_at,
              l.created_at, l.updated_at, l.generation_batch_id,
              u.email as user_email, p.code as plan_code,
@@ -293,6 +298,7 @@ export class PostgresLicenseRepository {
     const rows = listRes.rows.map(r => ({
       id: r.id,
       key_prefix: r.key_prefix,
+      license_key: r.license_key || null,
       user_id: r.user_id,
       plan_id: r.plan_id,
       license_type: r.license_type,

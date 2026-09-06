@@ -8,7 +8,9 @@ import type {
   PortalOverviewDto,
   PortalReleasesDto,
   PublicPlanDto,
+  PublicTestimonialDto,
 } from "../../../../shared/api-types";
+export type { PublicTestimonialDto };
 
 export type WebSessionUser = {
   id: string;
@@ -81,4 +83,5 @@ export const api = {
   releases: () => request<PortalReleasesDto>("/api/v1/portal/releases"),
   plans: () => request<PublicPlanDto[]>("/api/v1/public/plans"),
   latestRelease: () => request<PortalLatestReleaseDto>("/api/v1/public/releases/latest"),
+  testimonials: () => request<PublicTestimonialDto[]>("/api/v1/public/testimonials"),
 };

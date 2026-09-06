@@ -124,4 +124,6 @@ contextBridge.exposeInMainWorld("api", {
   extensionsOpenPopup: (installId: string, anchorBounds?: any) => ipcRenderer.invoke("extensions:openPopup", installId, anchorBounds),
   extensionsClosePopup: () => ipcRenderer.invoke("extensions:closePopup"),
   extensionsSelectFolder: () => ipcRenderer.invoke("extensions:selectFolder"),
+  // Feedback & In-App Rating (Phase 15)
+  feedbackSubmit: (payload: { rating: number; comment?: string; display_name?: string }) => ipcRenderer.invoke("feedback:submit", payload),
 });

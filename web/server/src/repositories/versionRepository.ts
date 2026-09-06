@@ -73,4 +73,38 @@ export class VersionRepository {
     `).all(platform, architecture, channel) as any[];
     return rows.map(row => ({ ...row, mandatory: Boolean(row.mandatory) }));
   }
+
+  delete(id: string): boolean {
+    const info = this.db.prepare("DELETE FROM application_versions WHERE id = ?").run(id);
+    return info.changes > 0;
+  }
+
+  upsert(version: Omit<ApplicationVersionEntity, "created_at">): ApplicationVersionEntity {
+    const existing = this.db.prepare(
+      "SELECT id FROM application_versions WHERE version = ? AND platform = ? AND architecture = ? AND release_channel = ?"
+    ).get(version.version, version.platform, version.architecture, version.release_channel) as { id: string } | undefined;
+
+    if (existing) {
+      this.db.prepare(`
+        UPDATE application_versions
+        SET download_url = ?, package_hash = ?, package_size = ?, release_notes = ?, mandatory = ?, published_at = ?
+        WHERE id = ?
+      `).run(
+        version.download_url,
+        version.package_hash,
+        version.package_size,
+        version.release_notes,
+        version.mandatory ? 1 : 0,
+        version.published_at,
+        existing.id
+      );
+      return {
+        ...version,
+        id: existing.id,
+        created_at: Date.now(),
+      };
+    }
+
+    return this.create(version);
+  }
 }

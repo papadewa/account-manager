@@ -1,4 +1,5 @@
 import { Router, Request, Response, NextFunction } from "express";
+import crypto from "crypto";
 import { v4 as uuidv4 } from "uuid";
 import {
   ApiSuccessResponse,
@@ -14,7 +15,11 @@ import {
   PortalDeviceReleaseDto,
   LicenseType,
   BillingCycle,
+  ReleaseChannel,
+  UpdateManifest,
 } from "../../../../../shared/api-types.js";
+import { safeReleaseDownloadUrl } from "../../services/releaseUrlPolicy.js";
+import { compareSemver } from "../../routes/updates.routes.js";
 import { AppError } from "../../middleware/errorHandler.js";
 import { authenticateToken, requireAdmin, requireRole, generateToken } from "../../middleware/auth.js";
 import { createRateLimiter } from "../../middleware/rateLimiter.js";
@@ -424,6 +429,19 @@ export function createPostgresApiV1Routes(deps: PostgresRouteDependencies): Rout
     });
   });
 
+  webAuth.get("/admin-token", authenticateWebSession, async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const user = req.webAuth!.user;
+      if (user.role !== "ADMIN") {
+        throw new AppError(403, "FORBIDDEN", "Admin access required.");
+      }
+      const token = generateToken({ id: user.id, email: user.email, role: user.role, status: user.status });
+      res.json({ success: true, data: { token } });
+    } catch (error) {
+      next(error);
+    }
+  });
+
   webAuth.post("/logout", async (req: Request, res: Response, next: NextFunction) => {
     const rawToken = readCookie(req);
     if (!rawToken) {
@@ -555,7 +573,61 @@ export function createPostgresApiV1Routes(deps: PostgresRouteDependencies): Rout
       res.json({ success: true, data });
     } catch (err) { next(err); }
   });
+
+  pub.get("/testimonials", async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const limit = typeof req.query.limit === "string" ? Math.min(20, Math.max(1, parseInt(req.query.limit, 10) || 6)) : 6;
+      const { rows } = await deps.postgres.query(
+        `SELECT id, rating, comment, display_name, EXTRACT(EPOCH FROM created_at) * 1000 AS created_at
+         FROM feedbacks
+         WHERE is_featured = TRUE AND status = 'APPROVED'
+         ORDER BY created_at DESC
+         LIMIT $1`,
+        [limit]
+      );
+      const data = rows.map((r: any) => ({
+        id: r.id,
+        rating: r.rating,
+        comment: r.comment || "Sangat puas dengan fitur Account Manager.",
+        display_name: r.display_name || "Pengguna Terverifikasi",
+        created_at: Math.round(Number(r.created_at)),
+      }));
+      res.setHeader("Cache-Control", "public, max-age=60, stale-while-revalidate=120");
+      res.json({ success: true, data });
+    } catch (err) { next(err); }
+  });
+
   router.use("/public", pub);
+
+  const fbRouter = Router();
+  fbRouter.post("/", async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const { rating, comment, display_name } = req.body || {};
+      if (typeof rating !== "number" || rating < 1 || rating > 5) {
+        throw new AppError(400, "INVALID_RATING", "Rating harus berupa angka antara 1 dan 5.");
+      }
+      if (typeof comment === "string" && comment.length > 1000) {
+        throw new AppError(400, "COMMENT_TOO_LONG", "Komentar maksimal 1000 karakter.");
+      }
+      const appVersion = req.header("x-app-version") || (typeof req.body?.app_version === "string" ? req.body.app_version : "1.0.0");
+      const platform = typeof req.body?.platform === "string" ? req.body.platform : "win32";
+      const deviceId = req.header("x-device-id") || null;
+      const user = (req as any).user;
+      const id = `fb_${uuidv4().replace(/-/g, "").slice(0, 16)}`;
+
+      await deps.postgres.query(
+        `INSERT INTO feedbacks (id, user_id, device_id, rating, comment, display_name, app_version, platform, is_featured, status, created_at, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, FALSE, 'NEW', NOW(), NOW())`,
+        [id, user?.id || null, deviceId, Math.round(rating), comment?.trim() || null, display_name?.trim() || user?.display_name || null, appVersion, platform]
+      );
+
+      res.status(201).json({
+        success: true,
+        data: { id, message: "Terima kasih banyak atas penilaian dan masukan Anda!" },
+      });
+    } catch (err) { next(err); }
+  });
+  router.use("/feedback", fbRouter);
 
   // ==========================================
   // 6. USERS
@@ -1000,12 +1072,76 @@ export function createPostgresApiV1Routes(deps: PostgresRouteDependencies): Rout
 
   versions.post("/", authenticateToken, requireAdmin, async (req: Request, res: Response, next: NextFunction) => {
     try {
-      const entity = await deps.versionRepo.create({
+      const { version, platform, architecture, release_channel, download_url, release_notes, mandatory, signature, signing_key_id, signature_algorithm } = req.body;
+      if (!version || !download_url) {
+        throw new AppError(400, "MISSING_REQUIRED_FIELDS", "version and download_url are required.");
+      }
+      const safeDownloadUrl = safeReleaseDownloadUrl(String(download_url));
+      if (!safeDownloadUrl) {
+        throw new AppError(400, "INVALID_DOWNLOAD_URL", "Release download URL must use the configured HTTPS release origin.");
+      }
+
+      let package_hash = req.body.package_hash ? String(req.body.package_hash).trim().toLowerCase() : "";
+      let package_size = req.body.package_size ? Number(req.body.package_size) : 0;
+
+      if (!package_hash) {
+        try {
+          const fetchRes = await fetch(safeDownloadUrl);
+          if (!fetchRes.ok) {
+            throw new AppError(400, "REMOTE_FILE_UNAVAILABLE", `Failed to access file at download_url: HTTP ${fetchRes.status}`);
+          }
+          const buf = Buffer.from(await fetchRes.arrayBuffer());
+          package_size = buf.length;
+          package_hash = crypto.createHash("sha256").update(buf).digest("hex");
+        } catch (fetchErr: any) {
+          if (fetchErr instanceof AppError) throw fetchErr;
+          throw new AppError(400, "FETCH_FILE_FAILED", `Could not verify remote file: ${fetchErr?.message || fetchErr}`);
+        }
+      }
+
+      const entity = await deps.versionRepo.upsert({
         id: `ver_${uuidv4().replace(/-/g, "").slice(0, 16)}`,
-        ...req.body,
+        version: String(version).trim(),
+        platform: platform || "win32",
+        architecture: architecture || "x64",
+        release_channel: (release_channel || "STABLE").toUpperCase() as ReleaseChannel,
+        download_url: safeDownloadUrl,
+        package_hash,
+        package_size,
+        release_notes: release_notes || "Release updates and improvements.",
+        mandatory: Boolean(mandatory),
+        signature: signature || null,
+        signing_key_id: signing_key_id || null,
+        signature_algorithm: signature_algorithm || null,
         published_at: req.body.published_at || Date.now(),
       });
+
+      await deps.auditRepo.log({
+        admin_user_id: req.user!.id,
+        action: "PUBLISH_RELEASE",
+        target_type: "RELEASE",
+        target_id: entity.id,
+        metadata: { version: entity.version, download_url: entity.download_url, package_hash: entity.package_hash, package_size: entity.package_size },
+      });
+
       res.status(201).json({ success: true, data: entity });
+    } catch (err) { next(err); }
+  });
+
+  versions.delete("/:id", authenticateToken, requireAdmin, async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const deleted = await deps.versionRepo.delete(String(req.params.id));
+      if (!deleted) throw new AppError(404, "VERSION_NOT_FOUND", "Version record not found.");
+
+      await deps.auditRepo.log({
+        admin_user_id: req.user!.id,
+        action: "DELETE_RELEASE",
+        target_type: "RELEASE",
+        target_id: String(req.params.id),
+        metadata: { id: String(req.params.id) },
+      });
+
+      res.json({ success: true, message: "Release deleted successfully." });
     } catch (err) { next(err); }
   });
 
@@ -1013,7 +1149,8 @@ export function createPostgresApiV1Routes(deps: PostgresRouteDependencies): Rout
     try {
       const platform = String(req.query.platform || "win32");
       const architecture = String(req.query.architecture || "x64");
-      const latest = await deps.versionRepo.findLatest(platform, architecture);
+      const channel = String(req.query.channel || "STABLE").toUpperCase() as ReleaseChannel;
+      const latest = await deps.versionRepo.findLatest(platform, architecture, channel);
       if (!latest) throw new AppError(404, "VERSION_NOT_FOUND", "No released version found.");
       res.json({ success: true, data: latest });
     } catch (err) { next(err); }
@@ -1023,24 +1160,55 @@ export function createPostgresApiV1Routes(deps: PostgresRouteDependencies): Rout
   const updates = Router();
   updates.get("/check", async (req: Request, res: Response, next: NextFunction) => {
     try {
-      const currentVersion = String(req.query.current_version || "1.0.0");
+      const currentVersion = String(req.query.version || req.query.current_version || "1.0.0");
       const platform = String(req.query.platform || "win32");
       const architecture = String(req.query.architecture || "x64");
-      const latest = await deps.versionRepo.findLatest(platform, architecture);
+      const channel = String(req.query.channel || "STABLE").toUpperCase() as ReleaseChannel;
+      const latest = await deps.versionRepo.findLatest(platform, architecture, channel);
 
       if (!latest) {
-        return res.json({ success: true, data: { update_available: false, current_version: currentVersion, latest_version: null } });
+        const manifest: UpdateManifest = {
+          update_available: false,
+          current_version: currentVersion,
+          latest_version: currentVersion,
+          mandatory: false,
+          download_url: "",
+          package_hash: "",
+          release_notes: [],
+          published_at: Date.now(),
+        };
+        const response: ApiSuccessResponse<UpdateManifest> = {
+          success: true,
+          data: manifest,
+        };
+        return res.json(response);
       }
 
-      const updateAvailable = latest.version !== currentVersion;
-      res.json({
+      const safeDownloadUrl = safeReleaseDownloadUrl(latest.download_url);
+      const isNewer = compareSemver(latest.version, currentVersion) > 0 && safeDownloadUrl !== null;
+      const notesList = latest.release_notes
+        ? latest.release_notes.split("\n").filter(line => line.trim().length > 0)
+        : [];
+
+      const manifest: UpdateManifest = {
+        update_available: isNewer,
+        current_version: currentVersion,
+        latest_version: latest.version,
+        mandatory: latest.mandatory,
+        download_url: safeDownloadUrl || "",
+        package_hash: latest.package_hash,
+        release_notes: notesList,
+        published_at: latest.published_at,
+        signature: latest.signature,
+        signing_key_id: latest.signing_key_id,
+        signature_algorithm: latest.signature_algorithm,
+      };
+
+      const response: ApiSuccessResponse<UpdateManifest> = {
         success: true,
-        data: {
-          update_available: updateAvailable,
-          current_version: currentVersion,
-          latest_version: updateAvailable ? latest : null,
-        },
-      });
+        data: manifest,
+      };
+      res.json(response);
     } catch (err) { next(err); }
   });
   router.use("/updates", updates);
@@ -1056,6 +1224,14 @@ export function createPostgresApiV1Routes(deps: PostgresRouteDependencies): Rout
     try {
       res.setHeader("Cache-Control", "no-store");
       const data = await deps.pricingService.adminView();
+      res.json({ success: true, data });
+    } catch (err) { next(err); }
+  });
+
+  admin.put("/commerce/pricing", mutationLimiter, async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const data = await deps.pricingService.updatePrices(req.user!.id, req.body ?? {});
+      res.setHeader("Cache-Control", "no-store");
       res.json({ success: true, data });
     } catch (err) { next(err); }
   });
@@ -1128,9 +1304,9 @@ export function createPostgresApiV1Routes(deps: PostgresRouteDependencies): Rout
 
   admin.get("/license-inventory/summary", async (_req: Request, res: Response, next: NextFunction) => {
     try {
-      const data = await deps.allocationsRepo.summary();
+      const products = await deps.allocationsRepo.summary();
       res.setHeader("Cache-Control", "no-store");
-      res.json({ success: true, data });
+      res.json({ success: true, data: { products } });
     } catch (err) { next(err); }
   });
 
@@ -1354,12 +1530,13 @@ export function createPostgresApiV1Routes(deps: PostgresRouteDependencies): Rout
   admin.patch("/users/:id/role", async (req: Request, res: Response, next: NextFunction) => {
     try {
       const { role } = req.body;
-      if (!["USER", "ADMIN"].includes(role)) {
-        throw new AppError(400, "INVALID_ROLE", "Role must be USER or ADMIN.");
+      const user = await deps.userRepo.findById(String(req.params.id));
+      if (!user) throw new AppError(404, "USER_NOT_FOUND", "User not found.");
+      if (role !== "ADMIN") {
+        throw new AppError(403, "ADMIN_ROLE_PROTECTED", "Admin access can only be removed directly in the database.");
       }
-      await deps.userRepo.updateRole(String(req.params.id), role);
-      const updated = await deps.userRepo.findById(String(req.params.id));
-      if (!updated) throw new AppError(404, "USER_NOT_FOUND", "User not found.");
+      if (user.role !== "ADMIN") await deps.userRepo.updateRole(user.id, "ADMIN");
+      const updated = await deps.userRepo.findById(user.id);
       res.json({ success: true, data: updated });
     } catch (err) { next(err); }
   });
@@ -1391,6 +1568,7 @@ export function createPostgresApiV1Routes(deps: PostgresRouteDependencies): Rout
         id: `lic_${uuidv4().replace(/-/g, "").slice(0, 16)}`,
         keyHash,
         keyPrefix,
+        rawKey,
         user_id: user_id || null,
         plan_id,
         license_type: license_type as LicenseType,
@@ -1400,6 +1578,60 @@ export function createPostgresApiV1Routes(deps: PostgresRouteDependencies): Rout
       });
 
       res.status(201).json({ success: true, data: { ...safeLicenseDto(license), raw_key: rawKey } });
+    } catch (err) { next(err); }
+  });
+
+  admin.post("/licenses/generate", mutationLimiter, async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      if (String(req.body?.plan_code || "PRO").toUpperCase() !== "PRO") {
+        throw new AppError(400, "INVALID_INVENTORY_PRODUCT", "Only PRO inventory can be generated.");
+      }
+      const type = String(req.body?.license_type || "").toUpperCase();
+      const cycle = String(req.body?.billing_cycle || "").toUpperCase();
+      const product = type === "LIFETIME" ? "PRO_LIFETIME"
+        : cycle === "MONTHLY" ? "PRO_MONTHLY"
+          : cycle === "YEARLY" ? "PRO_YEARLY" : "";
+      const generated = await deps.inventoryService.generateBatch({
+        adminUserId: req.user!.id, product, quantity: 1,
+        activationLimit: req.body?.activation_limit, salesChannelCode: req.body?.sales_channel_code,
+      });
+      const item = generated.keys[0];
+      const batch = generated.batch;
+      res.setHeader("Cache-Control", "no-store");
+      res.json({
+        success: true,
+        data: {
+          license_id: item.license_id,
+          raw_key: item.raw_key,
+          key_prefix: item.key_prefix,
+          plan_code: "PRO",
+          license_type: batch.license_type,
+          billing_cycle: batch.billing_cycle,
+          activation_limit: batch.activation_limit,
+          status: "INACTIVE",
+          batch_id: batch.id,
+          warning: generated.warning,
+        },
+      });
+    } catch (err) { next(err); }
+  });
+
+  admin.get("/licenses/:id", async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const license = await deps.licenseRepo.findById(String(req.params.id));
+      if (!license) throw new AppError(404, "LICENSE_NOT_FOUND", "License not found.");
+      const plan = await deps.planRepo.findById(license.plan_id);
+      const user = license.user_id ? await deps.userRepo.findById(license.user_id) : null;
+      const devices = await deps.deviceRepo.findByLicenseId(license.id);
+      res.json({
+        success: true,
+        data: {
+          license: safeLicenseDto(license),
+          plan,
+          user,
+          devices,
+        },
+      });
     } catch (err) { next(err); }
   });
 
@@ -1414,6 +1646,40 @@ export function createPostgresApiV1Routes(deps: PostgresRouteDependencies): Rout
       const updated = await deps.licenseRepo.findById(String(req.params.id));
       if (!updated) throw new AppError(404, "LICENSE_NOT_FOUND", "License not found.");
       res.json({ success: true, data: safeLicenseDto(updated) });
+    } catch (err) { next(err); }
+  });
+
+  admin.post("/licenses/:id/revoke", async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const license = await deps.licenseRepo.findById(String(req.params.id));
+      if (!license) throw new AppError(404, "LICENSE_NOT_FOUND", "License not found.");
+      await deps.licenseRepo.updateStatus(license.id, "REVOKED");
+      const updated = (await deps.licenseRepo.findById(license.id))!;
+      await deps.auditRepo.log({
+        admin_user_id: req.user!.id,
+        action: "REVOKE_LICENSE",
+        target_type: "LICENSE",
+        target_id: license.id,
+        metadata: { key_prefix: license.key_prefix, previous_status: license.status },
+      });
+      res.json({ success: true, data: safeLicenseDto(updated) });
+    } catch (err) { next(err); }
+  });
+
+  admin.post("/licenses/:id/restore", async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const license = await deps.licenseRepo.findById(String(req.params.id));
+      if (!license) throw new AppError(404, "LICENSE_NOT_FOUND", "License not found.");
+      const restored = await deps.licenseRepo.restoreLicense(license.id);
+      if (!restored) throw new AppError(404, "LICENSE_NOT_FOUND", "License not found.");
+      await deps.auditRepo.log({
+        admin_user_id: req.user!.id,
+        action: "RESTORE_LICENSE",
+        target_type: "LICENSE",
+        target_id: license.id,
+        metadata: { key_prefix: license.key_prefix, new_status: restored.status },
+      });
+      res.json({ success: true, data: safeLicenseDto(restored) });
     } catch (err) { next(err); }
   });
 
@@ -1511,6 +1777,139 @@ export function createPostgresApiV1Routes(deps: PostgresRouteDependencies): Rout
     try {
       const updated = await deps.commerceRepo.updatePromotion(String(req.params.id), req.body);
       if (!updated) throw new AppError(404, "PROMOTION_NOT_FOUND", "Promotion not found.");
+      res.json({ success: true, data: updated });
+    } catch (err) { next(err); }
+  });
+
+  admin.get("/feedbacks", async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const rating = req.query.rating ? parseInt(req.query.rating as string, 10) : undefined;
+      const status = typeof req.query.status === "string" ? req.query.status : undefined;
+      const is_featured = req.query.is_featured !== undefined ? req.query.is_featured === "true" : undefined;
+      const limit = req.query.limit ? parseInt(req.query.limit as string, 10) : 50;
+      const offset = req.query.offset ? parseInt(req.query.offset as string, 10) : 0;
+
+      const conditions: string[] = [];
+      const params: any[] = [];
+      let idx = 1;
+
+      if (rating !== undefined && rating >= 1 && rating <= 5) {
+        conditions.push(`rating = $${idx++}`);
+        params.push(rating);
+      }
+      if (status) {
+        conditions.push(`status = $${idx++}`);
+        params.push(status);
+      }
+      if (is_featured !== undefined) {
+        conditions.push(`is_featured = $${idx++}`);
+        params.push(is_featured);
+      }
+
+      const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";
+
+      const countRes = await deps.postgres.query(
+        `SELECT COUNT(*) as total, AVG(rating) as avg_rating FROM feedbacks ${whereClause}`,
+        params
+      );
+
+      const itemsRes = await deps.postgres.query(
+        `SELECT id, user_id, device_id, rating, comment, display_name, app_version, platform,
+                is_featured, status, admin_notes,
+                EXTRACT(EPOCH FROM created_at) * 1000 AS created_at,
+                EXTRACT(EPOCH FROM updated_at) * 1000 AS updated_at
+         FROM feedbacks
+         ${whereClause}
+         ORDER BY created_at DESC
+         LIMIT $${idx++} OFFSET $${idx++}`,
+        [...params, limit, offset]
+      );
+
+      const total = parseInt(countRes.rows[0]?.total || "0", 10);
+      const avgRating = countRes.rows[0]?.avg_rating ? Math.round(Number(countRes.rows[0].avg_rating) * 10) / 10 : 5.0;
+
+      const items = itemsRes.rows.map((r: any) => ({
+        id: r.id,
+        user_id: r.user_id,
+        device_id: r.device_id,
+        rating: r.rating,
+        comment: r.comment,
+        display_name: r.display_name,
+        app_version: r.app_version,
+        platform: r.platform,
+        is_featured: Boolean(r.is_featured),
+        status: r.status,
+        admin_notes: r.admin_notes,
+        created_at: Math.round(Number(r.created_at)),
+        updated_at: Math.round(Number(r.updated_at)),
+      }));
+
+      res.json({ success: true, data: { items, total, averageRating: avgRating } });
+    } catch (err) { next(err); }
+  });
+
+  admin.patch("/feedbacks/:id", async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const id = String(req.params.id);
+      const { is_featured, status, admin_notes } = req.body || {};
+
+      const updates: string[] = ["updated_at = NOW()"];
+      const params: any[] = [id];
+      let idx = 2;
+
+      if (typeof is_featured === "boolean") {
+        updates.push(`is_featured = $${idx++}`);
+        params.push(is_featured);
+      }
+      if (typeof status === "string") {
+        updates.push(`status = $${idx++}`);
+        params.push(status);
+      }
+      if (typeof admin_notes === "string") {
+        updates.push(`admin_notes = $${idx++}`);
+        params.push(admin_notes);
+      }
+
+      const query = `
+        UPDATE feedbacks
+        SET ${updates.join(", ")}
+        WHERE id = $1
+        RETURNING id, user_id, device_id, rating, comment, display_name, app_version, platform,
+                  is_featured, status, admin_notes,
+                  EXTRACT(EPOCH FROM created_at) * 1000 AS created_at,
+                  EXTRACT(EPOCH FROM updated_at) * 1000 AS updated_at
+      `;
+
+      const { rows } = await deps.postgres.query(query, params);
+      if (rows.length === 0) {
+        throw new AppError(404, "FEEDBACK_NOT_FOUND", "Ulasan tidak ditemukan.");
+      }
+
+      const r = rows[0];
+      const updated = {
+        id: r.id,
+        user_id: r.user_id,
+        device_id: r.device_id,
+        rating: r.rating,
+        comment: r.comment,
+        display_name: r.display_name,
+        app_version: r.app_version,
+        platform: r.platform,
+        is_featured: Boolean(r.is_featured),
+        status: r.status,
+        admin_notes: r.admin_notes,
+        created_at: Math.round(Number(r.created_at)),
+        updated_at: Math.round(Number(r.updated_at)),
+      };
+
+      await deps.auditRepo.log({
+        admin_user_id: req.user!.id,
+        action: "UPDATE_FEEDBACK",
+        target_type: "feedback",
+        target_id: id,
+        metadata: { is_featured, status, admin_notes },
+      });
+
       res.json({ success: true, data: updated });
     } catch (err) { next(err); }
   });

@@ -60,6 +60,7 @@ export function runMigrations(db: Database.Database): { applied: string[]; total
         id TEXT PRIMARY KEY,
         license_key_hash TEXT NOT NULL UNIQUE,
         key_prefix TEXT NOT NULL,
+        license_key TEXT,
         user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
         plan_id TEXT NOT NULL REFERENCES plans(id) ON DELETE RESTRICT,
         license_type TEXT NOT NULL DEFAULT 'FREE' CHECK(license_type IN ('FREE', 'SUBSCRIPTION', 'LIFETIME')),
@@ -192,6 +193,7 @@ export function runMigrations(db: Database.Database): { applied: string[]; total
             id TEXT PRIMARY KEY,
             license_key_hash TEXT NOT NULL UNIQUE,
             key_prefix TEXT NOT NULL,
+            license_key TEXT,
             user_id TEXT REFERENCES users(id) ON DELETE CASCADE,
             plan_id TEXT NOT NULL REFERENCES plans(id) ON DELETE RESTRICT,
             license_type TEXT NOT NULL DEFAULT 'FREE' CHECK(license_type IN ('FREE', 'SUBSCRIPTION', 'LIFETIME')),
@@ -489,6 +491,76 @@ export function runMigrations(db: Database.Database): { applied: string[]; total
     applied.push(migration008Name);
   }
 
+  // Phase 15: Feedbacks and Testimonials
+  const migration009Name = "009_feedbacks_and_testimonials";
+  const feedbackCoreReady = ["users", "plans", "licenses"].every(table =>
+    Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(table))
+  );
+  if (feedbackCoreReady && !appliedSet.has(migration009Name) && !applied.includes(migration009Name)) {
+    db.transaction(() => {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS feedbacks (
+          id TEXT PRIMARY KEY,
+          user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+          device_id TEXT,
+          rating INTEGER NOT NULL CHECK(rating BETWEEN 1 AND 5),
+          comment TEXT CHECK(comment IS NULL OR length(comment) <= 1000),
+          display_name TEXT CHECK(display_name IS NULL OR length(display_name) <= 100),
+          app_version TEXT,
+          platform TEXT,
+          is_featured INTEGER NOT NULL DEFAULT 0 CHECK(is_featured IN (0, 1)),
+          status TEXT NOT NULL DEFAULT 'NEW' CHECK(status IN ('NEW', 'APPROVED', 'REJECTED', 'ARCHIVED')),
+          admin_notes TEXT,
+          created_at INTEGER NOT NULL,
+          updated_at INTEGER NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_feedbacks_featured ON feedbacks(is_featured, created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_feedbacks_rating ON feedbacks(rating);
+      `);
+      const now = Date.now();
+      db.prepare("INSERT INTO migrations (name, applied_at) VALUES (?, ?)").run(migration009Name, now);
+    }).immediate();
+    applied.push(migration009Name);
+  }
+
+  const migration010Name = "010_editable_commerce_prices";
+  if (commerceReady && !appliedSet.has(migration010Name) && !applied.includes(migration010Name)) {
+    db.transaction(() => {
+      db.exec(`
+        CREATE TABLE commerce_product_prices (
+          product_code TEXT PRIMARY KEY CHECK(product_code IN ('PRO_MONTHLY', 'PRO_YEARLY', 'PRO_LIFETIME')),
+          standard_price INTEGER NOT NULL CHECK(typeof(standard_price) = 'integer' AND standard_price > 0 AND standard_price <= 1000000000),
+          founder_price INTEGER NOT NULL CHECK(typeof(founder_price) = 'integer' AND founder_price > 0 AND founder_price <= standard_price),
+          revision INTEGER NOT NULL DEFAULT 0 CHECK(typeof(revision) = 'integer' AND revision >= 0),
+          updated_at INTEGER NOT NULL
+        );
+      `);
+      const now = Date.now();
+      const insert = db.prepare("INSERT INTO commerce_product_prices (product_code, standard_price, founder_price, revision, updated_at) VALUES (?, ?, ?, 0, ?)");
+      insert.run("PRO_MONTHLY", 19900, 15900, now);
+      insert.run("PRO_YEARLY", 89900, 79900, now);
+      insert.run("PRO_LIFETIME", 149900, 129900, now);
+      db.prepare("INSERT INTO migrations (name, applied_at) VALUES (?, ?)").run(migration010Name, now);
+    }).immediate();
+    applied.push(migration010Name);
+  }
+
+  const migration011Name = "011_license_key_column";
+  if (!appliedSet.has(migration011Name) && !applied.includes(migration011Name)) {
+    db.transaction(() => {
+      const licensesExists = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'licenses'").get();
+      if (licensesExists) {
+        const tableInfo = db.prepare("PRAGMA table_info(licenses)").all() as { name: string }[];
+        if (!tableInfo.some(c => c.name === "license_key")) {
+          db.exec("ALTER TABLE licenses ADD COLUMN license_key TEXT;");
+        }
+      }
+      db.prepare("INSERT INTO migrations (name, applied_at) VALUES (?, ?)").run(migration011Name, Date.now());
+    }).immediate();
+    applied.push(migration011Name);
+  }
+
   return { applied, total: appliedSet.size + applied.length };
 }
 
@@ -535,6 +607,8 @@ export function seedDefaultPlans(db: Database.Database): void {
 
 export function rollbackAll(db: Database.Database): void {
   const tables = [
+    "feedbacks",
+    "commerce_product_prices",
     "license_allocations",
     "license_batches",
     "sales_channels",

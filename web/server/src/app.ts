@@ -30,6 +30,8 @@ import { createAdminRoutes } from "./routes/admin.routes.js";
 import { createWebAuthRoutes } from "./routes/webAuth.routes.js";
 import { createPortalRoutes } from "./routes/portal.routes.js";
 import { createPublicRoutes } from "./routes/public.routes.js";
+import { createFeedbackRoutes } from "./routes/feedback.routes.js";
+import { FeedbackRepository } from "./repositories/feedbackRepository.js";
 import { errorHandler, AppError } from "./middleware/errorHandler.js";
 import { createRateLimiter } from "./middleware/rateLimiter.js";
 import { GoogleWebAuthProvider } from "./services/googleWebAuthService.js";
@@ -262,6 +264,7 @@ export function createApp(options: CreateAppOptions): Express {
       deviceService,
       portalService,
       licenseClaimService,
+      feedbackRepo: new FeedbackRepository(db),
     };
   }
 
@@ -377,13 +380,14 @@ export function createApp(options: CreateAppOptions): Express {
     const apiV1 = createPostgresApiV1Routes(app.locals._pgServices);
     app.use("/api/v1", apiV1);
   } else {
-    const { db, userRepo, planRepo, licenseRepo, deviceRepo, versionRepo, auditRepo, commerceRepo, notificationRepo, webSessionRepo, webOAuthStateRepo, deviceService, portalService, licenseClaimService } = app.locals._sqliteServices;
+    const { db, userRepo, planRepo, licenseRepo, deviceRepo, versionRepo, auditRepo, commerceRepo, notificationRepo, webSessionRepo, webOAuthStateRepo, deviceService, portalService, licenseClaimService, feedbackRepo } = app.locals._sqliteServices;
     const apiV1 = express.Router();
     apiV1.use("/health", createHealthRoutes());
     apiV1.use("/auth", createAuthRoutes(userRepo));
     apiV1.use("/web-auth", createWebAuthRoutes(db, userRepo, webSessionRepo, webOAuthStateRepo, options.googleWebAuthProvider));
     apiV1.use("/portal", createPortalRoutes(userRepo, webSessionRepo, portalService, deviceService, licenseClaimService));
-    apiV1.use("/public", createPublicRoutes(portalService, new CommercePricingService(db)));
+    apiV1.use("/public", createPublicRoutes(portalService, new CommercePricingService(db), feedbackRepo));
+    apiV1.use("/feedback", createFeedbackRoutes(feedbackRepo));
     apiV1.use("/users", createUsersRoutes(userRepo));
     apiV1.use("/plans", createPlansRoutes(planRepo));
     apiV1.use("/licenses", createLicensesRoutes(licenseRepo, planRepo, deviceRepo, userRepo, db));

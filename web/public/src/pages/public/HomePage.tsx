@@ -1,7 +1,7 @@
-import { ArrowRight, Check, Download, Laptop, Server, ShieldCheck } from "lucide-react";
-import { useCallback } from "react";
+import { ArrowRight, Check, Download, Laptop, Server, ShieldCheck, Star } from "lucide-react";
+import { useCallback, useState, useEffect } from "react";
 import { Link } from "../../app/router";
-import { api } from "../../api/client";
+import { api, type PublicTestimonialDto } from "../../api/client";
 import { useApiData } from "../../hooks/useApiData";
 import { usePageMeta } from "../../hooks/usePageMeta";
 import { homeContent as copy } from "../../content/homeContent";
@@ -14,6 +14,18 @@ import "../../marketing.css";
 
 export function HomePage() {
   usePageMeta("Home", copy.hero.description);
+  const [testimonials, setTestimonials] = useState<PublicTestimonialDto[]>([]);
+
+  useEffect(() => {
+    let active = true;
+    if (typeof api.testimonials === "function") {
+      api.testimonials().then(res => {
+        if (active && Array.isArray(res)) setTestimonials(res);
+      }).catch(() => {});
+    }
+    return () => { active = false; };
+  }, []);
+
   const loader = useCallback(() => api.plans(), []);
   const { data, loading, error, retry } = useApiData(loader);
   // Suppress stale values during retry/failure. Marketing never supplies fallback prices.
@@ -88,8 +100,29 @@ export function HomePage() {
       <ul className="product-proof-list">{copy.proof.items.map(text => <li key={text}><Check size={16} aria-hidden="true" />{text}</li>)}</ul>
     </section>
 
-    {/* Deliberately inactive. Genuine, consented proof is a prerequisite for publishing. */}
-    <section data-section="social" hidden><h2>{copy.social.heading}</h2><p>{copy.social.description}</p><MarketingVisual id="SOCIAL_PROOF" /></section>
+    {/* Inactive when no testimonials. Genuine, consented proof is displayed when featured reviews exist. */}
+    <section className="section narrative-section" data-section="social" hidden={testimonials.length === 0}>
+      <header className="narrative-heading">
+        <h2>{copy.social.heading}</h2>
+        <p>{copy.social.description}</p>
+      </header>
+      {testimonials.length > 0 && (
+        <div className="testimonials-grid">
+          {testimonials.map(item => (
+            <div key={item.id} className="testimonial-card">
+              <div className="testimonial-stars">
+                {Array.from({ length: item.rating }).map((_, i) => (
+                  <Star key={i} size={16} fill="#f59e0b" />
+                ))}
+              </div>
+              <p>"{item.comment}"</p>
+              <div className="testimonial-author">— {item.display_name}</div>
+            </div>
+          ))}
+        </div>
+      )}
+      <MarketingVisual id="SOCIAL_PROOF" />
+    </section>
 
     <section className="section narrative-section faq-section" data-section="faq">
       <header className="narrative-heading"><span className="eyebrow">{copy.faq.eyebrow}</span><h2>{copy.faq.heading}</h2></header>

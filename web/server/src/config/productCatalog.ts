@@ -3,9 +3,9 @@ import type { CommerceProductCode } from "../../../../shared/api-types.js";
 // Locked Phase 13D prices: integer Rupiah. Founder is a price, never a license type.
 export const PUBLIC_PRO_DEVICE_LIMIT = 2;
 export const PRODUCT_CATALOG = [
-  { product_code: "PRO_MONTHLY", name: "PRO Monthly", plan: "PRO", license_type: "SUBSCRIPTION", billing_cycle: "MONTHLY", standard_price: 19900, founder_price: 15900, activation_limit: PUBLIC_PRO_DEVICE_LIMIT, status: "ACTIVE", display_order: 1 },
-  { product_code: "PRO_YEARLY", name: "PRO Yearly", plan: "PRO", license_type: "SUBSCRIPTION", billing_cycle: "YEARLY", standard_price: 89900, founder_price: 79900, activation_limit: PUBLIC_PRO_DEVICE_LIMIT, status: "ACTIVE", display_order: 2 },
-  { product_code: "PRO_LIFETIME", name: "PRO Lifetime", plan: "PRO", license_type: "LIFETIME", billing_cycle: null, standard_price: 149900, founder_price: 129900, activation_limit: PUBLIC_PRO_DEVICE_LIMIT, status: "ACTIVE", display_order: 3 },
+  { product_code: "PRO_MONTHLY", name: "PRO Monthly", plan: "PRO", license_type: "SUBSCRIPTION", billing_cycle: "MONTHLY", standard_price: 30000, founder_price: 19900, activation_limit: PUBLIC_PRO_DEVICE_LIMIT, status: "ACTIVE", display_order: 1 },
+  { product_code: "PRO_YEARLY", name: "PRO Yearly", plan: "PRO", license_type: "SUBSCRIPTION", billing_cycle: "YEARLY", standard_price: 100000, founder_price: 89900, activation_limit: PUBLIC_PRO_DEVICE_LIMIT, status: "ACTIVE", display_order: 2 },
+  { product_code: "PRO_LIFETIME", name: "PRO Lifetime", plan: "PRO", license_type: "LIFETIME", billing_cycle: null, standard_price: 349900, founder_price: 229900, activation_limit: PUBLIC_PRO_DEVICE_LIMIT, status: "ACTIVE", display_order: 3 },
 ] as const;
 
 export function findProduct(code: unknown) {

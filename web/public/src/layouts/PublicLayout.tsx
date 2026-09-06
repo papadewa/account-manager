@@ -3,6 +3,7 @@ import { type ReactNode, useEffect, useState } from "react";
 import { useAuth } from "../app/AuthContext";
 import { Link, useRouter } from "../app/router";
 import { Brand } from "../components/Brand";
+import { GoldenConnection } from "../components/ObsidianVisual";
 
 const links = [["/", "Home"], ["/features", "Features"], ["/pricing", "Pricing"], ["/download", "Download"]] as const;
 
@@ -25,6 +26,7 @@ export function PublicLayout({ children }: { children: ReactNode }) {
     </header>
     <main>{children}</main>
     <footer className="public-footer">
+      <GoldenConnection className="footer-connection" />
       <div><Brand /><p>Kelola banyak akun dengan ruang kerja desktop yang tetap rapi dan terisolasi.</p></div>
       <nav aria-label="Navigasi footer">{links.slice(1).map(([to, label]) => <Link key={to} to={to}>{label}</Link>)}</nav>
       <small>© 2026 Account Manager. Data workspace tetap berada di perangkat Anda.</small>

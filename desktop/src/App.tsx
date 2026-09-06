@@ -51,7 +51,8 @@ import {
   Archive,
   ShieldAlert,
   MoreVertical,
-  Puzzle
+  Puzzle,
+  Star
 } from "lucide-react";
 import appIconImg from "./assets/app_icon.png";
 import logoFolderImg from "./assets/logo_folder_transparent.png";
@@ -59,6 +60,7 @@ import logoBadgeImg from "./assets/logo_badge.png";
 import { translations, type Language } from "./lib/translations";
 import { evaluateResourceEntitlement } from "../../shared/api-types";
 import { ManageExtensionsModal } from "./components/extensions/ManageExtensionsModal";
+import { FeedbackCard } from "./components/FeedbackCard";
 import type { ExtensionRecord } from "./types";
 
 function api(){ return isElectron() ? (window as any).api : (fallbackStore as any); }
@@ -166,7 +168,8 @@ export default function App(){
   const [showCreatePreset, setShowCreatePreset] = useState(false);
   const [editingPreset, setEditingPreset] = useState<Preset | null>(null);
   const [presetNameInput, setPresetNameInput] = useState("");
-  const [presetSelectedAccounts, setPresetSelectedAccounts] = useState<{ groupId: string; accountId: string }[]>([]);
+  const [presetSelectedAccounts, setPresetSelectedAccounts] = useState<{ groupId: string; accountId: string; url?: string }[]>([]);
+  const [showProUpgradeModal, setShowProUpgradeModal] = useState(false);
   const [showBulkDeletePreview, setShowBulkDeletePreview] = useState(false);
   const [showBulkClearSessionPreview, setShowBulkClearSessionPreview] = useState(false);
   const [showBulkAddToPreset, setShowBulkAddToPreset] = useState(false);
@@ -252,6 +255,32 @@ export default function App(){
   const [isActivatingLicense, setIsActivatingLicense] = useState(false);
   const [licenseFeedback, setLicenseFeedback] = useState<{ success: boolean; msg: string } | null>(null);
   const [deviceLimitReached, setDeviceLimitReached] = useState(false);
+
+  // In-App Rating & Feedback (Phase 15)
+  const [showFeedbackCard, setShowFeedbackCard] = useState(false);
+  const FEEDBACK_STORAGE_KEY = "account_manager_feedback_state";
+  interface FeedbackLocalState {
+    hasSubmitted: boolean;
+    snoozeUntil: number;
+    actionCount: number;
+  }
+  const getFeedbackState = (): FeedbackLocalState => {
+    try {
+      const raw = localStorage.getItem(FEEDBACK_STORAGE_KEY);
+      if (raw) return JSON.parse(raw);
+    } catch {}
+    return { hasSubmitted: false, snoozeUntil: 0, actionCount: 0 };
+  };
+  const saveFeedbackState = (patch: Partial<FeedbackLocalState>) => {
+    try {
+      const cur = getFeedbackState();
+      localStorage.setItem(FEEDBACK_STORAGE_KEY, JSON.stringify({ ...cur, ...patch }));
+    } catch {}
+  };
+  const incrementActionCount = () => {
+    const cur = getFeedbackState();
+    saveFeedbackState({ actionCount: (cur.actionCount || 0) + 1 });
+  };
 
   const isDeviceLimitError = (error: any) => {
     const text = `${error?.code || ""} ${error?.message || error || ""}`.toUpperCase();
@@ -347,6 +376,20 @@ export default function App(){
       }
     }
   };
+
+  // Check and prompt feedback card on dashboard if milestone reached and not snoozed
+  useEffect(() => {
+    if (view === "dashboard") {
+      const timer = setTimeout(() => {
+        const state = getFeedbackState();
+        if (!state.hasSubmitted && Date.now() > (state.snoozeUntil || 0) && (state.actionCount || 0) >= 3) {
+          setShowFeedbackCard(true);
+        }
+      }, 1500);
+      return () => clearTimeout(timer);
+    }
+  }, [view]);
+
   const [appSettings,setAppSettings] = useState<any>({ 
     appearance:"dark", 
     startup:"dashboard", 
@@ -578,7 +621,7 @@ export default function App(){
       (window as any).api.onBrowserState((s:BrowserState)=>{ setBState(s); if(s && !isAddrFocusedRef.current) setAddr(s.url); });
       (window as any).api.onTabsUpdated((ts:Tab[])=> setTabs(ts.map(t=> ({ ...t, pinned: tabs.find(x=>x.id===t.id)?.pinned }))));
       refreshUpdateState();
-      if (!import.meta.env.DEV) {
+      if (!import.meta.env.DEV || import.meta.env.VITE_UPDATE_TEST_MODE === "1") {
         handleManualCheckForUpdate();
       }
       (window as any).api.onTabsActive((tab:any)=>{ 
@@ -662,6 +705,12 @@ export default function App(){
       }
     } 
   },[]);
+
+  useEffect(() => {
+    if (updateState.updateAvailable || updateState.status === "AVAILABLE") {
+      setShowUpdatePanel(true);
+    }
+  }, [updateState.updateAvailable, updateState.status]);
 
   // persist tabs metadata for restore
   useEffect(()=>{
@@ -979,7 +1028,7 @@ export default function App(){
     if (isElectron()) { try { await (window as any).api?.tabsSetVisible?.(false); } catch {} }
     setEditingPreset(p);
     setPresetNameInput(p.name);
-    setPresetSelectedAccounts(p.items.map(it => ({ groupId: it.group_id, accountId: it.account_id })));
+    setPresetSelectedAccounts(p.items.map(it => ({ groupId: it.group_id, accountId: it.account_id, url: it.url })));
     setShowCreatePreset(true);
   }
 
@@ -1258,6 +1307,7 @@ export default function App(){
 
   // Tabs helpers
   async function openAccount(a:Account){
+    incrementActionCount();
     const g = groups.find(x=>x.id===a.groupId); 
     if(!g) return alert("Group tidak ditemukan");
     
@@ -1347,6 +1397,7 @@ export default function App(){
   }
 
   async function closeTab(tabId:string){
+    incrementActionCount();
     if(isElectron()) await (window as any).api.tabsClose(tabId);
     setTabs(prev=> prev.filter(t=>t.id!==tabId));
     if(activeTabId===tabId){
@@ -1367,6 +1418,11 @@ export default function App(){
         setActiveTabId(null); 
         setView("dashboard"); 
         setActive(null);
+        // Prompt feedback if milestone reached and not snoozed
+        const state = getFeedbackState();
+        if (!state.hasSubmitted && Date.now() > (state.snoozeUntil || 0) && (state.actionCount || 0) >= 3) {
+          setTimeout(() => setShowFeedbackCard(true), 800);
+        }
       }
     }
   }
@@ -2547,6 +2603,11 @@ export default function App(){
                                     <span className="text-[10px] text-text-muted px-1.5 py-0.2 rounded bg-bg border border-border truncate">
                                       {grp?.name || "Grup"}
                                     </span>
+                                    {it.url && (
+                                      <span className="text-[9px] text-accent/90 bg-accent/10 border border-accent/25 px-1.5 py-0.5 rounded truncate max-w-[130px] flex items-center gap-1 shrink-0" title={it.url}>
+                                        <span>📌</span> <span className="truncate">{it.url.replace(/^https?:\/\//, '')}</span>
+                                      </span>
+                                    )}
                                   </div>
                                   <button 
                                     onClick={() => removePresetItem(preset.id, it.account_id)}
@@ -4309,6 +4370,19 @@ export default function App(){
                     <div className="text-[11px] text-text-muted leading-relaxed whitespace-pre-line">
                       {t.architectureSummary}
                     </div>
+
+                    <div className="pt-2">
+                      <button
+                        onClick={() => {
+                          setShowSet(false);
+                          setView("dashboard");
+                          setShowFeedbackCard(true);
+                        }}
+                        className="w-full h-10 rounded-input bg-surface border border-accent/40 text-accent hover:bg-accent/10 font-bold text-xs flex items-center justify-center gap-2 transition-all shadow-sm cursor-pointer"
+                      >
+                        <Star size={14} className="fill-accent text-accent" /> Beri Rating & Ulasan Aplikasi
+                      </button>
+                    </div>
                   </div>
                 )}
               </div>
@@ -4348,6 +4422,138 @@ export default function App(){
                 />
               </div>
 
+              {/* Tab yang Sedang Terbuka (PRO Feature) */}
+              {tabs.length > 0 && (
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-1.5">
+                      <Globe size={13} className="text-accent" />
+                      <label className="text-xs font-semibold text-text-primary">
+                        Tab yang Sedang Terbuka ({tabs.length})
+                      </label>
+                      <span className="text-[10px] font-bold px-1.5 py-0.2 rounded bg-accent/15 border border-accent/30 text-accent">
+                        PRO
+                      </span>
+                    </div>
+                    {isPro && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const allOpenSelected = tabs.every(t =>
+                            presetSelectedAccounts.some(it => it.accountId === t.accountId && it.groupId === t.groupId && it.url === t.url)
+                          );
+                          if (allOpenSelected) {
+                            setPresetSelectedAccounts(prev =>
+                              prev.filter(it => !tabs.some(t => t.accountId === it.accountId && t.groupId === it.groupId && t.url === t.url))
+                            );
+                          } else {
+                            setPresetSelectedAccounts(prev => {
+                              const next = [...prev];
+                              for (const t of tabs) {
+                                const existsIdx = next.findIndex(it => it.accountId === t.accountId && it.groupId === t.groupId);
+                                if (existsIdx >= 0) {
+                                  next[existsIdx] = { groupId: t.groupId, accountId: t.accountId, url: t.url };
+                                } else {
+                                  next.push({ groupId: t.groupId, accountId: t.accountId, url: t.url });
+                                }
+                              }
+                              return next;
+                            });
+                          }
+                        }}
+                        className="text-[11px] text-accent hover:underline font-medium"
+                      >
+                        {tabs.every(t => presetSelectedAccounts.some(it => it.accountId === t.accountId && it.groupId === t.groupId && it.url === t.url))
+                          ? "Batal Pilih Semua Tab"
+                          : "Pilih Semua Tab Terbuka"}
+                      </button>
+                    )}
+                  </div>
+
+                  {!isPro ? (
+                    <div
+                      onClick={() => setShowProUpgradeModal(true)}
+                      className="p-3 rounded-xl border border-warning/40 bg-warning/5 hover:bg-warning/10 cursor-pointer transition-all flex items-center justify-between gap-3 group"
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <div className="w-8 h-8 rounded-lg bg-warning/15 border border-warning/30 flex items-center justify-center text-warning shrink-0">
+                          <Lock size={15} />
+                        </div>
+                        <div className="min-w-0">
+                          <div className="text-xs font-semibold text-text-primary flex items-center gap-1.5">
+                            <span>⭐ Fitur PRO: Simpan Tab Terbuka & URL Aktif</span>
+                          </div>
+                          <div className="text-[11px] text-text-muted truncate mt-0.5">
+                            Tersedia {tabs.length} tab aktif. Upgrade ke PRO untuk menyimpan halaman aktif tab langsung ke Preset!
+                          </div>
+                        </div>
+                      </div>
+                      <span className="text-[11px] font-bold text-accent px-2.5 py-1 rounded bg-accent/15 border border-accent/30 shrink-0 group-hover:brightness-110">
+                        Lihat PRO →
+                      </span>
+                    </div>
+                  ) : (
+                    <div className="space-y-1.5 bg-bg/60 p-2.5 rounded-xl border border-accent/25 max-h-48 overflow-y-auto">
+                      {tabs.map(t => {
+                        const acc = accounts.find(a => a.id === t.accountId);
+                        const grp = groups.find(g => g.id === t.groupId);
+                        const isSelected = presetSelectedAccounts.some(
+                          it => it.accountId === t.accountId && it.groupId === t.groupId && it.url === t.url
+                        );
+                        return (
+                          <div
+                            key={`open_tab_${t.id}`}
+                            onClick={() => {
+                              setPresetSelectedAccounts(prev => {
+                                if (isSelected) {
+                                  return prev.filter(it => !(it.accountId === t.accountId && it.groupId === t.groupId && it.url === t.url));
+                                } else {
+                                  const filtered = prev.filter(it => !(it.accountId === t.accountId && it.groupId === t.groupId));
+                                  return [...filtered, { groupId: t.groupId, accountId: t.accountId, url: t.url }];
+                                }
+                              });
+                            }}
+                            className={`flex items-center justify-between gap-2 p-2 rounded-lg border text-xs cursor-pointer transition-all ${
+                              isSelected
+                                ? "bg-accent/15 border-accent/50 text-text-primary shadow-sm"
+                                : "bg-surface border-border text-text-secondary hover:border-accent/30"
+                            }`}
+                          >
+                            <div className="flex items-center gap-2 min-w-0 flex-1">
+                              {isSelected ? (
+                                <CheckSquare size={14} className="text-accent shrink-0" />
+                              ) : (
+                                <Square size={14} className="text-text-muted shrink-0" />
+                              )}
+                              <img
+                                src={t.favicon || faviconFor(t.url || grp?.url || "")}
+                                alt=""
+                                className="w-3.5 h-3.5 object-contain shrink-0 rounded"
+                                onError={e => { (e.target as HTMLElement).style.display = "none"; }}
+                              />
+                              <span className="font-semibold text-text-primary truncate">
+                                {acc?.name || t.title || "Akun"}
+                              </span>
+                              <span className="text-[10px] text-text-muted px-1.5 py-0.2 rounded bg-bg border border-border truncate shrink-0">
+                                {grp?.name || "Grup"}
+                              </span>
+                            </div>
+                            <div className="flex items-center gap-1.5 shrink-0 max-w-[50%]">
+                              <span
+                                className="text-[10px] text-accent/90 bg-accent/10 border border-accent/20 px-1.5 py-0.5 rounded truncate max-w-[200px]"
+                                title={t.url}
+                              >
+                                📌 {t.url.replace(/^https?:\/\//, '')}
+                              </span>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
+
               <div>
                 <div className="flex justify-between items-center mb-1.5">
                   <label className="text-xs font-medium text-text-secondary">Pilih Akun yang Termasuk ({presetSelectedAccounts.length} dipilih)</label>
@@ -4366,7 +4572,8 @@ export default function App(){
                         </div>
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
                           {gAccounts.map(a => {
-                            const isSelected = presetSelectedAccounts.some(it => it.accountId === a.id);
+                            const selectedItem = presetSelectedAccounts.find(it => it.accountId === a.id);
+                            const isSelected = !!selectedItem;
                             return (
                               <div 
                                 key={a.id} 
@@ -4377,12 +4584,19 @@ export default function App(){
                                       : [...prev, { groupId: g.id, accountId: a.id }]
                                   );
                                 }}
-                                className={`flex items-center gap-2 p-2 rounded-lg border text-xs cursor-pointer transition-all ${
+                                className={`flex items-center justify-between gap-2 p-2 rounded-lg border text-xs cursor-pointer transition-all ${
                                   isSelected ? "bg-accent/15 border-accent/50 text-text-primary" : "bg-surface border-border text-text-secondary hover:border-accent/30"
                                 }`}
                               >
-                                {isSelected ? <CheckSquare size={14} className="text-accent shrink-0" /> : <Square size={14} className="text-text-muted shrink-0" />}
-                                <span className="font-medium truncate">{a.name}</span>
+                                <div className="flex items-center gap-2 min-w-0 flex-1">
+                                  {isSelected ? <CheckSquare size={14} className="text-accent shrink-0" /> : <Square size={14} className="text-text-muted shrink-0" />}
+                                  <span className="font-medium truncate">{a.name}</span>
+                                </div>
+                                {selectedItem?.url && (
+                                  <span className="text-[9px] text-accent/90 bg-accent/15 border border-accent/30 px-1 py-0.2 rounded font-mono shrink-0 truncate max-w-[90px]" title={selectedItem.url}>
+                                    📌 URL
+                                  </span>
+                                )}
                               </div>
                             );
                           })}
@@ -4615,6 +4829,104 @@ export default function App(){
         onExtensionsChanged={refreshExtensions}
         isPro={isPro}
       />
+
+      {/* 8. Floating Feedback & Rating Toast / Mini Card on Dashboard (Phase 15) */}
+      {view === "dashboard" && showFeedbackCard && (
+        <FeedbackCard
+          onClose={() => {
+            saveFeedbackState({ snoozeUntil: Date.now() + 7 * 86400 * 1000 });
+            setShowFeedbackCard(false);
+          }}
+          onSubmitted={() => {
+            saveFeedbackState({ hasSubmitted: true });
+          }}
+          currentUser={currentUser}
+        />
+      )}
+
+      {/* 9. PRO Feature Showcase / Upgrade Modal (Phase 16) */}
+      {showProUpgradeModal && (
+        <div className="fixed inset-0 bg-black/75 backdrop-blur-sm flex items-center justify-center z-50 p-4 animate-fade-in" onClick={() => setShowProUpgradeModal(false)}>
+          <div onClick={e => e.stopPropagation()} className="w-full max-w-md rounded-dialog bg-surface border border-accent/50 shadow-card p-6 batik-corner animate-slide-up flex flex-col">
+            <div className="flex items-start justify-between pb-3 border-b border-border">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-accent/20 border border-accent/40 flex items-center justify-center text-accent shadow-gold-glow shrink-0">
+                  <Sparkles size={18} />
+                </div>
+                <div>
+                  <div className="font-bold text-text-primary text-base flex items-center gap-1.5">
+                    <span>Fitur Eksklusif PRO Plan</span>
+                    <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-accent/20 text-accent border border-accent/30">PRO</span>
+                  </div>
+                  <div className="text-xs text-text-muted">Tingkatkan produktivitas multi-akun Anda</div>
+                </div>
+              </div>
+              <button onClick={() => setShowProUpgradeModal(false)} className="text-text-muted hover:text-text-primary">
+                <X size={16} />
+              </button>
+            </div>
+
+            <div className="my-5 space-y-3.5">
+              <div className="p-3 rounded-xl bg-bg/80 border border-border/80 flex items-start gap-3">
+                <div className="w-7 h-7 rounded-lg bg-accent/10 border border-accent/20 flex items-center justify-center text-accent shrink-0 mt-0.5">
+                  <BookmarkCheck size={14} />
+                </div>
+                <div className="text-xs">
+                  <div className="font-semibold text-text-primary">Simpan Tab Terbuka & URL Aktif</div>
+                  <div className="text-text-muted mt-0.5 leading-relaxed">
+                    Preset akan mengingat URL spesifik halaman yang sedang Anda buka. Saat diluncurkan, tab langsung menuju ke halaman kerja tanpa perlu navigasi ulang.
+                  </div>
+                </div>
+              </div>
+
+              <div className="p-3 rounded-xl bg-bg/80 border border-border/80 flex items-start gap-3">
+                <div className="w-7 h-7 rounded-lg bg-accent/10 border border-accent/20 flex items-center justify-center text-accent shrink-0 mt-0.5">
+                  <Layers size={14} />
+                </div>
+                <div className="text-xs">
+                  <div className="font-semibold text-text-primary">Preset & Akun Tanpa Batas</div>
+                  <div className="text-text-muted mt-0.5 leading-relaxed">
+                    Bebas membuat puluhan grup, ratusan akun, dan unlimited preset tab sesuai alur kerja harian Anda.
+                  </div>
+                </div>
+              </div>
+
+              <div className="p-3 rounded-xl bg-bg/80 border border-border/80 flex items-start gap-3">
+                <div className="w-7 h-7 rounded-lg bg-accent/10 border border-accent/20 flex items-center justify-center text-accent shrink-0 mt-0.5">
+                  <ShieldCheck size={14} />
+                </div>
+                <div className="text-xs">
+                  <div className="font-semibold text-text-primary">Manajemen Ekstensi & Multi-Device</div>
+                  <div className="text-text-muted mt-0.5 leading-relaxed">
+                    Pasang ekstensi Chrome kustom dan sinkronkan lisensi Anda di berbagai perangkat kerja.
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div className="pt-3 border-t border-border flex items-center justify-end gap-2">
+              <button
+                onClick={() => setShowProUpgradeModal(false)}
+                className="h-9 px-4 rounded-input bg-bg border border-border text-xs text-text-secondary hover:text-text-primary"
+              >
+                Tutup
+              </button>
+              <button
+                onClick={() => {
+                  setShowProUpgradeModal(false);
+                  setShowSet(true);
+                  setSettingsTab("license");
+                  loadLicenseInfo();
+                }}
+                className="h-9 px-5 rounded-input bg-accent text-sidebar font-semibold text-xs shadow-gold-glow hover:brightness-110 flex items-center gap-1.5"
+              >
+                <Sparkles size={13} />
+                <span>Upgrade ke PRO</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

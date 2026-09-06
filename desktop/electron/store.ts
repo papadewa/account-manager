@@ -37,6 +37,7 @@ export interface PresetItem {
   preset_id: string;
   group_id: string;
   account_id: string;
+  url?: string;
 }
 
 export interface Preset {
@@ -512,7 +513,7 @@ export const store = {
     return j.presets.find(p => p.id === id) || null;
   },
 
-  createPreset(name: string, items: { groupId: string; accountId: string }[] = [], options?: { maxPresets?: number | null }): Preset {
+  createPreset(name: string, items: { groupId: string; accountId: string; url?: string }[] = [], options?: { maxPresets?: number | null }): Preset {
     ensureDb();
     const trimmedName = (name || "").trim();
     if (!trimmedName) throw new Error("Preset name cannot be empty");
@@ -550,6 +551,7 @@ export const store = {
           preset_id: presetId,
           group_id: item.groupId,
           account_id: item.accountId,
+          url: item.url ? String(item.url) : undefined,
         });
       }
     }
@@ -568,7 +570,7 @@ export const store = {
     return preset;
   },
 
-  updatePreset(id: string, patch: { name?: string; items?: { groupId: string; accountId: string }[] }): Preset {
+  updatePreset(id: string, patch: { name?: string; items?: { groupId: string; accountId: string; url?: string }[] }): Preset {
     ensureDb();
     const j = ensureJsonDb();
     const i = j.presets.findIndex(p => p.id === id);
@@ -605,6 +607,7 @@ export const store = {
             preset_id: id,
             group_id: item.groupId,
             account_id: item.accountId,
+            url: item.url ? String(item.url) : undefined,
           });
         }
       }
@@ -625,7 +628,7 @@ export const store = {
     return j.presets.length < initialLen;
   },
 
-  addAccountsToPreset(presetId: string, items: { groupId: string; accountId: string }[]): Preset {
+  addAccountsToPreset(presetId: string, items: { groupId: string; accountId: string; url?: string }[]): Preset {
     ensureDb();
     const j = ensureJsonDb();
     const preset = j.presets.find(p => p.id === presetId);
@@ -651,6 +654,7 @@ export const store = {
           preset_id: presetId,
           group_id: item.groupId,
           account_id: item.accountId,
+          url: item.url ? String(item.url) : undefined,
         });
       }
     }

@@ -8,6 +8,7 @@ import { AuditRepository } from "../repositories/auditRepository.js";
 import { CommerceRepository } from "../repositories/commerceRepository.js";
 import { CommercePricingService } from "../services/commercePricingService.js";
 import { NotificationRepository } from "../repositories/notificationRepository.js";
+import { FeedbackRepository } from "../repositories/feedbackRepository.js";
 import { WebSessionRepository } from "../repositories/webSessionRepository.js";
 import { DeviceService } from "../services/deviceService.js";
 import { EntitlementService } from "../services/entitlementService.js";
@@ -53,6 +54,13 @@ export function createAdminRoutes(
   router.get("/commerce/pricing", (_req, res) => {
     res.setHeader("Cache-Control", "no-store");
     res.json({ success: true, data: pricing.adminView() });
+  });
+  router.put("/commerce/pricing", inventoryMutationLimiter, (req, res, next) => {
+    try {
+      const data = pricing.updatePrices(req.user!.id, req.body ?? {});
+      res.setHeader("Cache-Control", "no-store");
+      res.json({ success: true, data });
+    } catch (error) { next(error); }
   });
   router.post("/commerce/founder/reconcile", inventoryMutationLimiter, (req, res, next) => {
     try {
@@ -153,7 +161,7 @@ export function createAdminRoutes(
   });
 
   // =========================================================================
-  // 2. USER MANAGEMENT (GET, GET /:id, POST /:id/suspend, POST /:id/restore)
+  // 2. USER MANAGEMENT (GET, GET /:id, POST /:id/suspend, POST /:id/restore, PATCH /:id/role)
   // =========================================================================
   router.get("/users", (req: Request, res: Response, next: NextFunction) => {
     try {
@@ -208,6 +216,33 @@ export function createAdminRoutes(
         },
       };
       res.json(response);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.patch("/users/:id/role", (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const user = userRepo.findById(String(req.params.id));
+      if (!user) {
+        throw new AppError(404, "USER_NOT_FOUND", "User not found.");
+      }
+      if (req.body?.role !== "ADMIN") {
+        throw new AppError(403, "ADMIN_ROLE_PROTECTED", "Admin access can only be removed directly in the database.");
+      }
+
+      if (user.role !== "ADMIN") {
+        userRepo.updateRole(user.id, "ADMIN");
+        auditRepo.log({
+          admin_user_id: req.user!.id,
+          action: "PROMOTE_USER_TO_ADMIN",
+          target_type: "USER",
+          target_id: user.id,
+          metadata: { user_email: user.email, previous_role: user.role, new_role: "ADMIN" },
+        });
+      }
+
+      res.json({ success: true, data: userRepo.findById(user.id)! });
     } catch (err) {
       next(err);
     }
@@ -895,6 +930,62 @@ export function createAdminRoutes(
           recipients,
           message: `Email pengujian simulasi berhasil dikirim ke: ${recipients.join(", ")}.`,
         },
+      };
+      res.json(response);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // Feedback & Testimonial Moderation Endpoints
+  const feedbackRepository = new FeedbackRepository(db);
+
+  router.get("/feedbacks", (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const rating = req.query.rating ? parseInt(req.query.rating as string, 10) : undefined;
+      const status = typeof req.query.status === "string" ? req.query.status : undefined;
+      const is_featured = req.query.is_featured !== undefined ? req.query.is_featured === "true" : undefined;
+      const limit = req.query.limit ? parseInt(req.query.limit as string, 10) : 50;
+      const offset = req.query.offset ? parseInt(req.query.offset as string, 10) : 0;
+
+      const result = feedbackRepository.listAll({ rating, status, is_featured, limit, offset });
+      const response: ApiSuccessResponse<typeof result> = {
+        success: true,
+        data: result,
+      };
+      res.json(response);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.patch("/feedbacks/:id", (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const id = String(req.params.id);
+      const { is_featured, status, admin_notes } = req.body || {};
+
+      const updated = feedbackRepository.update(id, {
+        is_featured: typeof is_featured === "boolean" ? is_featured : undefined,
+        status: status,
+        admin_notes: typeof admin_notes === "string" ? admin_notes : undefined,
+      });
+
+      if (!updated) {
+        res.status(404).json({ success: false, error: { code: "FEEDBACK_NOT_FOUND", message: "Ulasan tidak ditemukan." } });
+        return;
+      }
+
+      auditRepo.log({
+        admin_user_id: req.user!.id,
+        action: "UPDATE_FEEDBACK",
+        target_type: "feedback",
+        target_id: id,
+        metadata: { is_featured, status, admin_notes },
+      });
+
+      const response: ApiSuccessResponse<typeof updated> = {
+        success: true,
+        data: updated,
       };
       res.json(response);
     } catch (err) {

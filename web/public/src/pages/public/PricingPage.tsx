@@ -26,7 +26,7 @@ export function PricingPage() {
       const url = plan.purchaseAvailability === "AVAILABLE" ? safeExternalPurchaseUrl(plan.external_purchase_url) : null;
       const period = plan.billing_cycle ?? (plan.code === "PRO" ? "LIFETIME" : "FREE");
       const featureValues = Object.fromEntries(Object.entries({ ...plan.limits, devices: plan.activation_limit }).map(([key, value]) => [key, value === null ? copy.labels.unlimited : value]));
-      return <article className={`pricing-card${yearly ? " featured" : ""}`} key={plan.product_code || plan.code}>
+      return <article className={`pricing-card${yearly ? " featured" : ""}`} data-product={plan.product_code} key={plan.product_code || plan.code}>
         <div>{content.badge && <span className="best-value">{content.badge}</span>}<span className="eyebrow">{content.eyebrow}</span><h2>{content.title}</h2><p>{content.description}</p></div>
         <div className="price-block"><span>{isFounder ? copy.founder.priceLabel : copy.labels.standardPrice}</span><strong>{formatRupiah(plan.current_price)}</strong>
           <span>{copy.labels.periods[period]}</span>

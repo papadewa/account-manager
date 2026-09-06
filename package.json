@@ -22,6 +22,7 @@
     "start": "tsc -p desktop/tsconfig.electron.json && npm run copy:assets && vite build --config desktop/vite.config.ts && node -e \"let f='desktop/dist/index.html';try{let c=require('fs').readFileSync(f,'utf8');c=c.replace(/ crossorigin/g,'');require('fs').writeFileSync(f,c);console.log('[build] fixed crossorigin for file://')}catch(e){}\" && cross-env NODE_ENV=production electron . --enable-logging",
     "test": "vitest run --reporter=verbose",
     "test:watch": "vitest",
+    "test:update-notification": "node desktop/scripts/test-update-notification.cjs",
     "server:dev": "tsx web/server/src/server.ts",
     "server:start": "cross-env NODE_ENV=production tsx web/server/src/server.ts",
     "server:typecheck": "tsc -p web/server/tsconfig.json --noEmit",
@@ -30,7 +31,6 @@
   },
   "dependencies": {
     "better-sqlite3": "^13.0.3",
-    "pg": "^8.23.0",
     "uuid": "^11.0.0"
   },
   "devDependencies": {
@@ -56,6 +56,7 @@
     "jsdom": "^25.0.0",
     "jsonwebtoken": "^9.0.3",
     "lucide-react": "^1.35.0",
+    "pg": "^8.23.0",
     "postcss": "^8.4.49",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
@@ -69,6 +70,11 @@
   "build": {
     "npmRebuild": false,
     "compression": "maximum",
+    "electronLanguages": [
+      "en-US",
+      "id",
+      "en-GB"
+    ],
     "appId": "com.accountmanager.app",
     "productName": "Account Manager",
     "copyright": "Copyright © 2026 Account Manager",
@@ -84,7 +90,13 @@
       "!**/*.d.ts",
       "!**/*.map",
       "!**/.env*",
-      "!**/Data/**"
+      "!**/Data/**",
+      "!**/node_modules/pg/**",
+      "!**/node_modules/pg-*/**",
+      "!**/node_modules/pgpass/**",
+      "!**/node_modules/postgres-*/**",
+      "!**/node_modules/split2/**",
+      "!**/node_modules/xtend/**"
     ],
     "extraResources": [
       {

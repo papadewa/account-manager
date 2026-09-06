@@ -45,7 +45,7 @@ describe("Phase 13E — public pricing and admin operational UI", () => {
     const page = await render(plans);
     expect(page.querySelector(".featured .best-value")?.textContent).toBe("Paling Hemat");
     expect(page.textContent).not.toContain("Best Value");
-    expect(page.textContent).toContain("Rp79.900");
+    expect(page.textContent).toContain(formatRupiah(plans[1].current_price));
     expect(page.textContent).toContain("2 perangkat");
     expect(page.querySelector('.featured a[target="_blank"]')?.getAttribute("href")).toBe(plans[1].external_purchase_url);
     expect(JSON.stringify(plans)).toBe(before);
@@ -75,7 +75,7 @@ describe("Phase 13E — public pricing and admin operational UI", () => {
   it("keeps marketing text out of the component and prices/rules out of the content file", () => {
     const component = fs.readFileSync("web/public/src/pages/public/PricingPage.tsx", "utf8");
     const content = fs.readFileSync("web/public/src/content/pricingContent.ts", "utf8");
-    for (const text of ["Best Value", "Beli di TokoTelegram", "Ruang kerja Anda.", "Setelah membeli", "Harga Standard setelah Founder"]) {
+    for (const text of ["Best Value", "Beli di TokoTelegram", "Setelah membeli", "Harga Standard setelah Founder"]) {
       expect(component).not.toContain(text); expect(content).toContain(text);
     }
     expect(content).not.toMatch(/15900|79900|129900|19900|89900|149900|current_price|standard_price|activation_limit|external_purchase_url|founder_purchase_count/);
@@ -89,15 +89,21 @@ describe("Phase 13E — public pricing and admin operational UI", () => {
     expect(page.querySelector(".pricing-card")?.textContent).toContain("1 perangkat");
   });
   it("shows Founder prices, future Standard references and factual global quota copy", async () => {
-    const page = await render();
-    for (const price of ["Rp15.900", "Rp79.900", "Rp129.900", "Rp19.900", "Rp89.900", "Rp149.900"]) expect(page.textContent).toContain(price);
+    const plans = products();
+    const page = await render(plans);
+    for (const plan of plans) {
+      expect(page.textContent).toContain(formatRupiah(plan.current_price));
+      expect(page.textContent).toContain(formatRupiah(plan.standard_price));
+    }
     expect(page.textContent).toContain("100 pembelian berbayar pertama secara total");
     expect(page.textContent).not.toMatch(/slots remaining|sisa \d|countdown|only \d+ left/i);
   });
   it("shows Standard after cutover without stale Founder marketing", async () => {
-    const page = await render(products(false));
-    expect(page.textContent).not.toContain("Founder Pricing"); expect(page.textContent).not.toContain("Rp15.900");
-    expect(page.textContent).toContain("Rp89.900"); expect(page.textContent).toContain("Hemat 62%");
+    const plans = products(false);
+    const page = await render(plans);
+    expect(page.textContent).not.toContain(pricingContent.founder.title);
+    for (const plan of plans) expect(page.textContent).toContain(formatRupiah(plan.standard_price));
+    expect(page.textContent).toContain("Hemat 62%");
   });
   it("features Yearly only and shows 58% savings plus two devices on every PRO card", async () => {
     const page = await render(); const featured = page.querySelectorAll(".featured");

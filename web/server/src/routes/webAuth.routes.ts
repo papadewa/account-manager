@@ -169,6 +169,23 @@ export function createWebAuthRoutes(
     });
   });
 
+  // Exchange an authenticated, server-owned web session for the existing
+  // short-lived admin bearer used by the legacy admin console. The role is
+  // always re-read from the database by session authentication; callers can
+  // never request or promote their own role.
+  router.get("/admin-token", createWebSessionAuthentication(sessionService), (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const user = req.webAuth!.user;
+      if (user.role !== "ADMIN") {
+        throw new AppError(403, "FORBIDDEN", "Admin access required.");
+      }
+      const token = generateToken({ id: user.id, email: user.email, role: user.role, status: user.status });
+      res.json({ success: true, data: { token } });
+    } catch (error) {
+      next(error);
+    }
+  });
+
   router.post("/logout", authRateLimit, (req: Request, res: Response, next: NextFunction) => {
     const rawToken = readCookie(req);
     if (!rawToken) {

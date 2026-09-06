@@ -66,11 +66,11 @@ Confirm `HTTP/1.1 200 OK` and that `Content-Length` matches the exact local byte
 Sign the release payload with the operator's offline Ed25519 private key:
 ```json
 {
-  "version": "1.0.0",
-  "releaseDate": "2026-09-05T12:00:00.000Z",
-  "url": "https://downloads.accountmanager.my.id/releases/1.0.0/Account-Manager-v1.0.0-Windows-x64-Portable.exe",
-  "sha256": "ea05bb840bd6ac5c0eec2420c3f25bc4cc0666715985af6110cce41109c7f15f",
-  "size": 102188586,
+  "version": "<VERSION>",
+  "releaseDate": "<ISO_8601_RELEASE_DATE>",
+  "url": "<CANONICAL_HTTPS_DOWNLOAD_URL>",
+  "sha256": "<ARTIFACT_SHA256>",
+  "size": <ARTIFACT_SIZE_BYTES>,
   "channel": "stable",
   "mandatory": false,
   "signature": "<BASE64_ED25519_SIGNATURE>"
@@ -85,14 +85,14 @@ curl -X POST https://accountmanager.my.id/api/v1/admin/versions \
   -H "Authorization: Bearer [ADMIN_TOKEN]" \
   -H "Content-Type: application/json" \
   -d '{
-    "version": "1.0.0",
+    "version": "<VERSION>",
     "platform": "win32",
     "architecture": "x64",
     "release_channel": "STABLE",
-    "download_url": "https://downloads.accountmanager.my.id/releases/1.0.0/Account-Manager-v1.0.0-Windows-x64-Portable.exe",
-    "package_hash": "ea05bb840bd6ac5c0eec2420c3f25bc4cc0666715985af6110cce41109c7f15f",
-    "package_size": 102188586,
-    "release_notes": "Account Manager v1.0.0 official Windows x64 Portable release.",
+    "download_url": "<CANONICAL_HTTPS_DOWNLOAD_URL>",
+    "package_hash": "<ARTIFACT_SHA256>",
+    "package_size": <ARTIFACT_SIZE_BYTES>,
+    "release_notes": "<RELEASE_NOTES>",
     "mandatory": false,
     "signature": "<SIGNATURE>"
   }'

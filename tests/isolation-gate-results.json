@@ -2,7 +2,7 @@
   "electronVersion": "43.5.1",
   "chromeVersion": "150.0.7871.250",
   "nodeVersion": "24.19.0",
-  "tempUserData": "C:\\Users\\Saya\\AppData\\Local\\Temp\\am-isolation-gate-YbB3Jj",
+  "tempUserData": "C:\\Users\\Saya\\AppData\\Local\\Temp\\am-isolation-gate-LjkCRT",
   "checks": {
     "sessions_distinct_instances": {
       "passed": true,
@@ -98,7 +98,7 @@
       "details": {
         "aUrls": [
           "chrome-extension://ijifdenjciaffcelnlgidpnkghobmcep/_generated_background_page.html",
-          "http://127.0.0.1:5583/account_a"
+          "http://127.0.0.1:8401/account_a"
         ]
       }
     },
@@ -107,14 +107,14 @@
       "details": {
         "bUrls": [
           "chrome-extension://ijifdenjciaffcelnlgidpnkghobmcep/_generated_background_page.html",
-          "http://127.0.0.1:5583/account_b"
+          "http://127.0.0.1:8401/account_b"
         ]
       }
     },
     "cross_session_navigation_blocked": {
       "passed": true,
       "details": {
-        "winBCurrentUrl": "http://127.0.0.1:5583/account_b",
+        "winBCurrentUrl": "http://127.0.0.1:8401/account_b",
         "navAttackResult": {
           "ok": false,
           "error": "No such tab"
@@ -169,10 +169,10 @@
     "extension_storage_directory_scoped_to_partition": {
       "passed": true,
       "details": {
-        "partitionsRoot": "C:\\Users\\Saya\\AppData\\Local\\Temp\\am-isolation-gate-YbB3Jj\\Partitions",
+        "partitionsRoot": "C:\\Users\\Saya\\AppData\\Local\\Temp\\am-isolation-gate-LjkCRT\\Partitions",
         "partitionADirExists": true,
         "partitionBDirExists": true,
-        "extStorageDirA": "C:\\Users\\Saya\\AppData\\Local\\Temp\\am-isolation-gate-YbB3Jj\\Partitions\\test_account_a\\Local Extension Settings"
+        "extStorageDirA": "C:\\Users\\Saya\\AppData\\Local\\Temp\\am-isolation-gate-LjkCRT\\Partitions\\test_account_a\\Local Extension Settings"
       }
     },
     "multi_session_smoke_10_sessions": {
@@ -181,20 +181,20 @@
         "sessions_1": {
           "requested": 1,
           "loaded": 1,
-          "elapsedMs": 19,
-          "avgMsPerSession": 19
+          "elapsedMs": 7,
+          "avgMsPerSession": 7
         },
         "sessions_5": {
           "requested": 5,
           "loaded": 5,
-          "elapsedMs": 149,
-          "avgMsPerSession": 30
+          "elapsedMs": 79,
+          "avgMsPerSession": 16
         },
         "sessions_10": {
           "requested": 10,
           "loaded": 10,
-          "elapsedMs": 198,
-          "avgMsPerSession": 20
+          "elapsedMs": 314,
+          "avgMsPerSession": 31
         }
       }
     }
@@ -203,20 +203,20 @@
     "sessions_1": {
       "requested": 1,
       "loaded": 1,
-      "elapsedMs": 19,
-      "avgMsPerSession": 19
+      "elapsedMs": 7,
+      "avgMsPerSession": 7
     },
     "sessions_5": {
       "requested": 5,
       "loaded": 5,
-      "elapsedMs": 149,
-      "avgMsPerSession": 30
+      "elapsedMs": 79,
+      "avgMsPerSession": 16
     },
     "sessions_10": {
       "requested": 10,
       "loaded": 10,
-      "elapsedMs": 198,
-      "avgMsPerSession": 20
+      "elapsedMs": 314,
+      "avgMsPerSession": 31
     }
   },
   "passed": 22,

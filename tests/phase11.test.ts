@@ -206,6 +206,28 @@ describe("Phase 11 — Admin Dashboard & Administration Foundation", () => {
       expect(json.data.users[0].email).toBe(u1.email);
     });
 
+    it("allows an admin to promote a user and prevents website role removal", async () => {
+      const { token: adminToken } = createTestUser("ADMIN");
+      const { user: targetUser } = createTestUser("USER");
+
+      const promoteRes = await fetch(`${baseUrl}/admin/users/${targetUser.id}/role`, {
+        method: "PATCH",
+        headers: { Authorization: `Bearer ${adminToken}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ role: "ADMIN" }),
+      });
+      expect(promoteRes.status).toBe(200);
+      expect((await promoteRes.json()).data.role).toBe("ADMIN");
+
+      const demoteRes = await fetch(`${baseUrl}/admin/users/${targetUser.id}/role`, {
+        method: "PATCH",
+        headers: { Authorization: `Bearer ${adminToken}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ role: "USER" }),
+      });
+      expect(demoteRes.status).toBe(403);
+      expect((await demoteRes.json()).error.code).toBe("ADMIN_ROLE_PROTECTED");
+      expect(userRepo.findById(targetUser.id)?.role).toBe("ADMIN");
+    });
+
     it("suspending a user blocks access without deleting data, device history, or license dates", async () => {
       const { token: adminToken } = createTestUser("ADMIN");
       const { user: targetUser, token: targetToken } = createTestUser("USER");

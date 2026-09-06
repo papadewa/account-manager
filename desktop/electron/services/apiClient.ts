@@ -714,6 +714,22 @@ export class ApiClient {
       throw err;
     }
   }
+
+  /**
+   * Submits user rating and feedback to the server.
+   */
+  async submitFeedback(payload: { rating: number; comment?: string; display_name?: string }): Promise<{ id: string; message: string }> {
+    return this.fetchWithTimeout<{ id: string; message: string }>("/feedback", {
+      method: "POST",
+      body: JSON.stringify({
+        rating: payload.rating,
+        comment: payload.comment,
+        display_name: payload.display_name,
+        platform: process.platform,
+        app_version: this.defaultAppVersion,
+      }),
+    });
+  }
 }
 
 export const apiClient = new ApiClient();

@@ -103,6 +103,7 @@ export class PostgresLicenseInventoryService {
           id: licenseId,
           keyHash,
           keyPrefix,
+          rawKey,
           user_id: null,
           plan_id: plan.id,
           license_type: variant.licenseType,

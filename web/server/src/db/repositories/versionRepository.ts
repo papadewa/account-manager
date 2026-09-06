@@ -93,4 +93,59 @@ export class PostgresVersionRepository {
     );
     return res.rows.map(r => this.mapRow(r));
   }
+
+  async delete(id: string): Promise<boolean> {
+    const res = await this.db.query(
+      `DELETE FROM application_versions WHERE id = $1 RETURNING id`,
+      [id]
+    );
+    return res.rows.length > 0;
+  }
+
+  async upsert(version: Omit<ApplicationVersionEntity, "created_at">, client?: SqlClient): Promise<ApplicationVersionEntity> {
+    const dbClient = client || this.db;
+    const now = Date.now();
+    const entity: ApplicationVersionEntity = {
+      ...version,
+      created_at: now,
+    };
+
+    await dbClient.query(
+      `INSERT INTO application_versions (
+        id, version, platform, architecture, release_channel,
+        download_url, package_hash, package_size, release_notes, mandatory,
+        signature, signing_key_id, signature_algorithm, published_at, created_at
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+      ON CONFLICT (version, platform, architecture, release_channel)
+      DO UPDATE SET
+        download_url = EXCLUDED.download_url,
+        package_hash = EXCLUDED.package_hash,
+        package_size = EXCLUDED.package_size,
+        release_notes = EXCLUDED.release_notes,
+        mandatory = EXCLUDED.mandatory,
+        signature = EXCLUDED.signature,
+        signing_key_id = EXCLUDED.signing_key_id,
+        signature_algorithm = EXCLUDED.signature_algorithm,
+        published_at = EXCLUDED.published_at`,
+      [
+        entity.id,
+        entity.version,
+        entity.platform,
+        entity.architecture,
+        entity.release_channel,
+        entity.download_url,
+        entity.package_hash,
+        entity.package_size,
+        entity.release_notes,
+        entity.mandatory,
+        entity.signature ?? null,
+        entity.signing_key_id ?? null,
+        entity.signature_algorithm ?? null,
+        toTimestamp(entity.published_at),
+        toTimestamp(entity.created_at),
+      ]
+    );
+
+    return entity;
+  }
 }

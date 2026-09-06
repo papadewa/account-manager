@@ -18,6 +18,12 @@ export class PostgresCommercePricingService {
     this.channelRepo = new PostgresSalesChannelRepository(postgres);
   }
 
+  private async products(client: any = this.postgres) {
+    const result = await client.query("SELECT product_code, standard_price, founder_price, revision FROM commerce_product_prices ORDER BY product_code");
+    const prices = new Map(result.rows.map((row: any) => [row.product_code, { ...row, standard_price: Number(row.standard_price), founder_price: Number(row.founder_price), revision: Number(row.revision) }]));
+    return PRODUCT_CATALOG.map(product => ({ ...product, ...(prices.get(product.product_code) as object) }));
+  }
+
   async adminView() {
     const founder = await this.commerceRepo.getFounderSettings();
     const channel = await this.channelRepo.findByCode("TOKOTELEGRAM");
@@ -25,7 +31,7 @@ export class PostgresCommercePricingService {
       founder,
       currency: "IDR",
       channel,
-      products: PRODUCT_CATALOG.map(product => ({
+      products: (await this.products()).map(product => ({
         ...product,
         external_purchase_url: purchaseUrl(product.product_code),
       })),
@@ -37,7 +43,8 @@ export class PostgresCommercePricingService {
     const founder = founderSettings.status === "OPEN";
     const channel = await this.channelRepo.findByCode("TOKOTELEGRAM");
     const channelActive = channel?.status === "ACTIVE";
-    const monthly = founder ? PRODUCT_CATALOG[0].founder_price : PRODUCT_CATALOG[0].standard_price;
+    const products = await this.products();
+    const monthly = founder ? products[0].founder_price : products[0].standard_price;
 
     const free: PublicPlanDto = {
       product_code: "FREE",
@@ -62,7 +69,7 @@ export class PostgresCommercePricingService {
 
     return [
       free,
-      ...PRODUCT_CATALOG.map((product): PublicPlanDto => {
+      ...products.map((product): PublicPlanDto => {
         const price = founder ? product.founder_price : product.standard_price;
         const url = channelActive ? purchaseUrl(product.product_code) : null;
         return {
@@ -89,6 +96,30 @@ export class PostgresCommercePricingService {
         };
       })
     ];
+  }
+
+  async updatePrices(adminId: string, input: Record<string, unknown>) {
+    const products = Array.isArray(input.products) ? input.products : [];
+    if (products.length !== PRODUCT_CATALOG.length) throw new AppError(400, "INVALID_PRICING", "All commerce products are required.");
+    const submitted = new Map<string, any>();
+    for (const value of products) {
+      const item = value as any;
+      if (!item || !PRODUCT_CATALOG.some(product => product.product_code === item.product_code) || submitted.has(item.product_code)) throw new AppError(400, "INVALID_PRICING", "Unknown or duplicate product.");
+      if (![item.standard_price, item.founder_price, item.expected_revision].every(Number.isSafeInteger) || item.standard_price <= 0 || item.standard_price > 1_000_000_000 || item.founder_price <= 0 || item.founder_price > item.standard_price || item.expected_revision < 0) throw new AppError(400, "INVALID_PRICING", "Prices must be whole Rupiah amounts; Founder price cannot exceed standard price.");
+      submitted.set(item.product_code, item);
+    }
+    return this.postgres.transaction(async tx => {
+      const before = await this.products(tx);
+      const now = Date.now();
+      for (const current of before) {
+        const item = submitted.get(current.product_code)!;
+        const result = await tx.query("UPDATE commerce_product_prices SET standard_price = $1, founder_price = $2, revision = revision + 1, updated_at = $3 WHERE product_code = $4 AND revision = $5", [item.standard_price, item.founder_price, toTimestamp(now), current.product_code, item.expected_revision]);
+        if (result.rowCount !== 1) throw new AppError(409, "COMMERCE_PRICE_CHANGED", "Prices changed. Reload before saving again.");
+      }
+      const after = await this.products(tx);
+      await this.auditRepo.log({ admin_user_id: adminId, action: "COMMERCE_PRICES_UPDATED", target_type: "COMMERCE_PRICING", target_id: "product_catalog", metadata: { before: before.map(({ product_code, standard_price, founder_price }) => ({ product_code, standard_price, founder_price })), after: after.map(({ product_code, standard_price, founder_price }) => ({ product_code, standard_price, founder_price })), timestamp: now } }, tx);
+      return { currency: "IDR", products: after };
+    });
   }
 
   async reconcile(adminId: string, input: Record<string, unknown>): Promise<FounderSettingsDto> {

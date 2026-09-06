@@ -22,15 +22,15 @@ const proCtaLabel = "Beli di TokoTelegram";
 export const pricingContent = {
   page: {
     eyebrow: "Pricing",
-    headingFirstLine: "Ruang kerja Anda.",
+    headingFirstLine: "PILIH",
     headingSecondLine: "Paket yang pas.",
     subtitle: "Mulai dengan FREE, atau pilih PRO untuk lebih banyak akun dan workflow. Harga dalam Rupiah.",
     loading: "Memuat paket…",
   },
   founder: {
-    title: "Founder Pricing",
-    message: "Berlaku untuk 100 pembelian berbayar pertama secara total, bukan per paket. Harga akhir mengikuti listing TokoTelegram saat pembayaran.",
-    priceLabel: "Founder Price",
+    title: "Pricing — Promo Terbatas",
+    message: "Berlaku untuk 100 pembelian berbayar pertama secara total, bukan per paket. Masukkan Code AMHEMAT99 saat pembayaran.",
+    priceLabel: "Price",
     standardReference: "Harga Standard setelah Founder: {price}",
   },
   labels: {
@@ -62,10 +62,10 @@ export const pricingContent = {
   postPurchase: {
     heading: "Setelah membeli",
     receiveKey: "Terima kunci lisensi dari TokoTelegram.",
-    signIn: "Masuk ke Account Manager Portal.",
+    signIn: "Login Account Manager.",
     claimKey: "Klaim kunci lisensi Anda.",
     desktopStart: "Buka Desktop dan masuk untuk memulai lisensi pada perangkat yang diizinkan.",
-    footnote: "Klaim di Portal belum memulai masa lisensi. Pembayaran dan kupon dikelola TokoTelegram; Account Manager tidak memeriksa status pembayaran.",
+    footnote: "Klaim di Portal belum memulai masa lisensi (Portal akun Account Manager). Pembayaran dan kupon dikelola TokoTelegram; Account Manager tidak memeriksa status pembayaran. Simpan Lisensimu dengan baik.",
   },
 };
 

@@ -15,19 +15,25 @@ export class CommercePricingService {
     this.audit = new AuditRepository(db);
   }
 
+  private products() {
+    const prices = new Map((this.db.prepare("SELECT product_code, standard_price, founder_price, revision FROM commerce_product_prices").all() as any[]).map(row => [row.product_code, row]));
+    return PRODUCT_CATALOG.map(product => ({ ...product, ...prices.get(product.product_code) }));
+  }
+
   adminView() {
     return {
       founder: this.commerce.getFounderSettings(),
       currency: "IDR",
       channel: new SalesChannelRepository(this.db).findByCode("TOKOTELEGRAM"),
-      products: PRODUCT_CATALOG.map(product => ({ ...product, external_purchase_url: purchaseUrl(product.product_code) })),
+      products: this.products().map(product => ({ ...product, external_purchase_url: purchaseUrl(product.product_code) })),
     };
   }
 
   publicPlans(): PublicPlanDto[] {
     const founder = this.commerce.getFounderSettings().status === "OPEN";
     const channelActive = new SalesChannelRepository(this.db).findByCode("TOKOTELEGRAM")?.status === "ACTIVE";
-    const monthly = founder ? PRODUCT_CATALOG[0].founder_price : PRODUCT_CATALOG[0].standard_price;
+    const products = this.products();
+    const monthly = founder ? products[0].founder_price : products[0].standard_price;
     const free: PublicPlanDto = {
       product_code: "FREE", code: "FREE", name: "FREE", description: "Fitur inti untuk memulai workspace Anda.",
       current_price: 0, standard_price: 0, founder_price: null, pricing_mode: "STANDARD", currency: "IDR",
@@ -35,7 +41,7 @@ export class CommercePricingService {
       limits: { ...OFFICIAL_LIMITS.FREE, tabsPerAccount: 1 }, features: ["5 Groups", "10 Accounts", "1 Preset", "1 Tab per Account", "1 Device"],
       purchaseAvailability: "AVAILABLE", purchaseVariants: [],
     };
-    return [free, ...PRODUCT_CATALOG.map((product): PublicPlanDto => {
+    return [free, ...products.map((product): PublicPlanDto => {
       const price = founder ? product.founder_price : product.standard_price;
       const url = channelActive ? purchaseUrl(product.product_code) : null;
       return {
@@ -51,6 +57,34 @@ export class CommercePricingService {
         purchaseVariants: [product.billing_cycle ?? "LIFETIME"],
       };
     })];
+  }
+
+  updatePrices(adminId: string, input: Record<string, unknown>) {
+    const products = Array.isArray(input.products) ? input.products : [];
+    if (products.length !== PRODUCT_CATALOG.length) throw new AppError(400, "INVALID_PRICING", "All commerce products are required.");
+    const submitted = new Map<string, any>();
+    for (const value of products) {
+      if (!value || typeof value !== "object") throw new AppError(400, "INVALID_PRICING", "Invalid product pricing.");
+      const item = value as any;
+      if (!PRODUCT_CATALOG.some(product => product.product_code === item.product_code) || submitted.has(item.product_code)) throw new AppError(400, "INVALID_PRICING", "Unknown or duplicate product.");
+      if (![item.standard_price, item.founder_price, item.expected_revision].every(Number.isSafeInteger) || item.standard_price <= 0 || item.standard_price > 1_000_000_000 || item.founder_price <= 0 || item.founder_price > item.standard_price || item.expected_revision < 0) {
+        throw new AppError(400, "INVALID_PRICING", "Prices must be whole Rupiah amounts; Founder price cannot exceed standard price.");
+      }
+      submitted.set(item.product_code, item);
+    }
+    return this.db.transaction(() => {
+      const before = this.products();
+      const now = Date.now();
+      for (const current of before) {
+        const item = submitted.get(current.product_code)!;
+        const result = this.db.prepare("UPDATE commerce_product_prices SET standard_price = ?, founder_price = ?, revision = revision + 1, updated_at = ? WHERE product_code = ? AND revision = ?")
+          .run(item.standard_price, item.founder_price, now, current.product_code, item.expected_revision);
+        if (result.changes !== 1) throw new AppError(409, "COMMERCE_PRICE_CHANGED", "Prices changed. Reload before saving again.");
+      }
+      const after = this.products();
+      this.audit.log({ admin_user_id: adminId, action: "COMMERCE_PRICES_UPDATED", target_type: "COMMERCE_PRICING", target_id: "product_catalog", metadata: { before: before.map(({ product_code, standard_price, founder_price }) => ({ product_code, standard_price, founder_price })), after: after.map(({ product_code, standard_price, founder_price }) => ({ product_code, standard_price, founder_price })), timestamp: now } });
+      return this.adminView();
+    }).immediate();
   }
 
   reconcile(adminId: string, input: Record<string, unknown>) {

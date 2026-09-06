@@ -3,8 +3,8 @@ import type { MarketingVisualId } from "../components/MarketingVisual";
 /** Marketing only. Numeric limits and prices are interpolated from the public plans API. */
 export const homeContent = {
   hero: {
-    eyebrow: "Ruang kerja untuk freelancer, creator, dan bisnis kecil",
-    heading: "Terlalu banyak akun.", emphasis: "Terlalu banyak login ulang.",
+    eyebrow: "Workspace ini sangat cocok untukmu.",
+    heading: "Terlalu banyak akun.", emphasis: "Terlalu banyak login ulang ?",
     description: "Kelola akun kerja, creator, dan berbagai layanan web dari satu aplikasi—tanpa terus keluar-masuk akun.",
     support: "Setiap AKUN punya ruang browser dan login sendiri. Pekerjaan tetap terpisah dan lebih mudah dilanjutkan.",
     primaryCta: "Download Gratis", secondaryCta: "Lihat Cara Kerjanya",
@@ -25,7 +25,7 @@ export const homeContent = {
     eyebrow: "Dari berpindah-pindah ke tertata", heading: "Akun yang sama. Cara kerja yang berbeda.",
     beforeLabel: "SEBELUM", afterLabel: "DENGAN ACCOUNT MANAGER",
     before: ["Keluar-masuk akun berulang", "Harus mengecek identitas akun", "Tab tersebar tanpa konteks", "Susunan kerja dibuat ulang"],
-    after: ["Session terpisah untuk setiap AKUN", "GROUP mengelompokkan pekerjaan", "TAB BROWSER berada di AKUN yang tepat", "PRESET menyimpan susunan tab"],
+    after: ["Login terpisah untuk setiap AKUN", "GROUP mengelompokkan pekerjaan", "TAB BROWSER berada di AKUN yang tepat", "PRESET menyimpan susunan tab"],
   },
   overview: { eyebrow: "Cara kerjanya", heading: "Satu aplikasi. Banyak workflow.", description: "Mulai dari GROUP untuk pekerjaan atau klien. Pilih AKUN, buka TAB BROWSER, dan simpan susunannya sebagai PRESET." },
   capabilities: { eyebrow: "Lebih sedikit mengatur ulang", heading: "Beri pekerjaan Anda tempat yang jelas." },
@@ -40,7 +40,7 @@ export const homeContent = {
     eyebrow: "Catatan dari pengembang", heading: "Ada manusia di balik workspace ini.",
     mainCopy: "Kalau Account Manager membantu pekerjaan Anda, memilih PRO juga bisa menjadi cara mentraktir kopi dan camilan untuk menemani saya mengembangkan aplikasi ini.",
     supportingCopy: "Account Manager sengaja dibuat terjangkau untuk creator, freelancer, dan UMKM. Tetap gunakan FREE selama sesuai kebutuhan; pilih PRO saat Anda membutuhkan ruang lebih besar.",
-    microcopy: "Sedikit kopi, ruang untuk ide berikutnya.", ctaLabel: "Kenali paket PRO",
+    microcopy: "Secangkir kopi, ruang untuk ide berikutnya.", ctaLabel: "Kenali paket PRO",
     illustrationId: "DEVELOPER_COFFEE_NIGHT" as MarketingVisualId,
   },
   pricing: { eyebrow: "Pilihan untuk langkah berikutnya", heading: "PRO, saat Anda membutuhkannya.", from: "PRO Monthly mulai", cta: "Lihat Semua Paket", note: "Pilih Monthly, Yearly, atau Lifetime sesuai cara kerja Anda. Detail harga dan batas perangkat ada di halaman paket." },

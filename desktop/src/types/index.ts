@@ -29,6 +29,7 @@ export interface PresetItem {
   preset_id: string;
   group_id: string;
   account_id: string;
+  url?: string;
 }
 
 export interface Preset {
@@ -101,10 +102,10 @@ declare global {
       // Presets (Phase 8.5)
       presetList?: () => Promise<Preset[]>;
       presetGet?: (id:string) => Promise<Preset | null>;
-      presetCreate?: (name:string, items?: { groupId: string; accountId: string }[]) => Promise<Preset>;
-      presetUpdate?: (id:string, patch:{ name?: string; items?: { groupId: string; accountId: string }[] }) => Promise<Preset>;
+      presetCreate?: (name:string, items?: { groupId: string; accountId: string; url?: string }[]) => Promise<Preset>;
+      presetUpdate?: (id:string, patch:{ name?: string; items?: { groupId: string; accountId: string; url?: string }[] }) => Promise<Preset>;
       presetDelete?: (id:string) => Promise<boolean>;
-      presetAddItems?: (presetId:string, items: { groupId: string; accountId: string }[]) => Promise<Preset>;
+      presetAddItems?: (presetId:string, items: { groupId: string; accountId: string; url?: string }[]) => Promise<Preset>;
       presetRemoveItem?: (presetId:string, accountId:string) => Promise<Preset>;
       presetOpen?: (presetId:string, bounds?: any) => Promise<{ openedCount: number }>;
       // Bulk Operations (Phase 8.5)

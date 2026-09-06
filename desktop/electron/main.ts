@@ -2007,6 +2007,11 @@ ipcMain.handle("platform:openAccountPortal", async () => {
   return { success: true };
 });
 
+// Feedback & In-App Rating (Phase 15)
+ipcMain.handle("feedback:submit", async (_e: any, payload: any) => {
+  return apiClient.submitFeedback(payload);
+});
+
 // Authentication IPC Handlers
 ipcMain.handle("auth:getUser", async () => {
   return authService.getCurrentUser();
@@ -2082,7 +2087,7 @@ ipcMain.handle("preset:open", async (_e: any, presetId: string, bounds?: any) =>
   const groupMap = new Map(groups.map(g => [g.id, g]));
   const accountMap = new Map(accounts.map(a => [a.id, a]));
 
-  const validItems: { account: any; group: any }[] = [];
+  const validItems: { account: any; group: any; url?: string }[] = [];
   let skippedCount = 0;
   for (const item of preset.items) {
     const group = groupMap.get(item.group_id);
@@ -2093,7 +2098,7 @@ ipcMain.handle("preset:open", async (_e: any, presetId: string, bounds?: any) =>
         skippedCount++;
         continue;
       }
-      validItems.push({ account, group });
+      validItems.push({ account, group, url: item.url });
     }
   }
 
@@ -2108,13 +2113,13 @@ ipcMain.handle("preset:open", async (_e: any, presetId: string, bounds?: any) =>
   let firstTabId: string | null = null;
   let firstAccount: any = null;
   for (let i = 0; i < validItems.length; i++) {
-    const { account, group } = validItems[i];
+    const { account, group, url } = validItems[i];
     const isFirst = i === 0;
     if (!isFirst) {
       // Stagger background tab creation slightly (150ms) to allow Chromium process host and Mojo to settle cleanly
       await new Promise(resolve => setTimeout(resolve, 150));
     }
-    const res = createTab(account, group, effectiveBounds, undefined, isFirst);
+    const res = createTab(account, group, effectiveBounds, url || undefined, isFirst);
     if (isFirst && res?.tabId) {
       firstTabId = res.tabId;
       firstAccount = account;

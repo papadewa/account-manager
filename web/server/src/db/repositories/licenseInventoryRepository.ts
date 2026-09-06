@@ -295,7 +295,7 @@ export class PostgresLicenseAllocationRepository {
     if (filters.channel_id) { where.push(`a.sales_channel_id = $${paramIndex++}`); params.push(filters.channel_id); }
     if (filters.batch_id) { where.push(`b.id = $${paramIndex++}`); params.push(filters.batch_id); }
     if (filters.search) {
-      where.push(`(l.id ILIKE $${paramIndex} OR l.key_prefix ILIKE $${paramIndex} OR b.id ILIKE $${paramIndex})`);
+      where.push(`(l.id ILIKE $${paramIndex} OR l.key_prefix ILIKE $${paramIndex} OR l.license_key ILIKE $${paramIndex} OR b.id ILIKE $${paramIndex})`);
       paramIndex++;
       params.push(`%${filters.search.trim()}%`);
     }
@@ -316,7 +316,7 @@ export class PostgresLicenseAllocationRepository {
     const limitOffsetSql = `LIMIT $${paramIndex++} OFFSET $${paramIndex++}`;
 
     const res = await client.query(`
-      SELECT l.id AS license_id, l.key_prefix, l.license_type, l.billing_cycle, l.status AS license_status,
+      SELECT l.id AS license_id, l.key_prefix, l.license_key, l.license_type, l.billing_cycle, l.status AS license_status,
              l.activation_limit, l.activated_devices, l.activated_at, l.expires_at, l.created_at,
              b.id AS batch_id, a.id AS allocation_id, a.status AS allocation_status, a.allocated_at,
              a.released_at, a.release_note, c.id AS channel_id, c.code AS channel_code, c.display_name AS channel_name
@@ -332,6 +332,7 @@ export class PostgresLicenseAllocationRepository {
     const licenses = res.rows.map(r => ({
       license_id: r.license_id,
       key_prefix: r.key_prefix,
+      license_key: r.license_key || null,
       license_type: r.license_type,
       billing_cycle: r.billing_cycle || null,
       license_status: r.license_status,

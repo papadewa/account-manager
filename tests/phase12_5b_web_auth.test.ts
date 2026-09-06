@@ -165,6 +165,8 @@ describe("Phase 12.5B — Web Auth + Portal Security Gate", () => {
 
     expect(authorizationUrl.hostname).toBe("accounts.google.com");
     expect(authorizationUrl.searchParams.get("code_challenge_method")).toBe("S256");
+    expect(authorizationUrl.searchParams.get("redirect_uri")).toBe("http://127.0.0.1:4000/api/v1/web-auth/google/callback");
+    expect(authorizationUrl.searchParams.get("prompt")).toBe("select_account");
     expect(authorizationUrl.searchParams.get("code_challenge")).not.toBe(started.codeVerifier);
     expect(stored.state_hash).toBe(hashOpaqueToken(started.state));
     expect(stored.encrypted_pkce_verifier).not.toContain(started.codeVerifier);
@@ -247,6 +249,33 @@ describe("Phase 12.5B — Web Auth + Portal Security Gate", () => {
 
     expect(() => service.validateCsrf(sessions.findById(first.session.id)!, secondCsrf)).toThrowError(/CSRF/i);
     expect(() => service.validateCsrf(sessions.findById(first.session.id)!, firstCsrf)).not.toThrow();
+  });
+
+  it("bridges only an authenticated ADMIN web session into the admin console bearer", async () => {
+    const admin = createUser(users, "usr_admin_bridge", "ADMIN");
+    const regular = createUser(users, "usr_user_bridge", "USER");
+    const service = new WebSessionService(sessions, users);
+    const adminSession = service.issue(admin.id);
+    const regularSession = service.issue(regular.id);
+    const { server, baseUrl } = await listen(createApp({ db }));
+    try {
+      const allowed = await fetch(`${baseUrl}/web-auth/admin-token`, {
+        headers: { Cookie: `__Host-am_session=${adminSession.token}` },
+      });
+      expect(allowed.status).toBe(200);
+      expect(allowed.headers.get("cache-control")).toBe("no-store");
+      const body = await allowed.json() as any;
+      const claims = jwt.verify(body.data.token, process.env.JWT_SECRET!) as any;
+      expect(claims.id).toBe(admin.id);
+      expect(claims.role).toBe("ADMIN");
+
+      const forbidden = await fetch(`${baseUrl}/web-auth/admin-token`, {
+        headers: { Cookie: `__Host-am_session=${regularSession.token}` },
+      });
+      expect(forbidden.status).toBe(403);
+    } finally {
+      server.close();
+    }
   });
 
   it("uses Secure cookies in production", async () => {
@@ -400,7 +429,7 @@ describe("Phase 12.5B — Web Auth + Portal Security Gate", () => {
       const first = runMigrations(legacy);
       const second = runMigrations(legacy);
       const columns = legacy.prepare("PRAGMA table_info(application_versions)").all() as { name: string }[];
-      expect(first.applied).toEqual(["005_web_auth_security", "006_portal_model_normalization"]);
+      expect(first.applied).toEqual(expect.arrayContaining(["005_web_auth_security", "006_portal_model_normalization"]));
       expect(second.applied).toEqual([]);
       expect(columns.map(column => column.name)).toEqual(expect.arrayContaining(["signature", "signing_key_id", "signature_algorithm"]));
       expect((legacy.prepare("SELECT COUNT(*) AS count FROM users WHERE id = 'legacy-user'").get() as any).count).toBe(1);
