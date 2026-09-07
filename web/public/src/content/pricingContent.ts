@@ -29,7 +29,7 @@ export const pricingContent = {
   },
   founder: {
     title: "Pricing — Promo Terbatas",
-    message: "Berlaku untuk 100 pembelian berbayar pertama secara total, bukan per paket. Masukkan Code AMHEMAT99 saat pembayaran.",
+    message: "Berlaku untuk 100 pembelian berbayar pertama secara total, bukan per paket.",
     priceLabel: "Price",
     standardReference: "Harga Standard setelah Founder: {price}",
   },
