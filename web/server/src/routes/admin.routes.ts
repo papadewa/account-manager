@@ -16,6 +16,8 @@ import { LicenseInventoryService, resolveInventoryProduct } from "../services/li
 import { createRateLimiter } from "../middleware/rateLimiter.js";
 import { authenticateToken, requireAdmin } from "../middleware/auth.js";
 import { AppError } from "../middleware/errorHandler.js";
+import { safeAdminLicenseDto } from "../security/licenseCredentialDto.js";
+import { revealLicenseCredential } from "../services/licenseCredentialRecoveryService.js";
 import { 
   ApiSuccessResponse, 
   AdminOverviewStats, 
@@ -43,6 +45,12 @@ export function createAdminRoutes(
     windowMs: 60 * 1000,
     maxRequests: 30,
     message: "Too many inventory changes. Please wait before trying again.",
+    keyGenerator: req => req.user?.id || req.ip || "unknown_admin",
+  });
+  const licenseRevealLimiter = createRateLimiter({
+    windowMs: 60 * 1000,
+    maxRequests: 20,
+    message: "Too many license reveal requests. Please wait before trying again.",
     keyGenerator: req => req.user?.id || req.ip || "unknown_admin",
   });
 
@@ -435,7 +443,7 @@ export function createAdminRoutes(
       const plan = planRepo.findById(license.plan_id);
       const user = license.user_id ? userRepo.findById(license.user_id) : null;
       const devices = deviceRepo.findByLicenseId(license.id);
-      const { license_key_hash: _secretHash, ...safeLicense } = license;
+      const safeLicense = safeAdminLicenseDto(license);
 
       const response: ApiSuccessResponse<{
         license: typeof safeLicense;
@@ -455,6 +463,27 @@ export function createAdminRoutes(
     } catch (err) {
       next(err);
     }
+  });
+
+  router.post("/licenses/:id/reveal", licenseRevealLimiter, (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const data = db.transaction(() => {
+        const license = licenseRepo.findById(String(req.params.id));
+        if (!license) throw new AppError(404, "LICENSE_NOT_FOUND", "License not found.");
+        const licenseKey = revealLicenseCredential(license);
+        auditRepo.log({
+          admin_user_id: req.user!.id,
+          action: "LICENSE_KEY_REVEALED",
+          target_type: "LICENSE",
+          target_id: license.id,
+          metadata: { license_id: license.id, key_prefix: license.key_prefix },
+        });
+        return { license_id: license.id, key_prefix: license.key_prefix, license_key: licenseKey };
+      }).immediate();
+      res.setHeader("Cache-Control", "no-store");
+      res.setHeader("Pragma", "no-cache");
+      res.json({ success: true, data });
+    } catch (err) { next(err); }
   });
 
   router.post("/licenses/generate", inventoryMutationLimiter, (req: Request, res: Response, next: NextFunction) => {
@@ -519,7 +548,7 @@ export function createAdminRoutes(
         },
       });
 
-      const { license_key_hash: _revokedHash, ...safeUpdated } = updated;
+      const safeUpdated = safeAdminLicenseDto(updated);
       const response: ApiSuccessResponse<{ license: typeof safeUpdated; revoked: boolean }> = {
         success: true,
         data: { license: safeUpdated, revoked: true },
@@ -552,7 +581,7 @@ export function createAdminRoutes(
         },
       });
 
-      const { license_key_hash: _restoredHash, ...safeRestored } = restored!;
+      const safeRestored = safeAdminLicenseDto(restored!);
       const response: ApiSuccessResponse<{ license: typeof safeRestored; restored: boolean }> = {
         success: true,
         data: { license: safeRestored, restored: true },

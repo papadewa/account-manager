@@ -23,6 +23,8 @@ import { compareSemver } from "../../routes/updates.routes.js";
 import { AppError } from "../../middleware/errorHandler.js";
 import { authenticateToken, requireAdmin, requireRole, generateToken } from "../../middleware/auth.js";
 import { createRateLimiter } from "../../middleware/rateLimiter.js";
+import { safeAdminLicenseDto } from "../../security/licenseCredentialDto.js";
+import { revealLicenseCredential } from "../../services/licenseCredentialRecoveryService.js";
 import {
   clearWebSessionCookie,
   readCookie,
@@ -112,9 +114,8 @@ function callbackFailureCode(error: unknown): string {
   return allowed.has(error.code) ? error.code.toLowerCase() : "authentication_failed";
 }
 
-function safeLicenseDto(license: LicenseEntity): Omit<LicenseEntity, "license_key_hash"> {
-  const { license_key_hash: _secret, ...safe } = license;
-  return safe;
+function safeLicenseDto(license: LicenseEntity) {
+  return safeAdminLicenseDto(license);
 }
 
 export function createPostgresApiV1Routes(deps: PostgresRouteDependencies): Router {
@@ -166,6 +167,12 @@ export function createPostgresApiV1Routes(deps: PostgresRouteDependencies): Rout
     maxRequests: 20,
     message: "Too many portal mutation requests. Please try again later.",
     keyGenerator: req => req.webAuth?.user.id || req.ip || "unknown",
+  });
+  const licenseRevealLimiter = createRateLimiter({
+    windowMs: 60_000,
+    maxRequests: 20,
+    message: "Too many license reveal requests. Please wait before trying again.",
+    keyGenerator: req => req.user?.id || req.ip || "unknown_admin",
   });
 
   // ==========================================
@@ -1708,6 +1715,27 @@ export function createPostgresApiV1Routes(deps: PostgresRouteDependencies): Rout
           devices,
         },
       });
+    } catch (err) { next(err); }
+  });
+
+  admin.post("/licenses/:id/reveal", licenseRevealLimiter, async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const data = await deps.postgres.transaction(async tx => {
+        const license = await deps.licenseRepo.findByIdForUpdate(String(req.params.id), tx);
+        if (!license) throw new AppError(404, "LICENSE_NOT_FOUND", "License not found.");
+        const licenseKey = revealLicenseCredential(license);
+        await deps.auditRepo.log({
+          admin_user_id: req.user!.id,
+          action: "LICENSE_KEY_REVEALED",
+          target_type: "LICENSE",
+          target_id: license.id,
+          metadata: { license_id: license.id, key_prefix: license.key_prefix },
+        }, tx);
+        return { license_id: license.id, key_prefix: license.key_prefix, license_key: licenseKey };
+      });
+      res.setHeader("Cache-Control", "no-store");
+      res.setHeader("Pragma", "no-cache");
+      res.json({ success: true, data });
     } catch (err) { next(err); }
   });
 

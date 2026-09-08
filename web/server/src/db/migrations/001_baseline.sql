@@ -65,7 +65,6 @@ CREATE TABLE "licenses" (
             id TEXT PRIMARY KEY,
             license_key_hash TEXT NOT NULL UNIQUE,
             key_prefix TEXT NOT NULL,
-            license_key TEXT,
             user_id TEXT REFERENCES users(id) ON DELETE CASCADE,
             plan_id TEXT NOT NULL REFERENCES plans(id) ON DELETE RESTRICT,
             license_type TEXT NOT NULL DEFAULT 'FREE' CHECK(license_type IN ('FREE', 'SUBSCRIPTION', 'LIFETIME')),
@@ -234,25 +233,8 @@ CREATE UNIQUE INDEX idx_web_oauth_states_hash
           ON web_oauth_states(state_hash);
 CREATE INDEX idx_web_sessions_expiry
           ON web_sessions(expires_at);
+CREATE INDEX idx_web_sessions_user_active
+          ON web_sessions(user_id, revoked_at);
 CREATE UNIQUE INDEX idx_web_sessions_token_hash
           ON web_sessions(token_hash);
-
-CREATE TABLE feedbacks (
-      id TEXT PRIMARY KEY,
-      user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
-      device_id TEXT,
-      rating INTEGER NOT NULL CHECK(rating BETWEEN 1 AND 5),
-      comment TEXT CHECK(comment IS NULL OR length(comment) <= 1000),
-      display_name TEXT CHECK(display_name IS NULL OR length(display_name) <= 100),
-      app_version TEXT,
-      platform TEXT,
-      is_featured BOOLEAN NOT NULL DEFAULT FALSE,
-      status TEXT NOT NULL DEFAULT 'NEW' CHECK(status IN ('NEW', 'APPROVED', 'REJECTED', 'ARCHIVED')),
-      admin_notes TEXT,
-      created_at TIMESTAMPTZ(3) NOT NULL,
-      updated_at TIMESTAMPTZ(3) NOT NULL
-    );
-
-CREATE INDEX idx_feedbacks_featured ON feedbacks(is_featured, created_at DESC);
-CREATE INDEX idx_feedbacks_rating ON feedbacks(rating);
 

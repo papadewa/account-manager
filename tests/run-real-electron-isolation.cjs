@@ -474,7 +474,9 @@ app.whenReady().then(async () => {
     console.log(`==================================================\n`);
 
     // Output JSON result file for test assertions
-    const outPath = path.resolve(__dirname, "isolation-gate-results.json");
+    const outPath = process.env.ACCOUNT_MANAGER_TEST_ROOT
+      ? path.resolve(process.env.ACCOUNT_MANAGER_TEST_ROOT, "isolation-gate-results.json")
+      : path.resolve(__dirname, "isolation-gate-results.json");
     fs.writeFileSync(outPath, JSON.stringify(results, null, 2));
     console.log(`[result] Written to ${outPath}`);
 

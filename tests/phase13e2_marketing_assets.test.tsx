@@ -100,12 +100,15 @@ describe("Phase 13E.2 — transfer, responsive delivery and accessibility", () =
     expect(dom.querySelectorAll("img")).toHaveLength(1);
     for (const source of dom.querySelectorAll("source")) expect(source.sizes).toContain("max-width");
   });
-  it("provides a native keyboard-accessible full detail link for product screenshots", () => {
+  it("provides a keyboard-accessible popup trigger without a new-tab link", () => {
     for (const id of ["PRODUCT_HERO", "MAIN_PRODUCT_OVERVIEW", "PRESET_DEMO", "EXTENSION_DEMO"] as const) {
-      const link = parse(<MarketingVisual id={id} />).querySelector("a")!;
-      expect(link.tabIndex).toBe(0); expect(link.target).toBe("_blank");
-      expect(link.rel).toContain("noopener"); expect(link.textContent).toContain("tab baru");
-      expect(fs.existsSync(path.join(root, "public", link.getAttribute("href")!))).toBe(true);
+      const dom = parse(<MarketingVisual id={id} />);
+      const trigger = dom.querySelector("button")!;
+      expect(trigger.tabIndex).toBe(0);
+      expect(trigger.getAttribute("aria-haspopup")).toBe("dialog");
+      expect(trigger.querySelector("img")).not.toBeNull();
+      expect(dom.querySelector("a.visual-enlarge")).toBeNull();
+      expect(dom.textContent).not.toContain("tab baru");
     }
   });
   it("retains HTML before/after copy and before-first mobile order", () => {

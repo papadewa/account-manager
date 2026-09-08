@@ -8,6 +8,6 @@ export function EmptyState({ title, message }: { title: string; message: string 
   return <div className="state-card"><Inbox /><h3>{title}</h3><p>{message}</p></div>;
 }
 
-export function ErrorState({ message, retry }: { message: string; retry?: () => void }) {
-  return <div className="state-card state-error" role="alert"><AlertCircle /><h3>Terjadi kendala</h3><p>{message}</p>{retry && <button className="button button-secondary" onClick={retry}><RefreshCw size={17} /> Coba lagi</button>}</div>;
+export function ErrorState({ message, retry, title = "Terjadi kendala", retryLabel = "Coba lagi" }: { message: string; retry?: () => void; title?: string; retryLabel?: string }) {
+  return <div className="state-card state-error" role="alert"><AlertCircle /><h3>{title}</h3><p>{message}</p>{retry && <button className="button button-secondary" onClick={retry}><RefreshCw size={17} /> {retryLabel}</button>}</div>;
 }

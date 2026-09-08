@@ -8,7 +8,15 @@ Phase 12.5 is delivered in bounded slices so the public experience can ship with
 npm run public:dev
 ```
 
-The site runs at `http://127.0.0.1:4173` and proxies `/api` to the platform server at `http://127.0.0.1:4000`.
+The site runs at `http://127.0.0.1:4173` and starts a disposable, in-memory
+preview API at `http://127.0.0.1:4000`. This is the safe default for local UI
+work and does not read or modify Supabase, `platform.db`, or Desktop `Data/`.
+
+To intentionally test against the database configured in `.env`, use:
+
+```bash
+npm run public:dev:connected
+```
 
 ```bash
 npm run public:build

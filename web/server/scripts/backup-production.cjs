@@ -7,12 +7,11 @@
  * 
  * Security:
  * - Zero secrets, passwords, or DATABASE_URL printed to console/logs.
- * - Plaintext license keys are NEVER stored in DB and NEVER exported.
+ * - Legacy plaintext is preserved inside the encrypted backup and counted truthfully.
  * - Backups are encrypted at rest with AES-256-GCM before final storage.
  * - Atomic write: temp directory -> validation -> manifest -> encrypt -> atomic rename.
  */
 
-require('dotenv').config();
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
@@ -62,7 +61,8 @@ function decryptData(encryptedBuffer, passphrase) {
 
 async function runBackup(options = {}) {
   const outDir = path.resolve(options.outDir || 'backups');
-  const passphrase = options.passphrase || process.env.BACKUP_ENCRYPTION_KEY || 'am-secure-prod-backup-passphrase-default';
+  const passphrase = options.passphrase || process.env.BACKUP_ENCRYPTION_KEY;
+  if (!passphrase) throw new Error('BACKUP_ENCRYPTION_KEY_REQUIRED');
   const dryRun = Boolean(options.dryRun);
 
   logSafe(`Starting production backup pipeline...`);
@@ -101,6 +101,7 @@ async function runBackup(options = {}) {
 
   const client = await pool.connect();
   try {
+    await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
     // 1. Dynamic Table Discovery from PostgreSQL schema
     const tablesQuery = `
       SELECT table_name 
@@ -147,7 +148,9 @@ async function runBackup(options = {}) {
       ORDER BY table_name, ordinal_position;
     `;
     const schemaRes = await client.query(schemaQuery);
+    await client.query('COMMIT');
 
+    const licenseCredentialMetadata = detectLicensePlaintext(tableData.licenses || []);
     const payload = {
       version: '1.0.0',
       databaseEngine: 'PostgreSQL',
@@ -159,9 +162,10 @@ async function runBackup(options = {}) {
       schemaColumnsCount: schemaRes.rows.length,
       data: tableData,
       security: {
-        plaintextLicenseKeys: false,
+        plaintextLicenseKeys: licenseCredentialMetadata.plaintextLicenseKeysPresent,
+        ...licenseCredentialMetadata,
         encryptedAtRest: true,
-        credentialsExcluded: true,
+        applicationEncryptionKeyIncluded: false,
       }
     };
 
@@ -174,6 +178,7 @@ async function runBackup(options = {}) {
     // 4. Encrypt with AES-256-GCM
     logSafe(`Encrypting payload with AES-256-GCM...`);
     const encryptedBundle = encryptData(serializedPayload, passphrase);
+    if (!decryptData(encryptedBundle, passphrase).equals(serializedPayload)) throw new Error('BACKUP_ENCRYPTION_VERIFY_FAILED');
 
     const finalFileName = `am-backup-${new Date().toISOString().replace(/[:.]/g, '-')}.am-backup.enc`;
     const finalFilePath = path.join(outDir, finalFileName);
@@ -199,7 +204,8 @@ async function runBackup(options = {}) {
       tableCounts,
       tableHashes,
       excludedTables,
-      plaintextLicenseKeysInBackup: 'NO',
+      plaintextLicenseKeysInBackup: licenseCredentialMetadata.plaintextLicenseKeysPresent ? 'YES' : 'NO',
+      ...licenseCredentialMetadata,
       confidentiality: 'ENCRYPTED_AT_REST',
       status: 'VERIFIED_VALID'
     };
@@ -229,7 +235,14 @@ async function runBackup(options = {}) {
   }
 }
 
+function detectLicensePlaintext(rows) {
+  // Non-null includes malformed/empty plaintext: never hide inconsistent rows.
+  const plaintextLicenseKeyRowCount = rows.filter(row => row.license_key != null).length;
+  return { plaintextLicenseKeysPresent: plaintextLicenseKeyRowCount > 0, plaintextLicenseKeyRowCount };
+}
+
 module.exports = {
+  detectLicensePlaintext,
   runBackup,
   encryptData,
   decryptData
@@ -239,7 +252,7 @@ if (require.main === module) {
   runBackup().then(() => {
     process.exit(0);
   }).catch(err => {
-    logErrorSafe(err.message || 'Backup failed');
+    logErrorSafe('Backup failed; inspect configuration and connectivity securely.');
     process.exit(1);
   });
 }

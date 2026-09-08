@@ -310,14 +310,22 @@ export default function App(){
           setDeviceLimitReached(false);
         }
       } catch (error: any) {
-        setEntitlement(DEFAULT_FREE_ENTITLEMENT);
         const atLimit = isDeviceLimitError(error);
         setDeviceLimitReached(atLimit);
+        let fallbackEnt: any = null;
+        if (!atLimit && isElectron() && (window as any).api?.platformGetCachedEntitlement) {
+          try {
+            fallbackEnt = await (window as any).api.platformGetCachedEntitlement();
+          } catch {}
+        }
+        setEntitlement(fallbackEnt || DEFAULT_FREE_ENTITLEMENT);
         setLicenseFeedback({
           success: false,
           msg: atLimit
             ? "Batas perangkat lisensi telah tercapai. Lepaskan perangkat lama melalui portal akun, lalu coba lagi."
-            : (error?.message || "Status lisensi tidak dapat diverifikasi."),
+            : (fallbackEnt?.license?.plan && fallbackEnt.license.plan !== "FREE"
+                ? "Bekerja dalam mode offline. Lisensi PRO lokal tetap aktif."
+                : (error?.message || "Status lisensi tidak dapat diverifikasi.")),
         });
       }
     }
@@ -419,7 +427,7 @@ export default function App(){
   }, [entitlement]);
   const [backupPreview,setBackupPreview] = useState<any>(null);
   const [backupFilePath,setBackupFilePath] = useState<string>("");
-  const [backupStrategy,setBackupStrategy] = useState<{group:"skip"|"replace"|"new", account:"skip"|"replace"|"new"}>({group:"skip", account:"skip"});
+  const [backupStrategy,setBackupStrategy] = useState<{group:"skip"|"replace"|"new", account:"skip"|"replace"|"new", preset:"skip"|"replace"|"new"}>({group:"skip", account:"skip", preset:"skip"});
   const [tabs,setTabs] = useState<Tab[]>([]);
   const [activeTabId,setActiveTabId] = useState<string|null>(null);
   const [crashedTabId,setCrashedTabId] = useState<string|null>(null);
@@ -455,6 +463,8 @@ export default function App(){
     lastCheckedAt: null,
   });
   const [showUpdatePanel, setShowUpdatePanel] = useState<boolean>(false);
+  const [isCheckingUpdate, setIsCheckingUpdate] = useState<boolean>(false);
+  const [updateFeedback, setUpdateFeedback] = useState<string | null>(null);
 
   const handleGoogleLogin = async () => {
     if (!isElectron() || !(window as any).api?.authStartGoogleLogin) return;
@@ -495,39 +505,55 @@ export default function App(){
 
   const handleManualCheckForUpdate = async () => {
     if (!isElectron() || !(window as any).api?.platformCheckUpdate) return;
+    setIsCheckingUpdate(true);
+    setUpdateFeedback(null);
     try {
       setUpdateState((prev: any) => ({ ...prev, status: "CHECKING", error: null }));
       const manifest = await (window as any).api.platformCheckUpdate();
       if (manifest && manifest.latest_version) {
+        const isAvail = Boolean(manifest.update_available);
         setUpdateState((prev: any) => ({
           ...prev,
           currentVersion: manifest.current_version || prev.currentVersion,
           latestVersion: manifest.latest_version || prev.latestVersion,
-          updateAvailable: Boolean(manifest.update_available),
+          updateAvailable: isAvail,
           mandatory: Boolean(manifest.mandatory),
           releaseNotes: Array.isArray(manifest.release_notes) ? manifest.release_notes : [],
           downloadUrl: manifest.download_url || prev.downloadUrl,
           packageHash: manifest.package_hash || prev.packageHash,
-          status: Boolean(manifest.update_available) ? "AVAILABLE" : "NO_UPDATE",
+          status: isAvail ? "AVAILABLE" : "NO_UPDATE",
           error: null,
         }));
+        if (isAvail) {
+          setUpdateFeedback(`Versi baru v${manifest.latest_version} tersedia!`);
+        } else {
+          setUpdateFeedback("Aplikasi sudah menggunakan versi terbaru.");
+        }
+      } else {
+        setUpdateFeedback("Aplikasi sudah menggunakan versi terbaru.");
       }
     } catch (error: any) {
-      setUpdateState((prev: any) => ({ ...prev, status: "FAILED", error: error?.message || "Unable to check for updates." }));
+      setUpdateState((prev: any) => ({ ...prev, status: "FAILED", error: error?.message || "Gagal memeriksa pembaruan." }));
+      setUpdateFeedback(null);
+    } finally {
+      setIsCheckingUpdate(false);
     }
   };
 
   const handleDownloadUpdate = async () => {
     if (!isElectron() || !(window as any).api?.platformDownloadUpdate) return;
+    setUpdateFeedback(null);
+    setUpdateState((prev: any) => ({ ...prev, status: "DOWNLOADING", progress: 0, error: null }));
     try {
       const result = await (window as any).api.platformDownloadUpdate();
       if (result?.ok) {
-        setUpdateState((prev: any) => ({ ...prev, status: "READY", verified: true }));
+        setUpdateState((prev: any) => ({ ...prev, status: "READY", verified: true, progress: 100, error: null }));
+        setUpdateFeedback("Unduhan selesai & terverifikasi. Siap dipasang.");
       } else {
-        setUpdateState((prev: any) => ({ ...prev, status: "FAILED", error: result?.error || "Download failed." }));
+        setUpdateState((prev: any) => ({ ...prev, status: "FAILED", error: result?.error || "Gagal mengunduh pembaruan.", progress: 0 }));
       }
     } catch (error: any) {
-      setUpdateState((prev: any) => ({ ...prev, status: "FAILED", error: error?.message || "Download failed." }));
+      setUpdateState((prev: any) => ({ ...prev, status: "FAILED", error: error?.message || "Gagal mengunduh pembaruan.", progress: 0 }));
     }
   };
 
@@ -707,6 +733,27 @@ export default function App(){
   },[]);
 
   useEffect(() => {
+    refreshUpdateState();
+    if (isElectron() && (window as any).api?.onUpdateState) {
+      const unsub = (window as any).api.onUpdateState((state: any) => {
+        if (state) {
+          setUpdateState(state);
+          if (state.status === "DOWNLOADING") {
+            setUpdateFeedback(null);
+          } else if (state.status === "READY") {
+            setUpdateFeedback("Pembaruan siap dipasang. Klik 'Restart & Update'.");
+          } else if (state.status === "FAILED" && state.error) {
+            setUpdateFeedback(null);
+          }
+        }
+      });
+      return () => {
+        if (typeof unsub === "function") unsub();
+      };
+    }
+  }, []);
+
+  useEffect(() => {
     if (updateState.updateAvailable || updateState.status === "AVAILABLE") {
       setShowUpdatePanel(true);
     }
@@ -762,8 +809,10 @@ export default function App(){
 
     let rafId: number | null = null;
     const syncBounds=()=>{
+      if (isAddrFocusedRef.current) return;
       if (rafId) cancelAnimationFrame(rafId);
       rafId = requestAnimationFrame(()=>{
+        if (isAddrFocusedRef.current) return;
         if(!browserRef.current) return;
         const rect = browserRef.current.getBoundingClientRect();
         if(!rect || rect.width<100 || rect.height<100) return;
@@ -1085,9 +1134,9 @@ export default function App(){
     try {
       const defaultBounds = {
         x: collapsedSidebar ? 72 : 280,
-        y: 96 + 40,
+        y: 144,
         width: Math.max(400, window.innerWidth - (collapsedSidebar ? 72 : 280)),
-        height: Math.max(300, window.innerHeight - 96 - 40 - 44)
+        height: Math.max(300, window.innerHeight - 144)
       };
       const rect = browserRef.current?.getBoundingClientRect();
       const bounds = (rect && rect.width > 100 && rect.height > 100)
@@ -1330,9 +1379,9 @@ export default function App(){
     const rect = browserRef.current?.getBoundingClientRect();
     const defaultBounds = {
       x: collapsedSidebar ? 72 : 280,
-      y: 96 + 40,
+      y: 144,
       width: Math.max(400, window.innerWidth - (collapsedSidebar ? 72 : 280)),
-      height: Math.max(300, window.innerHeight - 96 - 40 - 44)
+      height: Math.max(300, window.innerHeight - 144)
     };
     const bounds = (rect && rect.width > 100 && rect.height > 100)
       ? { x: Math.round(rect.left), y: Math.round(rect.top), width: Math.round(rect.width), height: Math.round(rect.height) }
@@ -1389,7 +1438,7 @@ export default function App(){
     setActiveTabId(tabId); 
     setView("browser");
     const rect = browserRef.current?.getBoundingClientRect();
-    let bounds = { x: collapsedSidebar?72:280, y: 96+40, width: window.innerWidth - (collapsedSidebar?72:280), height: window.innerHeight - 96 - 40 - 44 };
+    let bounds = { x: collapsedSidebar?72:280, y: 144, width: window.innerWidth - (collapsedSidebar?72:280), height: Math.max(300, window.innerHeight - 144) };
     if(rect) bounds = { x: Math.round(rect.left), y: Math.round(rect.top), width: Math.round(rect.width), height: Math.round(rect.height) };
     if(isElectron()) await (window as any).api.tabsSwitch(tabId, bounds);
     const t = tabs.find(x=>x.id===tabId);
@@ -1410,7 +1459,7 @@ export default function App(){
         setAddr(next.url);
         if(isElectron()){
           const rect = browserRef.current?.getBoundingClientRect();
-          let bounds = { x: collapsedSidebar?72:280, y: 96+40, width: window.innerWidth - (collapsedSidebar?72:280), height: window.innerHeight - 96 - 40 - 44 };
+          let bounds = { x: collapsedSidebar?72:280, y: 144, width: window.innerWidth - (collapsedSidebar?72:280), height: Math.max(300, window.innerHeight - 144) };
           if(rect) bounds = { x: Math.round(rect.left), y: Math.round(rect.top), width: Math.round(rect.width), height: Math.round(rect.height) };
           await (window as any).api.tabsSwitch(next.id, bounds);
         }
@@ -1443,7 +1492,7 @@ export default function App(){
     if(!acc || !grp) return;
     if(isElectron()){
       const rect = browserRef.current?.getBoundingClientRect();
-      let bounds = { x: collapsedSidebar?72:280, y: 96+40, width: window.innerWidth - (collapsedSidebar?72:280), height: window.innerHeight - 96 - 40 - 44 };
+      let bounds = { x: collapsedSidebar?72:280, y: 144, width: window.innerWidth - (collapsedSidebar?72:280), height: Math.max(300, window.innerHeight - 144) };
       if(rect) bounds = { x: Math.round(rect.left), y: Math.round(rect.top), width: Math.round(rect.width), height: Math.round(rect.height) };
       const res = await (window as any).api.tabsDuplicate(tabId, bounds);
       if(res?.tabId){
@@ -1590,9 +1639,9 @@ export default function App(){
       const rect = browserRef.current?.getBoundingClientRect();
       const defaultBounds = {
         x: collapsedSidebar ? 72 : 280,
-        y: 96 + 40,
+        y: 144,
         width: Math.max(400, window.innerWidth - (collapsedSidebar ? 72 : 280)),
-        height: Math.max(300, window.innerHeight - 96 - 40 - 44)
+        height: Math.max(300, window.innerHeight - 144)
       };
       const bounds = (rect && rect.width > 100 && rect.height > 100)
         ? { x: Math.round(rect.left), y: Math.round(rect.top), width: Math.round(rect.width), height: Math.round(rect.height) }
@@ -1605,9 +1654,9 @@ export default function App(){
     }
   }
 
-  async function navGo(){ 
+  async function navGo(targetUrl?: string){ 
     if(!isPro) return;
-    let u = addr.trim(); 
+    let u = (typeof targetUrl === "string" ? targetUrl : addr).trim(); 
     if(!u) return; 
     try{ 
       const v = validUrl(u); 
@@ -1775,7 +1824,7 @@ export default function App(){
                   <div className="text-xs font-semibold text-text-primary">Update</div>
                   <button onClick={() => setShowUpdatePanel(false)} className="text-text-muted hover:text-text-primary"><X size={13} /></button>
                 </div>
-                <div className="text-[11px] text-text-muted mb-2">Installed: {updateState.currentVersion || "0.0.0"}</div>
+                <div className="text-[11px] text-text-muted mb-1">Installed: {updateState.currentVersion || "0.0.0"}</div>
                 <div className="text-[11px] text-text-muted mb-2">Latest: {updateState.latestVersion || updateState.currentVersion || "0.0.0"}</div>
                 {updateState.releaseNotes?.length ? (
                   <ul className="list-disc pl-4 space-y-1 text-[11px] text-text-secondary mb-3">
@@ -1785,20 +1834,55 @@ export default function App(){
                   <div className="text-[11px] text-text-muted mb-3">No release notes available.</div>
                 )}
                 {updateState.status === "FAILED" && updateState.error && (
-                  <div className="text-[11px] text-danger mb-3">{updateState.error}</div>
+                  <div className="text-[11px] text-danger mb-3 p-1.5 rounded bg-danger/10 border border-danger/20 font-mono text-[10px] break-words">{updateState.error}</div>
                 )}
-                {updateState.status === "DOWNLOADING" && (
+                {updateFeedback && (
+                  <div className={`text-[11px] mb-3 flex items-center gap-1.5 ${updateState.updateAvailable ? "text-accent" : "text-success"}`}>
+                    <CheckCircle2 size={13} className="shrink-0" />
+                    <span>{updateFeedback}</span>
+                  </div>
+                )}
+                {(updateState.status === "DOWNLOADING" || updateState.status === "VERIFYING") && (
                   <div className="mb-3">
-                    <div className="h-2 rounded-full bg-surface overflow-hidden">
-                      <div className="h-full bg-accent" style={{ width: `${updateState.progress || 0}%` }} />
+                    <div className="flex items-center justify-between text-[11px] text-text-secondary mb-1">
+                      <span>{updateState.status === "VERIFYING" ? "Memverifikasi..." : "Mengunduh..."}</span>
+                      <span className="font-mono font-semibold">{updateState.progress || 0}%</span>
                     </div>
-                    <div className="text-[10px] text-text-muted mt-1">{updateState.progress || 0}%</div>
+                    <div className="h-2 rounded-full bg-border/50 overflow-hidden">
+                      <div className="h-full bg-accent transition-all duration-200" style={{ width: `${Math.max(5, updateState.progress || 0)}%` }} />
+                    </div>
                   </div>
                 )}
                 <div className="flex gap-2">
-                  <button onClick={handleManualCheckForUpdate} className="flex-1 h-8 rounded-input bg-surface border border-border text-[11px] font-medium text-text-primary hover:border-accent/30 transition-colors">Check</button>
-                  {(updateState.updateAvailable || updateState.status === "AVAILABLE") && (
-                    <button onClick={handleDownloadUpdate} className="flex-1 h-8 rounded-input bg-accent text-sidebar text-[11px] font-semibold hover:brightness-110 transition-colors">Download</button>
+                  <button
+                    onClick={handleManualCheckForUpdate}
+                    disabled={isCheckingUpdate || updateState.status === "DOWNLOADING" || updateState.status === "VERIFYING"}
+                    className="flex-1 h-8 rounded-input bg-surface border border-border text-[11px] font-medium text-text-primary hover:border-accent/30 disabled:opacity-50 disabled:cursor-not-allowed transition-colors flex items-center justify-center gap-1.5"
+                  >
+                    {isCheckingUpdate ? (
+                      <>
+                        <RefreshCw size={12} className="animate-spin text-accent" />
+                        <span>Memeriksa...</span>
+                      </>
+                    ) : (
+                      "Check"
+                    )}
+                  </button>
+                  {(updateState.updateAvailable || updateState.status === "AVAILABLE") && updateState.status !== "READY" && (
+                    <button
+                      onClick={handleDownloadUpdate}
+                      disabled={updateState.status === "DOWNLOADING" || updateState.status === "VERIFYING"}
+                      className="flex-1 h-8 rounded-input bg-accent text-sidebar text-[11px] font-semibold hover:brightness-110 disabled:opacity-50 disabled:cursor-not-allowed transition-colors flex items-center justify-center gap-1.5"
+                    >
+                      {updateState.status === "DOWNLOADING" || updateState.status === "VERIFYING" ? (
+                        <>
+                          <RefreshCw size={12} className="animate-spin text-sidebar" />
+                          <span>{updateState.status === "VERIFYING" ? "Verifikasi..." : `${updateState.progress || 0}%`}</span>
+                        </>
+                      ) : (
+                        "Download"
+                      )}
+                    </button>
                   )}
                   {updateState.status === "READY" && (
                     <button onClick={handleApplyUpdate} className="flex-1 h-8 rounded-input bg-success text-sidebar text-[11px] font-semibold hover:brightness-110 transition-colors">Restart & Update</button>
@@ -2843,11 +2927,14 @@ export default function App(){
                     <input 
                       value={addr} 
                       readOnly={!isPro}
+                      onMouseDown={() => { if (isPro) isAddrFocusedRef.current = true; }}
                       onFocus={() => { if (isPro) isAddrFocusedRef.current = true; }}
                       onBlur={() => {
                         if (isPro) {
                           isAddrFocusedRef.current = false;
-                          if (bState?.url) setAddr(bState.url);
+                          setTimeout(() => {
+                            if (!isAddrFocusedRef.current && bState?.url) setAddr(bState.url);
+                          }, 200);
                         }
                       }}
                       onChange={e => isPro && setAddr(e.target.value)} 
@@ -2858,8 +2945,9 @@ export default function App(){
                     />
                     {isPro && (
                       <button 
-                        onClick={navGo} 
-                        className="text-xs px-2.5 py-0.5 rounded-full bg-accent text-sidebar font-semibold hover:bg-accent-hover transition-colors flex items-center gap-1"
+                        onMouseDown={e => e.preventDefault()}
+                        onClick={() => navGo(addr)} 
+                        className="text-xs px-2.5 py-0.5 rounded-full bg-accent text-sidebar font-semibold hover:bg-accent-hover transition-colors flex items-center gap-1 cursor-pointer"
                       >
                         <span>Go</span> <ArrowRight size={11} />
                       </button>
@@ -4013,16 +4101,90 @@ export default function App(){
 
                 {settingsTab==="backup" && (
                   <div className="space-y-4">
+                    {/* Card 1: Metadata Workspace Backup */}
                     <div className="rounded-card bg-bg border border-border p-4">
-                      <div className="font-medium text-text-primary text-sm">Backup & Restore</div>
-                      <div className="text-xs text-text-muted mt-1">Export/Import metadata grup dan akun.</div>
+                      <div className="font-semibold text-text-primary text-sm flex items-center gap-2">
+                        <Database size={15} className="text-accent" />
+                        <span>Ekspor & Impor Metadata Workspace (.awmbackup)</span>
+                      </div>
+                      <div className="text-xs text-text-muted mt-1 leading-relaxed">
+                        Mencadangkan daftar Grup, Akun, Preset Tab, dan Pengaturan. Format ini berprinsip <span className="text-text-secondary font-medium">Zero-Credential</span> (kata sandi dan cookie sesi login tidak diekspor demi keamanan) sehingga aman untuk dibagikan atau dipindahkan ke perangkat lain.
+                      </div>
                       <div className="grid grid-cols-2 gap-3 mt-4">
-                        <button onClick={async()=>{ if(!isElectron()) return alert("Butuh Electron"); const r=await (window as any).api.backupExport(); if(!r.canceled) alert("Export berhasil: " + r.filePath); }} className="h-10 rounded-input bg-gradient-to-br from-accent to-accent-2 text-sidebar font-semibold text-xs shadow-gold-glow flex items-center justify-center gap-1.5">
-                          <Database size={13} /> Export Workspace
+                        <button
+                          type="button"
+                          onClick={async()=>{
+                            if(!isElectron()) return alert("Fitur ini membutuhkan aplikasi Desktop");
+                            try {
+                              const r = await (window as any).api.backupExport();
+                              if(!r.canceled && r.filePath){
+                                setBulkResultModal({
+                                  title: "Ekspor Workspace Berhasil",
+                                  message: `Berhasil mencadangkan ${r.groups ?? 0} grup, ${r.accounts ?? 0} akun, dan ${r.presets ?? 0} preset tab.`,
+                                  details: [`File tersimpan di: ${r.filePath}`]
+                                });
+                              }
+                            } catch(err: any) {
+                              alert("Gagal mengekspor workspace: " + (err?.message || err));
+                            }
+                          }}
+                          className="h-10 rounded-input bg-gradient-to-br from-accent to-accent-2 text-sidebar font-semibold text-xs shadow-gold-glow flex items-center justify-center gap-1.5 hover:brightness-110 transition-all"
+                        >
+                          <Database size={13} /> Ekspor Workspace (.awmbackup)
                         </button>
-                        <button onClick={async()=>{ if(!isElectron()) return alert("Butuh Electron"); const sel=await (window as any).api.backupSelect(); if(sel.canceled) return; setBackupFilePath(sel.filePath); try{ const preview=await (window as any).api.backupPreview(sel.filePath); setBackupPreview(preview); }catch(e:any){ alert(e.message); } }} className="h-10 rounded-input bg-surface border border-border text-xs text-text-primary hover:border-accent/30 flex items-center justify-center gap-1.5">
-                          <FolderOpen size={13} /> Import Workspace
+                        <button
+                          type="button"
+                          onClick={async()=>{
+                            if(!isElectron()) return alert("Fitur ini membutuhkan aplikasi Desktop");
+                            try {
+                              const sel = await (window as any).api.backupSelect();
+                              if(sel.canceled || !sel.filePath) return;
+                              setBackupFilePath(sel.filePath);
+                              const preview = await (window as any).api.backupPreview(sel.filePath);
+                              setBackupPreview(preview);
+                            } catch(e:any) {
+                              alert("Gagal membaca file cadangan: " + (e?.message || e));
+                            }
+                          }}
+                          className="h-10 rounded-input bg-surface border border-border text-xs text-text-primary hover:border-accent/40 hover:bg-surface-elevated flex items-center justify-center gap-1.5 transition-all"
+                        >
+                          <FolderOpen size={13} /> Impor Workspace (.awmbackup)
                         </button>
+                      </div>
+                    </div>
+
+                    {/* Card 2: Full Portable Data & Session Backup */}
+                    <div className="rounded-card bg-bg border border-border p-4">
+                      <div className="font-semibold text-text-primary text-sm flex items-center gap-2">
+                        <FolderOpen size={15} className="text-accent" />
+                        <span>Pencadangan Penuh & Sesi Login (Mode Portabel)</span>
+                      </div>
+                      <div className="text-xs text-text-muted mt-1 leading-relaxed">
+                        Aplikasi Account Manager beroperasi penuh secara mandiri (self-contained). Seluruh data kerja termasuk <span className="text-text-secondary font-medium">sesi login aktif, cookie browser, ekstensi, dan cache</span> tersimpan di dalam folder <span className="font-mono text-text-secondary">Data</span>.
+                      </div>
+                      <div className="mt-3 p-3 rounded-xl bg-surface border border-border/80 text-xs flex items-center justify-between gap-3">
+                        <div className="min-w-0">
+                          <div className="text-[11px] text-text-muted">Lokasi Folder Data Portabel:</div>
+                          <div className="font-mono text-accent text-[11px] truncate mt-0.5" title={portableInfo?.dataRoot || "Data"}>
+                            {portableInfo?.dataRoot || "Data"}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={async()=>{
+                            if(isElectron() && (window as any).api?.openWorkspaceFolder){
+                              await (window as any).api.openWorkspaceFolder();
+                            } else {
+                              alert("Lokasi folder data: " + (portableInfo?.dataRoot || "Data"));
+                            }
+                          }}
+                          className="h-8 px-3 rounded-input bg-accent/20 border border-accent/40 text-accent font-semibold text-xs hover:bg-accent/30 flex items-center gap-1.5 shrink-0 transition-all"
+                        >
+                          <ExternalLink size={12} /> Buka Folder Data
+                        </button>
+                      </div>
+                      <div className="mt-2.5 text-[11px] text-text-muted leading-relaxed">
+                        <span className="font-semibold text-accent">Tips:</span> Untuk memindahkan aplikasi ke laptop/PC lain tanpa perlu login ulang ke akun Anda, cukup salin seluruh folder aplikasi beserta folder <span className="font-mono text-text-secondary">Data</span> ini ke flashdisk atau disk eksternal.
                       </div>
                     </div>
                   </div>
@@ -4818,6 +4980,121 @@ export default function App(){
             <button onClick={() => setBulkResultModal(null)} className="mt-5 w-full h-9 rounded-input bg-accent text-sidebar font-semibold text-xs shadow-gold-glow hover:brightness-110">
               Selesai
             </button>
+          </div>
+        </div>
+      )}
+
+      {/* 6.5. Backup Import Confirmation Modal */}
+      {backupPreview && (
+        <div className="fixed inset-0 bg-black/75 backdrop-blur-sm flex items-center justify-center z-50 p-4 animate-fade-in" onClick={() => setBackupPreview(null)}>
+          <div onClick={e => e.stopPropagation()} className="w-full max-w-lg rounded-dialog bg-surface border border-accent/40 shadow-card p-6 batik-corner animate-slide-up flex flex-col">
+            <div className="flex items-start justify-between pb-3 border-b border-border">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-accent/20 border border-accent/40 flex items-center justify-center text-accent shadow-gold-glow shrink-0">
+                  <FolderOpen size={18} />
+                </div>
+                <div>
+                  <div className="font-bold text-text-primary text-base">Pratinjau Impor Workspace</div>
+                  <div className="text-xs text-text-muted">Konfirmasi data sebelum dimasukkan ke aplikasi</div>
+                </div>
+              </div>
+              <button onClick={() => setBackupPreview(null)} className="text-text-muted hover:text-text-primary">
+                <X size={16} />
+              </button>
+            </div>
+
+            {/* File summary */}
+            <div className="my-4 p-3.5 rounded-xl bg-bg border border-border space-y-2">
+              <div className="flex items-center justify-between text-xs">
+                <span className="text-text-muted">Tanggal Cadangan:</span>
+                <span className="font-medium text-text-primary">
+                  {backupPreview.createdAt ? new Date(backupPreview.createdAt).toLocaleString("id-ID") : "-"}
+                </span>
+              </div>
+              <div className="flex items-center justify-between text-xs">
+                <span className="text-text-muted">Versi Cadangan:</span>
+                <span className="font-mono text-text-primary">v{backupPreview.appVersion || "1.0.0"}</span>
+              </div>
+              <div className="pt-2 border-t border-border/50 grid grid-cols-3 gap-2 text-center">
+                <div className="p-2.5 rounded-lg bg-surface border border-border/60">
+                  <div className="text-lg font-bold text-accent">{backupPreview.groups ?? 0}</div>
+                  <div className="text-[11px] text-text-muted">Grup</div>
+                </div>
+                <div className="p-2.5 rounded-lg bg-surface border border-border/60">
+                  <div className="text-lg font-bold text-accent">{backupPreview.accounts ?? 0}</div>
+                  <div className="text-[11px] text-text-muted">Akun</div>
+                </div>
+                <div className="p-2.5 rounded-lg bg-surface border border-border/60">
+                  <div className="text-lg font-bold text-accent">{backupPreview.presets ?? 0}</div>
+                  <div className="text-[11px] text-text-muted">Preset Tab</div>
+                </div>
+              </div>
+            </div>
+
+            {/* Strategy selection */}
+            <div className="space-y-2">
+              <label className="text-xs font-semibold text-text-primary">Strategi Penanganan Konflik Data:</label>
+              <div className="grid grid-cols-3 gap-2">
+                {[
+                  { id: "skip", title: "Lewati", desc: "Pertahankan data lokal jika ada yang sama" },
+                  { id: "replace", title: "Timpa", desc: "Perbarui data lokal dengan file cadangan" },
+                  { id: "new", title: "Salinan Baru", desc: "Impor semua sebagai item baru" }
+                ].map(opt => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setBackupStrategy({ group: opt.id as any, account: opt.id as any, preset: opt.id as any })}
+                    className={`p-2.5 rounded-xl border text-left flex flex-col justify-between transition-all ${
+                      backupStrategy.group === opt.id 
+                        ? "bg-accent/15 border-accent text-accent shadow-sm" 
+                        : "bg-bg border-border text-text-muted hover:border-accent/30 hover:text-text-primary"
+                    }`}
+                  >
+                    <div className="font-semibold text-xs text-text-primary flex items-center gap-1.5">
+                      <span className={`w-2 h-2 rounded-full ${backupStrategy.group === opt.id ? "bg-accent" : "bg-border"}`} />
+                      {opt.title}
+                    </div>
+                    <div className="text-[10px] mt-1 text-text-muted leading-tight">{opt.desc}</div>
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="mt-3 text-[11px] text-text-muted leading-relaxed bg-bg/50 p-2.5 rounded-lg border border-border/50">
+              <span className="font-semibold text-accent">Aman & Terlindungi:</span> Cadangan keselamatan otomatis dibuat sebelum data ditulis. Jika terjadi kegagalan, data awal Anda tidak akan hilang.
+            </div>
+
+            {/* Actions */}
+            <div className="mt-5 pt-3 border-t border-border flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setBackupPreview(null)}
+                className="h-9 px-4 rounded-input bg-bg border border-border text-xs text-text-secondary hover:text-text-primary"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    const res = await (window as any).api.backupImport(backupFilePath, backupStrategy);
+                    setBackupPreview(null);
+                    await refresh();
+                    setBulkResultModal({
+                      title: "Impor Workspace Berhasil",
+                      message: `Berhasil memulihkan ${res.groups ?? 0} grup, ${res.accounts ?? 0} akun, dan ${res.presets ?? 0} preset tab ke dalam workspace Anda.`,
+                      details: res.safetyDir ? [`Cadangan keselamatan tersimpan di: ${res.safetyDir}`] : undefined
+                    });
+                  } catch (err: any) {
+                    alert("Gagal mengimpor workspace: " + (err?.message || err));
+                  }
+                }}
+                className="h-9 px-5 rounded-input bg-accent text-sidebar font-semibold text-xs shadow-gold-glow hover:brightness-110 flex items-center gap-1.5"
+              >
+                <FolderOpen size={13} />
+                <span>Mulai Impor Sekarang</span>
+              </button>
+            </div>
           </div>
         </div>
       )}

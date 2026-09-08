@@ -15,8 +15,8 @@ export function usePageMeta(title: string, description: string, noindex = false)
   useEffect(() => {
     const route = window.location.pathname === "/" ? "/" : window.location.pathname.replace(/\/+$/, "");
     const configured = PUBLIC_SEO[route];
-    const finalTitle = configured?.title || `${title} — Account Manager`;
-    const finalDescription = configured?.description || description;
+    const finalTitle = `${title} — Account Manager`;
+    const finalDescription = description;
     const shouldNoindex = noindex || configured?.indexable === false;
     const canonical = canonicalUrl(window.location.origin, route);
     document.title = finalTitle;

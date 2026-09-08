@@ -4,8 +4,12 @@ import type { PostgresDatabase } from './postgres.js';
 
 const baseline = readFileSync(new URL('./migrations/001_baseline.sql', import.meta.url), 'utf8');
 const editablePrices = readFileSync(new URL('./migrations/002_editable_commerce_prices.sql', import.meta.url), 'utf8');
+const licenseCredentialEncryption = readFileSync(new URL('./migrations/003_license_credential_encryption.sql', import.meta.url), 'utf8');
+const schemaConvergence = readFileSync(new URL('./migrations/004_schema_convergence.sql', import.meta.url), 'utf8');
 const baselineVersion = 'postgres_001_baseline_' + createHash('sha256').update(baseline).digest('hex');
 const editablePricesVersion = 'postgres_002_editable_commerce_prices_' + createHash('sha256').update(editablePrices).digest('hex');
+const licenseCredentialEncryptionVersion = 'postgres_003_license_credential_encryption_' + createHash('sha256').update(licenseCredentialEncryption).digest('hex');
+const schemaConvergenceVersion = 'postgres_004_schema_convergence_' + createHash('sha256').update(schemaConvergence).digest('hex');
 
 /** Explicit invocation only; never called by legacy SQLite startup. */
 export async function initializePostgres(db: PostgresDatabase): Promise<void> {
@@ -18,12 +22,20 @@ export async function initializePostgres(db: PostgresDatabase): Promise<void> {
       const applied = await tx.query('SELECT name FROM migrations ORDER BY id');
       const names = applied.rows.map(row => row.name);
       const isBaselineValid = names[0] === baselineVersion || (typeof names[0] === 'string' && names[0].startsWith('postgres_001_baseline_'));
-      if (!isBaselineValid || (names.length > 1 && names[1] !== editablePricesVersion) || names.length > 2) {
+      if (!isBaselineValid || (names.length > 1 && names[1] !== editablePricesVersion) || (names.length > 2 && names[2] !== licenseCredentialEncryptionVersion) || (names.length > 3 && names[3] !== schemaConvergenceVersion) || names.length > 4) {
         throw new Error('PostgreSQL migration history mismatch; manual review required.');
       }
       if (names.length === 1) {
         await tx.query(editablePrices);
         await tx.query('INSERT INTO migrations (name, applied_at) VALUES ($1, $2)', [editablePricesVersion, new Date()]);
+      }
+      if (names.length <= 2) {
+        await tx.query(licenseCredentialEncryption);
+        await tx.query('INSERT INTO migrations (name, applied_at) VALUES ($1, $2)', [licenseCredentialEncryptionVersion, new Date()]);
+      }
+      if (names.length <= 3) {
+        await tx.query(schemaConvergence);
+        await tx.query('INSERT INTO migrations (name, applied_at) VALUES ($1, $2)', [schemaConvergenceVersion, new Date()]);
       }
       return;
     }
@@ -34,5 +46,9 @@ export async function initializePostgres(db: PostgresDatabase): Promise<void> {
     await tx.query('INSERT INTO migrations (name, applied_at) VALUES ($1, $2)', [baselineVersion, new Date()]);
     await tx.query(editablePrices);
     await tx.query('INSERT INTO migrations (name, applied_at) VALUES ($1, $2)', [editablePricesVersion, new Date()]);
+    await tx.query(licenseCredentialEncryption);
+    await tx.query('INSERT INTO migrations (name, applied_at) VALUES ($1, $2)', [licenseCredentialEncryptionVersion, new Date()]);
+    await tx.query(schemaConvergence);
+    await tx.query('INSERT INTO migrations (name, applied_at) VALUES ($1, $2)', [schemaConvergenceVersion, new Date()]);
   });
 }

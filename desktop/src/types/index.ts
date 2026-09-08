@@ -79,6 +79,13 @@ declare global {
       getDBPath: () => Promise<string>;
       getProfilePath: (profileId:string) => Promise<string>;
       onDBChanged: (cb:()=>void) => void;
+      // Backup & Portable
+      backupExport?: () => Promise<{ canceled: boolean; filePath?: string; groups?: number; accounts?: number; presets?: number }>;
+      backupSelect?: () => Promise<{ canceled: boolean; filePath?: string }>;
+      backupPreview?: (filePath: string) => Promise<any>;
+      backupImport?: (filePath: string, strategy: any) => Promise<{ success: boolean; safetyDir?: string; groups: number; accounts: number; presets: number }>;
+      getPortableInfo?: () => Promise<any>;
+      openWorkspaceFolder?: () => Promise<{ success: boolean; path?: string }>;
       // integrated browser
       browserOpen: (account:Account, groupUrl:string, bounds:{x:number,y:number,width:number,height:number}) => Promise<any>;
       browserClose: () => Promise<any>;
@@ -121,6 +128,7 @@ declare global {
       platformDownloadUpdate?: () => Promise<any>;
       platformApplyUpdate?: () => Promise<any>;
       platformCancelUpdate?: () => Promise<any>;
+      onUpdateState?: (cb: (state: any) => void) => () => void;
       platformVerifyLicense?: (licenseKey?: string) => Promise<any>;
       platformActivateLicense?: (licenseKey: string, deviceName?: string) => Promise<any>;
       platformDeactivateDevice?: () => Promise<boolean>;

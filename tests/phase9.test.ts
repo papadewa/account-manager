@@ -29,7 +29,9 @@ import { EntitlementService, SUBSCRIPTION_DURATION_MS } from "../web/server/src/
 import { createLicensesRoutes } from "../web/server/src/routes/licenses.routes.js";
 import { errorHandler } from "../web/server/src/middleware/errorHandler.js";
 
-const TEST_DB_PATH = path.join(process.cwd(), "test_phase9_full.sqlite");
+const TEST_ROOT = process.env.ACCOUNT_MANAGER_TEST_ROOT;
+if (!TEST_ROOT) throw new Error("Test isolation violation: ACCOUNT_MANAGER_TEST_ROOT is required");
+const TEST_DB_PATH = path.join(TEST_ROOT, "test_phase9_full.sqlite");
 const JWT_SECRET = "phase9_test_jwt_secret_key_at_least_32_chars";
 
 describe("Phase 9 — Full License & Entitlement System", () => {

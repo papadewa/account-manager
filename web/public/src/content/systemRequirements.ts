@@ -6,7 +6,7 @@ export const systemRequirements = {
       "Intel Core i3 / AMD Ryzen 3 atau setara",
       "RAM 4 GB",
       "Ruang kosong 500 MB",
-      "Koneksi internet stabil untuk login, sinkronisasi, dan pembaruan",
+      "Koneksi internet stabil untuk login, verifikasi lisensi, dan pembaruan",
     ],
   },
   recommended: {

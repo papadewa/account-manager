@@ -6,11 +6,19 @@ import { RouterProvider } from "./app/router";
 import "./styles.css";
 import "./obsidian-gold.css";
 import "./scroll-reveal.css";
+import "./story-design.css";
+import { PublicLanguageProvider } from "./i18n/PublicLanguage";
+import { bootstrapPublicLanguage } from "./i18n/bootstrap";
 
-createRoot(document.getElementById("root")!).render(
-  <React.StrictMode>
-    <RouterProvider>
-      <AuthProvider><App /></AuthProvider>
-    </RouterProvider>
-  </React.StrictMode>,
-);
+void bootstrapPublicLanguage().then(initialLanguage => {
+  document.documentElement.lang = initialLanguage;
+  createRoot(document.getElementById("root")!).render(
+    <React.StrictMode>
+      <PublicLanguageProvider initialLanguage={initialLanguage}>
+        <RouterProvider>
+          <AuthProvider><App /></AuthProvider>
+        </RouterProvider>
+      </PublicLanguageProvider>
+    </React.StrictMode>,
+  );
+});

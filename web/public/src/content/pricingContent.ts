@@ -21,10 +21,10 @@ const proCtaLabel = "Beli di TokoTelegram";
 
 export const pricingContent = {
   page: {
-    eyebrow: "Pricing",
-    headingFirstLine: "PILIH",
-    headingSecondLine: "Paket yang pas.",
-    subtitle: "Mulai dengan FREE, atau pilih PRO untuk lebih banyak akun dan workflow. Harga dalam Rupiah.",
+    eyebrow: "Harga & paket",
+    headingFirstLine: "Mulai gratis.",
+    headingSecondLine: "Tambah ruang saat perlu.",
+    subtitle: "Coba FREE dalam rutinitas Anda. Pilih PRO saat membutuhkan lebih banyak akun dan tab. Bandingkan kapasitas, masa lisensi, dan harga dalam Rupiah di bawah ini.",
     loading: "Memuat paket…",
   },
   founder: {
@@ -34,9 +34,9 @@ export const pricingContent = {
     standardReference: "Harga Standard setelah Founder: {price}",
   },
   labels: {
-    standardPrice: "Harga Standard",
+    standardPrice: "Harga standar",
     unavailableCta: "Pembelian belum tersedia",
-    unlimited: "Unlimited",
+    unlimited: "Tanpa batas",
     periods: { MONTHLY: "per bulan", YEARLY: "per tahun", LIFETIME: "sekali bayar · tanpa langganan berulang", FREE: "gratis" },
     savings: "Hemat {percent}% dibanding Monthly selama 12 bulan",
   },
@@ -51,7 +51,7 @@ export const pricingContent = {
       features: [...proFeatures], ctaLabel: proCtaLabel, footnotes: [],
     },
     PRO_YEARLY: {
-      eyebrow: "Untuk rutinitas", badge: "Best Value", title: "PRO Yearly", description: "Untuk workflow yang rutin dipakai sepanjang tahun.",
+      eyebrow: "Untuk rutinitas", badge: "Pilihan tahunan", title: "PRO Yearly", description: "Untuk kebutuhan banyak akun yang menjadi bagian dari pekerjaan sepanjang tahun.",
       features: [...proFeatures], ctaLabel: proCtaLabel, footnotes: [],
     },
     PRO_LIFETIME: {
@@ -60,12 +60,12 @@ export const pricingContent = {
     },
   } satisfies Record<"FREE" | CommerceProductCode, ProductCopy>,
   postPurchase: {
-    heading: "Setelah membeli",
+    heading: "Dari pembelian ke aktivasi.",
     receiveKey: "Terima kunci lisensi dari TokoTelegram.",
-    signIn: "Login Account Manager.",
+    signIn: "Masuk ke Portal Account Manager.",
     claimKey: "Klaim kunci lisensi Anda.",
     desktopStart: "Buka Desktop dan masuk untuk memulai lisensi pada perangkat yang diizinkan.",
-    footnote: "Klaim di Portal belum memulai masa lisensi (Portal akun Account Manager). Pembayaran dan kupon dikelola TokoTelegram; Account Manager tidak memeriksa status pembayaran. Simpan Lisensimu dengan baik.",
+    footnote: "Masa lisensi dimulai saat aktivasi Desktop pertama berhasil, bukan saat klaim di Portal. Pembayaran dan kupon dikelola TokoTelegram; Account Manager tidak memeriksa status pembayaran. Simpan kunci lisensi Anda dengan baik.",
   },
 };
 

@@ -49,7 +49,11 @@ export interface LicenseEntity {
   id: string;
   license_key_hash: string;
   key_prefix: string; // e.g. "AM-PRO-XXXX" (safe for display, never plaintext secret)
-    license_key?: string | null; // Legacy nullable field; raw keys must never be persisted
+  license_key?: string | null; // Transitional legacy field; new raw keys are never persisted here
+  license_key_ciphertext?: string | null;
+  license_key_iv?: string | null;
+  license_key_auth_tag?: string | null;
+  license_key_encryption_version?: number | null;
   user_id: string | null; // Unbound admin-generated keys start with null
   plan_id: string;
   /**
@@ -70,6 +74,12 @@ export interface LicenseEntity {
   expires_at: number | null;    // NULL for LIFETIME
   created_at: number;
   updated_at: number;
+}
+
+export interface AdminLicenseDto extends Omit<LicenseEntity,
+  "license_key_hash" | "license_key" | "license_key_ciphertext" | "license_key_iv" |
+  "license_key_auth_tag" | "license_key_encryption_version"> {
+  recoverable: boolean;
 }
 
 export interface AuditLogEntity {

@@ -1,6 +1,7 @@
 import Database from "better-sqlite3";
 import crypto from "crypto";
-import { LicenseEntity, LicenseStatus, LicenseType, BillingCycle } from "../../../../shared/api-types.js";
+import { AdminLicenseDto, LicenseEntity, LicenseStatus, LicenseType, BillingCycle } from "../../../../shared/api-types.js";
+import { encryptLicenseCredential } from "../security/licenseCredentialCrypto.js";
 
 export class LicenseRepository {
   constructor(private db: Database.Database) {}
@@ -54,13 +55,17 @@ export class LicenseRepository {
     const now = Date.now();
     const hash = LicenseRepository.hashKey(license.rawKey);
     const prefix = LicenseRepository.makePrefix(license.rawKey);
+    const encrypted = encryptLicenseCredential(license.rawKey, { licenseId: license.id, licenseKeyHash: hash });
 
     const entity: LicenseEntity = {
       id: license.id,
       license_key_hash: hash,
       key_prefix: prefix,
-      // Raw keys are returned once to the caller and must never be persisted.
       license_key: null,
+      license_key_ciphertext: encrypted.ciphertext,
+      license_key_iv: encrypted.iv,
+      license_key_auth_tag: encrypted.authTag,
+      license_key_encryption_version: encrypted.version,
       user_id: license.user_id ?? null,
       plan_id: license.plan_id,
       license_type: license.license_type,
@@ -76,8 +81,17 @@ export class LicenseRepository {
     };
 
     const stmt = this.db.prepare(`
-      INSERT INTO licenses (id, license_key_hash, key_prefix, license_key, user_id, plan_id, license_type, billing_cycle, status, activation_limit, activated_devices, activated_at, starts_at, expires_at, created_at, updated_at, generation_batch_id)
-      VALUES (@id, @license_key_hash, @key_prefix, @license_key, @user_id, @plan_id, @license_type, @billing_cycle, @status, @activation_limit, @activated_devices, @activated_at, @starts_at, @expires_at, @created_at, @updated_at, @generation_batch_id)
+      INSERT INTO licenses (
+        id, license_key_hash, key_prefix, license_key,
+        license_key_ciphertext, license_key_iv, license_key_auth_tag, license_key_encryption_version,
+        user_id, plan_id, license_type, billing_cycle, status, activation_limit, activated_devices,
+        activated_at, starts_at, expires_at, created_at, updated_at, generation_batch_id
+      ) VALUES (
+        @id, @license_key_hash, @key_prefix, @license_key,
+        @license_key_ciphertext, @license_key_iv, @license_key_auth_tag, @license_key_encryption_version,
+        @user_id, @plan_id, @license_type, @billing_cycle, @status, @activation_limit, @activated_devices,
+        @activated_at, @starts_at, @expires_at, @created_at, @updated_at, @generation_batch_id
+      )
     `);
 
     stmt.run({ ...entity, generation_batch_id: license.generation_batch_id ?? null });
@@ -195,7 +209,7 @@ export class LicenseRepository {
     search?: string;
     limit?: number;
     offset?: number;
-  } = {}): { licenses: (Omit<LicenseEntity, "license_key_hash"> & {
+  } = {}): { licenses: (AdminLicenseDto & {
     user_email?: string; plan_code?: string; generation_batch_id?: string | null;
     allocation_id?: string | null; allocation_status?: string | null; batch_id?: string | null;
     channel_id?: string | null; channel_code?: string | null; channel_name?: string | null;
@@ -212,9 +226,9 @@ export class LicenseRepository {
       params.push(filters.license_type);
     }
     if (filters.search) {
-      whereClauses.push("(l.key_prefix LIKE ? OR l.license_key LIKE ? OR u.email LIKE ? OR l.id LIKE ?)");
+      whereClauses.push("(l.key_prefix LIKE ? OR u.email LIKE ? OR l.id LIKE ?)");
       const term = `%${filters.search.trim()}%`;
-      params.push(term, term, term, term);
+      params.push(term, term, term);
     }
 
     const whereSql = whereClauses.length > 0 ? "WHERE " + whereClauses.join(" AND ") : "";
@@ -232,9 +246,13 @@ export class LicenseRepository {
     const offset = filters.offset ?? 0;
 
     const listStmt = this.db.prepare(`
-      SELECT l.id, l.key_prefix, l.license_key, l.user_id, l.plan_id, l.license_type, l.billing_cycle, l.status,
+      SELECT l.id, l.key_prefix, l.user_id, l.plan_id, l.license_type, l.billing_cycle, l.status,
              l.activation_limit, l.activated_devices, l.activated_at, l.starts_at, l.expires_at,
              l.created_at, l.updated_at, l.generation_batch_id,
+             CASE WHEN l.license_key_ciphertext IS NOT NULL
+                        AND l.license_key_iv IS NOT NULL
+                        AND l.license_key_auth_tag IS NOT NULL
+                        AND l.license_key_encryption_version = 1 THEN 1 ELSE 0 END AS recoverable,
              u.email as user_email, p.code as plan_code,
              a.id as allocation_id, a.status as allocation_status, a.batch_id,
              c.id as channel_id, c.code as channel_code, c.display_name as channel_name
@@ -249,6 +267,7 @@ export class LicenseRepository {
     `);
 
     const rows = listStmt.all(...params, limit, offset) as any[];
+    for (const row of rows) row.recoverable = Boolean(row.recoverable);
     return { licenses: rows, total };
   }
 }

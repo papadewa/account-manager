@@ -10,13 +10,15 @@ import { initializePostgresReferenceData } from "./db/referenceData.js";
 // the process manager/hosting platform so an ambiguous checkout file cannot
 // silently become the deployment authority.
 if (process.env.NODE_ENV !== "production") dotenv.config();
-assertProductionSecurityConfig();
-
-const port = parseInt(process.env.PORT || "4000", 10);
-const host = process.env.HOST?.trim() || "127.0.0.1";
-const engine = validateRuntimeDatabaseConfig(process.env);
 
 async function startServer() {
+  assertProductionSecurityConfig();
+
+  const port = parseInt(process.env.PORT || "4000", 10);
+  const defaultHost = process.env.NODE_ENV === "production" ? "0.0.0.0" : "127.0.0.1";
+  const host = process.env.HOST?.trim() || defaultHost;
+  const engine = validateRuntimeDatabaseConfig(process.env);
+
   let db: ReturnType<typeof getDb> | undefined;
   let postgres: PostgresDatabase | undefined;
 
@@ -58,6 +60,10 @@ async function startServer() {
 
 startServer().catch(err => {
   const safeCode = err instanceof Error && /^[A-Z0-9_]{2,64}$/.test((err as any).code || "") ? (err as any).code : "STARTUP_FAILED";
-  console.error(`[online-platform] Failed to start server (${safeCode}): ${err instanceof Error ? err.name : "Error"}`);
+  const message = err instanceof Error ? err.message : String(err);
+  console.error(`[online-platform] Failed to start server (${safeCode}): ${message}`);
+  if (err instanceof Error && err.stack) {
+    console.error(`[online-platform] Stack trace:\n${err.stack}`);
+  }
   process.exit(1);
 });

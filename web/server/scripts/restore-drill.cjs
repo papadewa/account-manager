@@ -28,7 +28,7 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
-const { decryptData } = require('./backup-production.cjs');
+const { decryptData, detectLicensePlaintext } = require('./backup-production.cjs');
 
 function logSafe(msg) {
   console.log(`[restore-drill] ${msg}`);
@@ -45,12 +45,13 @@ async function runRestoreDrill(options = {}) {
 
   const backupFile = options.backupFile;
   const manifestFile = options.manifestFile;
-  const passphrase = options.passphrase || process.env.BACKUP_ENCRYPTION_KEY || 'am-secure-prod-backup-passphrase-default';
+  const passphrase = options.passphrase || process.env.BACKUP_ENCRYPTION_KEY;
   const scenario = options.scenario || 'INFRASTRUCTURE_FAILURE'; // or 'SECURITY_COMPROMISE'
 
   let payload;
 
   if (backupFile) {
+    if (!passphrase) throw new Error('BACKUP_ENCRYPTION_KEY_REQUIRED');
     if (!fs.existsSync(backupFile)) {
       throw new Error(`Backup file not found: ${backupFile}`);
     }
@@ -107,7 +108,8 @@ async function runRestoreDrill(options = {}) {
       validationErrors.push(`License ${lic.id}: invalid SHA-256 key hash length`);
     }
   }
-  logSafe(`Verified ${licenses.length} licenses: 0 plaintext keys found.`);
+  const plaintextMetadata = detectLicensePlaintext(licenses);
+  logSafe(`Verified ${licenses.length} licenses: ${plaintextMetadata.plaintextLicenseKeyRowCount} plaintext credential rows.`);
 
   // 3. Relational Foreign Key Integrity
   logSafe(`--- Step 3: Foreign Key Relational Integrity ---`);
@@ -187,7 +189,7 @@ async function runRestoreDrill(options = {}) {
       licensesValidated: licenses.length,
       devicesValidated: devices.length,
       sessionsHandled: validSessionsCount,
-      plaintextLicenseKeysFound: 0
+      plaintextLicenseKeysFound: plaintextMetadata.plaintextLicenseKeyRowCount
     }
   };
 }

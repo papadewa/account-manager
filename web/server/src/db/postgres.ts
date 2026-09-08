@@ -51,6 +51,13 @@ export function postgresConfig(env: NodeJS.ProcessEnv = process.env): PoolConfig
     if (!ca.includes('-----BEGIN CERTIFICATE-----') || !ca.includes('-----END CERTIFICATE-----')) {
       throw new Error('DATABASE_CA_FILE must contain PEM certificates.');
     }
+  } else if (url.hostname.includes('supabase.com')) {
+    try {
+      const defaultSupabaseCa = new URL('../../certs/supabase-prod-ca-2021.crt', import.meta.url);
+      ca = readFileSync(defaultSupabaseCa, 'utf8');
+    } catch {
+      // If bundled certificate is unavailable, proceed to default certificate store
+    }
   }
   return { connectionString: url.toString(), ssl: mode === 'true' ? {
       rejectUnauthorized: verification === 'true',

@@ -120,6 +120,11 @@ if (!gotLock) {
 
 const isDev = !app.isPackaged && process.env.NODE_ENV !== "production";
 const updater = new PortableUpdateManager(app, process.platform, process.arch);
+updater.onStateChange((state) => {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send("update:state", state);
+  }
+});
 let periodicUpdateTimer: NodeJS.Timeout | null = null;
 const startPeriodicUpdateChecks = () => {
   if (periodicUpdateTimer) clearInterval(periodicUpdateTimer);
@@ -377,7 +382,7 @@ function createMainWindow(){
       if (activeTabId && mainWindow && !mainWindow.isDestroyed()) {
         const b = mainWindow.getContentBounds();
         if (b) {
-          const bounds = { x: 280, y: 96 + 40, width: Math.max(100, b.width - 280), height: Math.max(100, b.height - 96 - 40 - 44) };
+          const bounds = { x: 280, y: 144, width: Math.max(100, b.width - 280), height: Math.max(100, b.height - 144) };
           showTab(activeTabId, bounds);
         }
       }
@@ -396,7 +401,7 @@ function createMainWindow(){
         const t = tabs.get(targetId);
         if(t?.view && !t.view.webContents?.isDestroyed()){
           const b = mainWindow?.getContentBounds();
-          const defaultBounds = b ? { x: 280, y: 96 + 40, width: Math.max(200, b.width - 280), height: Math.max(200, b.height - 96 - 40) } : undefined;
+          const defaultBounds = b ? { x: 280, y: 144, width: Math.max(200, b.width - 280), height: Math.max(200, b.height - 144) } : undefined;
           showTab(targetId, defaultBounds);
 
           const curUrl = t.view.webContents.getURL();
@@ -613,21 +618,14 @@ function showTab(tabId:string, bounds?:any){
   if (isAlreadyAttached) {
     const effectiveBounds = clean || (() => {
       const b = mainWindow.getContentBounds();
-      return { x: 280, y: 96 + 40, width: Math.max(200, b.width - 280), height: Math.max(200, b.height - 96 - 40) };
+      return { x: 280, y: 144, width: Math.max(200, b.width - 280), height: Math.max(200, b.height - 144) };
     })();
     entry.view.setBounds(effectiveBounds);
-    try {
-      mainWindow.contentView.removeChildView(entry.view);
-      mainWindow.contentView.addChildView(entry.view);
-    } catch {}
     if (typeof (entry.view as any).setVisible === 'function') {
       try { (entry.view as any).setVisible(true); } catch {}
     }
     if (typeof entry.view.webContents?.invalidate === 'function') {
       try { entry.view.webContents.invalidate(); } catch {}
-    }
-    if (mainWindow && !mainWindow.isDestroyed() && mainWindow.isFocused()) {
-      try { entry.view.webContents?.focus(); } catch {}
     }
     return;
   }
@@ -670,8 +668,8 @@ function showTab(tabId:string, bounds?:any){
   if(clean) entry.view.setBounds(clean);
   else {
     const b=mainWindow.getContentBounds();
-    // header 56 + tab bar ~40, sidebar 280 — relative to contentView (0,0)
-    entry.view.setBounds({ x: 280, y: 96+40, width: b.width-280, height: b.height-96-40 });
+    // titlebar 36 + tab bar 40 + nav bar 44 + ribbon 24 = 144, sidebar 280 — relative to contentView (0,0)
+    entry.view.setBounds({ x: 280, y: 144, width: b.width-280, height: b.height-144 });
   }
   if (typeof entry.view.webContents?.invalidate === 'function') {
     try { entry.view.webContents.invalidate(); } catch {}
@@ -685,7 +683,7 @@ function showTab(tabId:string, bounds?:any){
       (entry.view as any).setAutoResize({ width:true, height:true });
     }
   }catch{}
-  logTab(`showTab ${tabId} bounds=${JSON.stringify(clean || {x:280,y:136,w:'auto'})}`);
+  logTab(`showTab ${tabId} bounds=${JSON.stringify(clean || {x:280,y:144,w:'auto'})}`);
   // notify
   mainWindow.webContents.send("tabs:updated", getTabsForRenderer());
   mainWindow.webContents.send("tabs:active", getActiveTab());
@@ -921,7 +919,7 @@ function wireTabEvents(tabId: string, view: any, state: TabState, account: any, 
     } else if(key==="f5" || (command && key==="r")){
       event.preventDefault();
       const b = mainWindow?.getContentBounds();
-      const defaultBounds = b ? { x: 280, y: 96 + 40, width: Math.max(200, b.width - 280), height: Math.max(200, b.height - 96 - 40) } : undefined;
+      const defaultBounds = b ? { x: 280, y: 144, width: Math.max(200, b.width - 280), height: Math.max(200, b.height - 144) } : undefined;
       showTab(tabId, defaultBounds);
       const curUrl = wc.getURL();
       const targetUrl = state.url || curUrl;
@@ -1619,7 +1617,7 @@ ipcMain.handle("tabs:reload", (_e:any, tabId?:string, bounds?:any)=>{
     activeTabId = id;
     const clean = validateBounds(bounds);
     const b = mainWindow?.getContentBounds();
-    const effectiveBounds = clean || (b ? { x: 280, y: 96 + 40, width: Math.max(200, b.width - 280), height: Math.max(200, b.height - 96 - 40) } : undefined);
+    const effectiveBounds = clean || (b ? { x: 280, y: 144, width: Math.max(200, b.width - 280), height: Math.max(200, b.height - 144) } : undefined);
     // Ensure tab view is attached to contentView and bounds are set properly
     showTab(id, effectiveBounds);
     // Reset crash state so UI clears the crash overlay
@@ -2106,7 +2104,7 @@ ipcMain.handle("preset:open", async (_e: any, presetId: string, bounds?: any) =>
   const effectiveBounds = clean || (() => {
     if (!mainWindow || mainWindow.isDestroyed()) return undefined;
     const b = mainWindow.getContentBounds();
-    return { x: 280, y: 96 + 40, width: Math.max(200, b.width - 280), height: Math.max(200, b.height - 96 - 40) };
+    return { x: 280, y: 144, width: Math.max(200, b.width - 280), height: Math.max(200, b.height - 144) };
   })();
 
   let openedCount = 0;
@@ -2279,6 +2277,10 @@ app.whenReady().then(()=>{
   console.log("[app] whenReady, isDev:", isDev, "registering protocol and creating window");
   // Ensure portable dirs exist (also handles migration)
   try { ensurePortableDirs(); } catch {}
+  // Ensure device identity is securely persisted with DPAPI now that app is ready
+  try { apiClient.ensureDeviceIdentityPersisted(); } catch {}
+  // Load authenticated session now that app is ready
+  try { authService.loadSessionFromDisk(); } catch {}
   // Writable check at ready time (second defence)
   const wc = checkWritable();
   if (!wc.writable) {

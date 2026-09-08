@@ -16,9 +16,10 @@ export interface StoredSession {
 export class AuthService {
   private currentSession: StoredSession | null = null;
   private activeLoopbackServer: http.Server | null = null;
+  private hasLoadedFromDisk: boolean = false;
 
   constructor() {
-    this.loadSessionFromDisk();
+    // Session is loaded explicitly inside app.whenReady() or on demand
   }
 
   static generateRandomString(length: number = 32): string {
@@ -38,6 +39,7 @@ export class AuthService {
   }
 
   loadSessionFromDisk(): StoredSession | null {
+    this.hasLoadedFromDisk = true;
     try {
       const p = this.getSessionPath();
       if (fs.existsSync(p)) {
@@ -58,6 +60,7 @@ export class AuthService {
   }
 
   saveSessionToDisk(token: string, user: UserEntity): StoredSession {
+    this.hasLoadedFromDisk = true;
     const session: StoredSession = {
       token,
       user,
@@ -80,11 +83,17 @@ export class AuthService {
   }
 
   getCurrentUser(): UserEntity | null {
+    if (!this.hasLoadedFromDisk) {
+      this.loadSessionFromDisk();
+    }
     if (this.currentSession) return this.currentSession.user;
     return null;
   }
 
   getSession(): StoredSession | null {
+    if (!this.hasLoadedFromDisk) {
+      this.loadSessionFromDisk();
+    }
     return this.currentSession;
   }
 

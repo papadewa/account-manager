@@ -19,8 +19,9 @@
 
 3. **Confidentiality & Secret Safety**:
    - Plaintext production backups must NEVER be committed to Git or stored in public directories.
-   - Plaintext license keys are NEVER stored in the database and NEVER exported (`PLAINTEXT LICENSE KEYS IN BACKUP: NO`).
+   - Existing plaintext license credentials are preserved inside the encrypted backup. The manifest reports `plaintextLicenseKeysPresent`, `plaintextLicenseKeyRowCount`, and `plaintextLicenseKeysInBackup` from the exported rows; a nonzero count must not be represented as NO.
    - Backups are encrypted at rest using AES-256-GCM prior to offsite archiving.
+   - `LICENSE_ENCRYPTION_KEY` is backed up in a separate secret vault and is never placed in the database backup. A database restore without that key preserves hash-based claim/activation, but Admin cannot reveal encrypted license credentials.
 
 ---
 
@@ -106,7 +107,7 @@ node web/server/scripts/restore-drill.cjs backups/am-backup-[TIMESTAMP].am-backu
 The drill validates:
 1. AES-256-GCM authentication and decryption.
 2. Table counts and table SHA-256 hashes against manifest.
-3. License key safety: zero plaintext keys.
+3. License key safety: report actual plaintext credential row count, validate hashes, and preserve credential fields inside the encrypted payload. Semantic validation does not perform a PostgreSQL server restore.
 4. Foreign key integrity:
    - `licenses.user_id` -> `users.id`
    - `devices.license_id` -> `licenses.id`

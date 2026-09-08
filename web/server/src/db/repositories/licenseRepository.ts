@@ -1,6 +1,7 @@
 import crypto from "crypto";
-import type { LicenseEntity, LicenseStatus, LicenseType, BillingCycle } from "../../../../../shared/api-types.js";
+import type { AdminLicenseDto, LicenseEntity, LicenseStatus, LicenseType, BillingCycle } from "../../../../../shared/api-types.js";
 import { type SqlClient, toTimestamp, fromTimestamp } from "../postgres.js";
+import { encryptLicenseCredential } from "../../security/licenseCredentialCrypto.js";
 
 function toLicenseEntity(row: Record<string, any>): LicenseEntity {
   return {
@@ -8,6 +9,10 @@ function toLicenseEntity(row: Record<string, any>): LicenseEntity {
     license_key_hash: row.license_key_hash,
     key_prefix: row.key_prefix,
     license_key: row.license_key || null,
+    license_key_ciphertext: row.license_key_ciphertext || null,
+    license_key_iv: row.license_key_iv || null,
+    license_key_auth_tag: row.license_key_auth_tag || null,
+    license_key_encryption_version: row.license_key_encryption_version == null ? null : Number(row.license_key_encryption_version),
     user_id: row.user_id,
     plan_id: row.plan_id,
     license_type: row.license_type as LicenseType,
@@ -70,12 +75,21 @@ export class PostgresLicenseRepository {
     generation_batch_id?: string | null;
   }, client: SqlClient = this.db): Promise<LicenseEntity> {
     const now = Date.now();
+    if (license.rawKey && PostgresLicenseRepository.hashKey(license.rawKey) !== license.keyHash) {
+      throw new Error("License key hash does not match the supplied credential.");
+    }
+    const encrypted = license.rawKey
+      ? encryptLicenseCredential(license.rawKey, { licenseId: license.id, licenseKeyHash: license.keyHash })
+      : null;
     const entity: LicenseEntity = {
       id: license.id,
       license_key_hash: license.keyHash,
       key_prefix: license.keyPrefix,
-      // Raw keys are returned once to the caller and must never be persisted.
       license_key: null,
+      license_key_ciphertext: encrypted?.ciphertext ?? null,
+      license_key_iv: encrypted?.iv ?? null,
+      license_key_auth_tag: encrypted?.authTag ?? null,
+      license_key_encryption_version: encrypted?.version ?? null,
       user_id: license.user_id ?? null,
       plan_id: license.plan_id,
       license_type: license.license_type,
@@ -92,11 +106,12 @@ export class PostgresLicenseRepository {
 
     const sql = `
       INSERT INTO licenses (
-        id, license_key_hash, key_prefix, license_key, user_id, plan_id, license_type, billing_cycle,
-        status, activation_limit, activated_devices, activated_at, starts_at, expires_at,
-        created_at, updated_at, generation_batch_id
+        id, license_key_hash, key_prefix, license_key,
+        license_key_ciphertext, license_key_iv, license_key_auth_tag, license_key_encryption_version,
+        user_id, plan_id, license_type, billing_cycle, status, activation_limit, activated_devices,
+        activated_at, starts_at, expires_at, created_at, updated_at, generation_batch_id
       )
-      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21)
       RETURNING *
     `;
     const res = await client.query(sql, [
@@ -104,6 +119,10 @@ export class PostgresLicenseRepository {
       entity.license_key_hash,
       entity.key_prefix,
       entity.license_key,
+      entity.license_key_ciphertext,
+      entity.license_key_iv,
+      entity.license_key_auth_tag,
+      entity.license_key_encryption_version,
       entity.user_id,
       entity.plan_id,
       entity.license_type,
@@ -230,7 +249,7 @@ export class PostgresLicenseRepository {
     search?: string;
     limit?: number;
     offset?: number;
-  } = {}, client: SqlClient = this.db): Promise<{ licenses: (Omit<LicenseEntity, "license_key_hash"> & {
+  } = {}, client: SqlClient = this.db): Promise<{ licenses: (AdminLicenseDto & {
     user_email?: string; plan_code?: string; generation_batch_id?: string | null;
     allocation_id?: string | null; allocation_status?: string | null; batch_id?: string | null;
     channel_id?: string | null; channel_code?: string | null; channel_name?: string | null;
@@ -256,7 +275,7 @@ export class PostgresLicenseRepository {
       params.push(filters.plan_id);
     }
     if (filters.search) {
-      whereClauses.push(`(l.key_prefix ILIKE $${paramIndex} OR l.license_key ILIKE $${paramIndex} OR u.email ILIKE $${paramIndex} OR l.id ILIKE $${paramIndex})`);
+      whereClauses.push(`(l.key_prefix ILIKE $${paramIndex} OR u.email ILIKE $${paramIndex} OR l.id ILIKE $${paramIndex})`);
       paramIndex++;
       params.push(`%${filters.search.trim()}%`);
     }
@@ -279,9 +298,11 @@ export class PostgresLicenseRepository {
 
     // Strictly excludes license_key_hash from SELECT
     const listRes = await client.query(`
-      SELECT l.id, l.key_prefix, l.license_key, l.user_id, l.plan_id, l.license_type, l.billing_cycle, l.status,
+      SELECT l.id, l.key_prefix, l.user_id, l.plan_id, l.license_type, l.billing_cycle, l.status,
              l.activation_limit, l.activated_devices, l.activated_at, l.starts_at, l.expires_at,
              l.created_at, l.updated_at, l.generation_batch_id,
+             (l.license_key_ciphertext IS NOT NULL AND l.license_key_iv IS NOT NULL
+              AND l.license_key_auth_tag IS NOT NULL AND l.license_key_encryption_version = 1) AS recoverable,
              u.email as user_email, p.code as plan_code,
              a.id as allocation_id, a.status as allocation_status, a.batch_id,
              c.id as channel_id, c.code as channel_code, c.display_name as channel_name
@@ -298,7 +319,7 @@ export class PostgresLicenseRepository {
     const rows = listRes.rows.map(r => ({
       id: r.id,
       key_prefix: r.key_prefix,
-      license_key: r.license_key || null,
+      recoverable: Boolean(r.recoverable),
       user_id: r.user_id,
       plan_id: r.plan_id,
       license_type: r.license_type,

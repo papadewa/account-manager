@@ -64,14 +64,28 @@ export function FeedbackCard({ onClose, onSubmitted, currentUser }: FeedbackCard
         onClose();
       }, 2500);
     } catch (err: any) {
-      setErrorMessage(err?.message || "Gagal mengirim masukan. Pastikan koneksi internet aktif.");
+      let msg = err?.message || "";
+      if (msg.includes("Error invoking remote method")) {
+        msg = msg.replace(/^Error invoking remote method '[^']+':\s*/i, "");
+      }
+      if (msg.includes("ApiClientError:")) {
+        msg = msg.replace(/^ApiClientError:\s*/i, "");
+      }
+      if (!msg || msg.includes("unexpected server error")) {
+        msg = "Gagal mengirim masukan ke server. Silakan pastikan koneksi internet Anda aktif dan coba lagi.";
+      }
+      setErrorMessage(msg);
     } finally {
       setIsSubmitting(false);
     }
   };
 
   return (
-    <div className="fixed bottom-6 right-6 z-40 w-[360px] max-w-[calc(100vw-2rem)] rounded-2xl bg-surface/95 border border-accent/40 shadow-2xl backdrop-blur-md p-5 text-left animate-slide-up transition-all duration-300 batik-corner">
+    <aside
+      aria-label="Feedback & Testimoni"
+      className="fixed bottom-6 right-6 z-50 pointer-events-auto select-text animate-slide-up"
+    >
+      <div className="w-[370px] max-w-[calc(100vw-2.5rem)] max-h-[calc(100vh-4rem)] overflow-y-auto rounded-2xl bg-surface/98 border border-accent/40 shadow-[0_20px_50px_rgba(0,0,0,0.85)] backdrop-blur-xl p-5 text-left transition-all duration-300 batik-corner">
       {/* Top Header */}
       <div className="flex items-start justify-between gap-3 mb-3">
         <div className="flex items-center gap-2.5">
@@ -197,6 +211,7 @@ export function FeedbackCard({ onClose, onSubmitted, currentUser }: FeedbackCard
           </div>
         </form>
       )}
-    </div>
+      </div>
+    </aside>
   );
 }

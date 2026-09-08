@@ -44,7 +44,7 @@ describe("Phase 13E — public pricing and admin operational UI", () => {
     replaceCopyProperty(pricingContent.products.PRO_YEARLY, "badge", "Paling Hemat");
     const page = await render(plans);
     expect(page.querySelector(".featured .best-value")?.textContent).toBe("Paling Hemat");
-    expect(page.textContent).not.toContain("Best Value");
+    expect(page.textContent).not.toContain("Pilihan tahunan");
     expect(page.textContent).toContain(formatRupiah(plans[1].current_price));
     expect(page.textContent).toContain("2 perangkat");
     expect(page.querySelector('.featured a[target="_blank"]')?.getAttribute("href")).toBe(plans[1].external_purchase_url);
@@ -61,7 +61,7 @@ describe("Phase 13E — public pricing and admin operational UI", () => {
     replaceCopyProperty(product, "ctaLabel", "Pilih tahunan");
     replaceCopyProperty(product, "footnotes", ["Catatan pilihan owner"] as typeof product.footnotes);
     const page = await render();
-    for (const text of ["Heading pilihan owner", "Subtitle pilihan owner", "Pesan Founder pilihan owner", "Paket Tahunan", "Deskripsi pilihan owner", "Mendukung 2 perangkat", "Unlimited akun", "Pilih tahunan", "Catatan pilihan owner"]) expect(page.textContent).toContain(text);
+    for (const text of ["Heading pilihan owner", "Subtitle pilihan owner", "Pesan Founder pilihan owner", "Paket Tahunan", "Deskripsi pilihan owner", "Mendukung 2 perangkat", "Tanpa batas akun", "Pilih tahunan", "Catatan pilihan owner"]) expect(page.textContent).toContain(text);
     expect(page.textContent).not.toContain("PRO workflow"); // compatibility API description is not the marketing source
   });
   it("takes price, period and device values only from API data, never marketing content", async () => {
@@ -75,7 +75,7 @@ describe("Phase 13E — public pricing and admin operational UI", () => {
   it("keeps marketing text out of the component and prices/rules out of the content file", () => {
     const component = fs.readFileSync("web/public/src/pages/public/PricingPage.tsx", "utf8");
     const content = fs.readFileSync("web/public/src/content/pricingContent.ts", "utf8");
-    for (const text of ["Best Value", "Beli di TokoTelegram", "Setelah membeli", "Harga Standard setelah Founder"]) {
+    for (const text of ["Pilihan tahunan", "Beli di TokoTelegram", "Dari pembelian ke aktivasi.", "Harga standar setelah promo Founder"]) {
       expect(component).not.toContain(text); expect(content).toContain(text);
     }
     expect(content).not.toMatch(/15900|79900|129900|19900|89900|149900|current_price|standard_price|activation_limit|external_purchase_url|founder_purchase_count/);
@@ -108,13 +108,13 @@ describe("Phase 13E — public pricing and admin operational UI", () => {
   it("features Yearly only and shows 58% savings plus two devices on every PRO card", async () => {
     const page = await render(); const featured = page.querySelectorAll(".featured");
     expect(featured).toHaveLength(1); expect(featured[0].textContent).toContain("PRO Yearly");
-    expect(featured[0].textContent).toContain("Best Value"); expect(featured[0].textContent).toContain("Hemat 58%");
+    expect(featured[0].textContent).toContain("Pilihan tahunan"); expect(featured[0].textContent).toContain("Hemat 58%");
     expect([...page.querySelectorAll(".pricing-card")].every(card => card.textContent?.includes("2 perangkat"))).toBe(true);
     expect(page.textContent).not.toContain("999");
   });
   it("uses precise Lifetime and claim/first-start instructions", async () => {
     const page = await render(); expect(page.textContent).toContain("sekali bayar · tanpa langganan berulang");
-    expect(page.textContent).toContain("Klaim di Portal belum memulai masa lisensi");
+    expect(page.textContent).toContain("Masa lisensi dimulai saat aktivasi Desktop pertama berhasil, bukan saat klaim di Portal");
     expect(page.querySelector('a[href="/account/license"]')).not.toBeNull();
     expect(page.textContent).not.toMatch(/forever guaranteed|lifetime support|all future products/i);
   });

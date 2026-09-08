@@ -23,10 +23,13 @@
     "test": "vitest run --reporter=verbose",
     "test:watch": "vitest",
     "test:update-notification": "node desktop/scripts/test-update-notification.cjs",
-    "server:dev": "tsx web/server/src/server.ts",
+    "server:dev": "cross-env NODE_OPTIONS=--require=./web/server/scripts/node-userinfo-compat.cjs tsx web/server/src/server.ts",
     "server:start": "cross-env NODE_ENV=production tsx web/server/src/server.ts",
     "server:typecheck": "tsc -p web/server/tsconfig.json --noEmit",
-    "public:dev": "vite --config web/public/vite.config.ts",
+    "server:migrate-license-credentials": "cross-env NODE_OPTIONS=--require=./web/server/scripts/node-userinfo-compat.cjs tsx web/server/scripts/migrate-license-credentials.ts",
+    "public:api:preview": "cross-env NODE_ENV=test NODE_OPTIONS=--require=./web/server/scripts/node-userinfo-compat.cjs tsx tests/preview-phase13e1.ts",
+    "public:dev": "concurrently --kill-others-on-fail --names api,site \"npm run public:api:preview\" \"vite --config web/public/vite.config.ts\"",
+    "public:dev:connected": "concurrently --kill-others-on-fail --names api,site \"npm run server:dev\" \"vite --config web/public/vite.config.ts\"",
     "public:build": "tsc -p web/public/tsconfig.json --noEmit && vite build --config web/public/vite.config.ts"
   },
   "dependencies": {

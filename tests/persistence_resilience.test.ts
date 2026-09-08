@@ -11,6 +11,7 @@ describe("Persistence & Recovery Resilience", () => {
   let realBackupSnapshot: string | null = null;
 
   beforeAll(() => {
+    fs.mkdirSync(getDatabaseDir(), { recursive: true });
     try {
       if (fs.existsSync(jsonPath)) realDbSnapshot = fs.readFileSync(jsonPath, "utf-8");
       if (fs.existsSync(backupPath)) realBackupSnapshot = fs.readFileSync(backupPath, "utf-8");

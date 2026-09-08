@@ -16,7 +16,9 @@ import { createLicensesRoutes } from "../web/server/src/routes/licenses.routes.j
 import { errorHandler } from "../web/server/src/middleware/errorHandler.js";
 import { ApiClient } from "../desktop/electron/services/apiClient.js";
 
-const TEST_DB_PATH = path.join(process.cwd(), "test_license_phase9.sqlite");
+const TEST_ROOT = process.env.ACCOUNT_MANAGER_TEST_ROOT;
+if (!TEST_ROOT) throw new Error("Test isolation violation: ACCOUNT_MANAGER_TEST_ROOT is required");
+const TEST_DB_PATH = path.join(TEST_ROOT, "test_license_phase9.sqlite");
 const JWT_SECRET = "test_phase9_super_secret_jwt_key_32_bytes_long";
 
 describe("Phase 9 — License & Entitlement System", () => {

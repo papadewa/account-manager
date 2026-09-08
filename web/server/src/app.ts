@@ -66,6 +66,7 @@ import { PostgresLicenseInventoryService } from "./db/services/postgresLicenseIn
 import { PostgresPortalService } from "./db/services/postgresPortalService.js";
 import { PostgresWebSessionService } from "./db/services/postgresWebSessionService.js";
 import { createPostgresApiV1Routes } from "./db/routes/postgresRoutes.js";
+import { resolvePublicLanguage, trustedCountryFromRequest } from "./localization/publicLanguage.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -340,6 +341,14 @@ export function createApp(options: CreateAppOptions): Express {
     message: "Too many requests to Account Manager platform API. Please try again later.",
   });
   app.use(limiter);
+
+  // Presentation-only locale bootstrap. The response is deliberately private
+  // and uncached so country-derived language never leaks through a shared cache.
+  app.get("/api/v1/public/language", (req: Request, res: Response) => {
+    const country = trustedCountryFromRequest(req);
+    res.setHeader("Cache-Control", "no-store");
+    res.json({ success: true, data: { language: resolvePublicLanguage(null, country) } });
+  });
 
   app.get("/robots.txt", (req: Request, res: Response) => {
     const origin = requestPublicOrigin(req);

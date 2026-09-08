@@ -253,6 +253,11 @@
     .btn-action-success:hover { background: var(--success); color: #fff; }
     .btn-action-muted { background: var(--surface-2); color: var(--text); border: 1px solid var(--border); }
     .btn-action-muted:hover { border-color: var(--accent); }
+    .btn-action-muted:disabled { cursor: not-allowed; opacity: .55; border-color: var(--border); }
+    .license-key-cell { min-width: 230px; }
+    .license-key-prefix { display: block; color: var(--accent); overflow-wrap: anywhere; }
+    .license-recovery-state { display: inline-block; margin-top: 5px; color: var(--text-dim); font: 500 10px 'Plus Jakarta Sans', sans-serif; }
+    .license-actions { display: flex; flex-wrap: wrap; gap: 6px; min-width: 185px; }
 
     /* Modals */
     .modal-overlay {
@@ -308,7 +313,9 @@
       user-select: all;
       letter-spacing: 1px;
       margin: 8px 0;
+      overflow-wrap: anywhere;
     }
+    .reveal-feedback { min-height: 18px; margin-top: 10px; color: var(--text-muted); font-size: 12px; line-height: 1.5; }
 
     /* Auth Screen */
     #auth-screen {
@@ -603,7 +610,7 @@
           <table>
             <thead>
               <tr>
-                <th>License Key</th>
+                <th title="Daftar hanya menampilkan prefix aman. Kunci lengkap memerlukan tindakan Reveal.">License Key</th>
                 <th>Type</th>
                 <th>Billing Cycle</th>
                 <th>Status</th>
@@ -1051,15 +1058,15 @@
         </form>
       </div>
 
-      <!-- Result Banner shown ONLY ONCE -->
+      <!-- Plaintext is returned to this authorized generation response only. -->
       <div id="gen-result-content" style="display: none;">
         <div class="key-banner">
-          <div style="font-size: 12px; color: var(--text-muted);">Plaintext License Key:</div>
+          <div style="font-size: 12px; color: var(--text-muted);">License Key yang baru dibuat:</div>
           <div class="key-display" id="gen-plaintext-key">AM-PRO-XXXX-XXXX</div>
           <button id="btn-copy-key" class="btn-primary btn-sm" style="margin-top: 8px;">📋 Copy Key</button>
         </div>
         <div style="font-size: 12px; color: var(--warning); background: var(--warning-bg); border: 1px solid rgba(245,158,11,0.3); padding: 12px; border-radius: var(--radius); margin-bottom: 20px;">
-          ⚠️ <strong>PERINGATAN:</strong> Simpan kunci ini di tempat aman sekarang. Kunci plaintext tidak dapat ditampilkan atau diambil kembali dari server setelah dialog ini ditutup.
+          ⚠️ <strong>PERINGATAN:</strong> Berikan kunci ini hanya kepada penerima yang sah. Setelah dialog ditutup, kunci tetap tersegel dan hanya dapat ditampilkan kembali melalui tindakan Admin yang diaudit.
         </div>
         <button class="btn-primary" style="width: 100%;" data-admin-action="dismiss-generate-license">Dismiss Dialog</button>
       </div>
@@ -1069,9 +1076,26 @@
   <div id="modal-batch-result" class="modal-overlay" style="display:none;">
     <div class="modal-card" style="max-width:760px;">
       <div class="modal-header"><h3 class="modal-title">One-time License Batch</h3><button class="modal-close" data-admin-action="close-batch-result">&times;</button></div>
-      <div style="font-size:12px;color:var(--warning);background:var(--warning-bg);border:1px solid rgba(245,158,11,.3);padding:12px;border-radius:var(--radius);">Save these plaintext keys now. The server does not store them and they cannot be retrieved after this dialog closes.</div>
+      <div style="font-size:12px;color:var(--warning);background:var(--warning-bg);border:1px solid rgba(245,158,11,.3);padding:12px;border-radius:var(--radius);">Salin hasil batch ini hanya untuk alokasi yang sah. Setiap kunci disimpan dalam bentuk terenkripsi dan pengungkapan berikutnya dilakukan satu per satu serta dicatat dalam audit.</div>
       <pre id="batch-plaintext-keys" style="max-height:320px;overflow:auto;background:var(--bg);padding:14px;border:1px solid var(--border);border-radius:var(--radius);margin:14px 0;font:12px 'JetBrains Mono';white-space:pre-wrap;"></pre>
       <div style="display:flex;gap:10px"><button id="btn-copy-batch" class="btn-primary">Copy All</button><button id="btn-download-batch-txt" class="btn-action-muted" style="padding:9px 18px;border-radius:var(--radius)">Download TXT</button><button id="btn-download-batch-csv" class="btn-action-muted" style="padding:9px 18px;border-radius:var(--radius)">Download CSV</button><button class="btn-action-danger" style="padding:9px 18px;border-radius:var(--radius);margin-left:auto" data-admin-action="close-batch-result">Close & Clear</button></div>
+    </div>
+  </div>
+
+  <div id="modal-reveal-license" class="modal-overlay" style="display:none;" role="dialog" aria-modal="true" aria-labelledby="reveal-license-title">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3 id="reveal-license-title" class="modal-title">Tampilkan License Key</h3>
+        <button class="modal-close" type="button" aria-label="Sembunyikan license key" data-admin-action="hide-license-key">&times;</button>
+      </div>
+      <p style="font-size:12px;color:var(--text-muted);line-height:1.6;">Gunakan hanya setelah kepemilikan dan konteks bantuan pengguna telah diverifikasi. Tindakan ini dicatat dalam audit.</p>
+      <div class="key-banner">
+        <div id="reveal-license-prefix" style="font-size:12px;color:var(--text-muted);"></div>
+        <div id="reveal-license-key" class="key-display" aria-live="polite"></div>
+        <button id="btn-copy-revealed-key" class="btn-primary btn-sm" type="button" disabled>Salin</button>
+      </div>
+      <div id="reveal-license-feedback" class="reveal-feedback" role="status" aria-live="polite"></div>
+      <button class="btn-action-muted" type="button" style="width:100%;padding:10px;border-radius:var(--radius);margin-top:16px;" data-admin-action="hide-license-key">Sembunyikan</button>
     </div>
   </div>
 
@@ -1136,6 +1160,9 @@
     let activeView = "overview";
     let oneTimeBatchResult = null;
     let pendingReleaseAllocationId = null;
+    let revealedLicenseKey = "";
+    let revealClearTimer = null;
+    let revealRequestGeneration = 0;
 
     function apiHeaders() {
       return {
@@ -1221,6 +1248,46 @@
     function closeModal(id) {
       document.getElementById(id).style.display = "none";
       if (id === "modal-generate-license") document.getElementById("gen-plaintext-key").textContent = "";
+      if (id === "modal-reveal-license") clearRevealedLicenseKey();
+    }
+
+    function clearRevealedLicenseKey() {
+      revealRequestGeneration += 1;
+      revealedLicenseKey = "";
+      if (revealClearTimer) clearTimeout(revealClearTimer);
+      revealClearTimer = null;
+      const key = document.getElementById("reveal-license-key");
+      const prefix = document.getElementById("reveal-license-prefix");
+      const feedback = document.getElementById("reveal-license-feedback");
+      const copyButton = document.getElementById("btn-copy-revealed-key");
+      if (key) key.textContent = "";
+      if (prefix) prefix.textContent = "";
+      if (feedback) feedback.textContent = "";
+      if (copyButton) copyButton.disabled = true;
+      const modal = document.getElementById("modal-reveal-license");
+      if (modal) modal.style.display = "none";
+    }
+
+    async function revealLicenseKey(id, prefix) {
+      clearRevealedLicenseKey();
+      const requestGeneration = revealRequestGeneration;
+      document.getElementById("reveal-license-prefix").textContent = prefix;
+      document.getElementById("reveal-license-feedback").textContent = "Memuat license key...";
+      openModal("modal-reveal-license");
+      try {
+        const res = await apiFetch(`/admin/licenses/${encodeURIComponent(id)}/reveal`, { method: "POST", body: "{}" });
+        const json = await res.json().catch(() => ({}));
+        if (requestGeneration !== revealRequestGeneration) return;
+        if (!res.ok || !json.data?.license_key) throw new Error(json.error?.message || "License key tidak dapat ditampilkan.");
+        revealedLicenseKey = String(json.data.license_key);
+        document.getElementById("reveal-license-key").textContent = revealedLicenseKey;
+        document.getElementById("reveal-license-feedback").textContent = "Kunci akan disembunyikan otomatis dalam 60 detik.";
+        document.getElementById("btn-copy-revealed-key").disabled = false;
+        revealClearTimer = setTimeout(clearRevealedLicenseKey, 60_000);
+      } catch (error) {
+        clearRevealedLicenseKey();
+        alert(error.message || "License key tidak dapat ditampilkan.");
+      }
     }
     function toggleGenCycle() {
       const type = document.getElementById("gen-license-type").value;
@@ -1234,6 +1301,7 @@
     }
 
     function logout() {
+      clearRevealedLicenseKey();
       sessionStorage.removeItem("am_admin_token");
       authToken = "";
       currentAdmin = null;
@@ -1298,6 +1366,7 @@
     });
 
     function switchView(view) {
+      clearRevealedLicenseKey();
       activeView = view;
       document.querySelectorAll(".nav-item").forEach(i => i.classList.remove("active"));
       document.querySelector(`[data-view="${view}"]`)?.classList.add("active");
@@ -1440,18 +1509,14 @@
       for (const l of json.data.licenses) {
         const row = document.createElement("tr");
         const keyCell = document.createElement("td");
-        keyCell.style.fontFamily = "'JetBrains Mono', monospace";
-        keyCell.style.color = "var(--accent)";
-        const displayedKey = l.license_key || l.key_prefix;
-        const isMasked = !l.license_key || displayedKey.includes("*");
-        if (isMasked) {
-          keyCell.innerHTML = `<span>${escapeHtml(displayedKey)}</span> <span class="badge" style="margin-left:6px;font-size:10px;opacity:0.75" title="Kunci lisensi lengkap hanya diberikan saat pembuatan awal (Zero-Plaintext Storage)">Masked</span>`;
-        } else {
-          keyCell.innerHTML = `<span>${escapeHtml(displayedKey)}</span> <button class="btn-sm btn-action-muted" style="padding:2px 7px;font-size:11px;margin-left:6px" title="Copy license key">Copy</button>`;
-          keyCell.querySelector("button").addEventListener("click", () => {
-            copyToClipboard(displayedKey, "License key copied: " + displayedKey);
-          });
-        }
+        keyCell.className = "license-key-cell";
+        const prefix = document.createElement("span");
+        prefix.className = "license-key-prefix";
+        prefix.textContent = String(l.key_prefix || "-");
+        const recoveryState = document.createElement("span");
+        recoveryState.className = "license-recovery-state";
+        recoveryState.textContent = l.recoverable ? "Dapat ditampilkan oleh Admin" : "Legacy — kunci lengkap tidak tersedia";
+        keyCell.append(prefix, recoveryState);
         row.appendChild(keyCell);
         appendTextCell(row, l.license_type);
         appendTextCell(row, l.billing_cycle || "-"); appendTextCell(row, l.status);
@@ -1459,6 +1524,17 @@
         appendTextCell(row, l.activated_at ? new Date(l.activated_at).toLocaleDateString() : "-");
         appendTextCell(row, l.expires_at ? new Date(l.expires_at).toLocaleDateString() : (l.license_type === "LIFETIME" ? "PERPETUAL" : "-"));
         const actions = document.createElement("td");
+        actions.className = "license-actions";
+        if (l.recoverable) appendActionButton(actions, "Tampilkan License Key", "btn-sm btn-action-muted", () => revealLicenseKey(String(l.id), String(l.key_prefix)));
+        else {
+          const unavailable = document.createElement("button");
+          unavailable.type = "button";
+          unavailable.className = "btn-sm btn-action-muted";
+          unavailable.textContent = "Tidak tersedia";
+          unavailable.disabled = true;
+          unavailable.title = "Lisensi legacy hash-only tidak memiliki kunci lengkap yang dapat dipulihkan.";
+          actions.appendChild(unavailable);
+        }
         if (l.status === "ACTIVE" || l.status === "INACTIVE") appendActionButton(actions, "Revoke", "btn-sm btn-action-danger", () => confirmRevokeLicense(String(l.id), String(l.key_prefix), String(l.allocation_status || "")));
         else appendActionButton(actions, "Restore", "btn-sm btn-action-success", () => confirmRestoreLicense(String(l.id), String(l.key_prefix)));
         row.appendChild(actions); tbody.appendChild(row);
@@ -1554,9 +1630,9 @@
       `).join("");
 
       document.getElementById("inventory-table-body").innerHTML = inventory.length ? inventory.map(item => {
-        const fullKey = item.license_key || item.key_prefix;
+        const displayedKey = item.key_prefix;
         return `
-        <tr><td style="font-family:'JetBrains Mono';color:var(--accent);font-size:12px"><span>${escapeHtml(fullKey)}</span><button class="btn-sm btn-action-muted" style="padding:1px 6px;margin-left:6px;font-size:10px" data-admin-action="copy-license-prefix" data-copy-value="${escapeHtml(fullKey)}">Copy</button></td><td>${escapeHtml(productLabel(item))}</td><td><span class="badge ${item.license_status === 'ACTIVE' ? 'badge-success' : item.license_status === 'REVOKED' ? 'badge-danger' : 'badge-muted'}">${escapeHtml(item.license_status)}</span></td><td><span class="badge ${item.allocation_status === 'ACTIVATED' ? 'badge-success' : item.allocation_status === 'RELEASED' ? 'badge-danger' : 'badge-warning'}">${escapeHtml(item.allocation_status)}</span></td><td>${escapeHtml(item.channel_name)}</td><td title="${escapeHtml(item.batch_id)}" style="font-family:'JetBrains Mono';font-size:11px">${escapeHtml(item.batch_id.slice(-8))}</td><td>${item.allocation_status === 'ALLOCATED' ? `<button class="btn-sm btn-action-danger" data-admin-action="release-allocation" data-allocation-id="${escapeHtml(item.allocation_id)}">Release</button>` : '<span style="font-size:11px;color:var(--text-dim)">No action</span>'}</td></tr>
+        <tr><td style="font-family:'JetBrains Mono';color:var(--accent);font-size:12px"><span>${escapeHtml(displayedKey)}</span><button class="btn-sm btn-action-muted" style="padding:1px 6px;margin-left:6px;font-size:10px" data-admin-action="copy-license-prefix" data-copy-value="${escapeHtml(displayedKey)}">Copy prefix</button></td><td>${escapeHtml(productLabel(item))}</td><td><span class="badge ${item.license_status === 'ACTIVE' ? 'badge-success' : item.license_status === 'REVOKED' ? 'badge-danger' : 'badge-muted'}">${escapeHtml(item.license_status)}</span></td><td><span class="badge ${item.allocation_status === 'ACTIVATED' ? 'badge-success' : item.allocation_status === 'RELEASED' ? 'badge-danger' : 'badge-warning'}">${escapeHtml(item.allocation_status)}</span></td><td>${escapeHtml(item.channel_name)}</td><td title="${escapeHtml(item.batch_id)}" style="font-family:'JetBrains Mono';font-size:11px">${escapeHtml(item.batch_id.slice(-8))}</td><td>${item.allocation_status === 'ALLOCATED' ? `<button class="btn-sm btn-action-danger" data-admin-action="release-allocation" data-allocation-id="${escapeHtml(item.allocation_id)}">Release</button>` : '<span style="font-size:11px;color:var(--text-dim)">No action</span>'}</td></tr>
       `;}).join("") : '<tr><td colspan="7" style="text-align:center;padding:36px;color:var(--text-dim)">No inventory found.</td></tr>';
 
       document.getElementById("batch-history-body").innerHTML = batches.length ? batches.map(batch => `
@@ -2241,6 +2317,9 @@
     // Global Event Handlers
     document.getElementById("btn-refresh").addEventListener("click", () => refreshCurrentView());
     document.getElementById("btn-logout").addEventListener("click", () => logout());
+    document.getElementById("btn-copy-revealed-key").addEventListener("click", () => {
+      if (revealedLicenseKey) copyToClipboard(revealedLicenseKey, "License key disalin.");
+    });
     document.getElementById("gen-license-type").addEventListener("change", () => toggleGenCycle());
     document.addEventListener("click", event => {
       const button = event.target.closest("[data-admin-action]");
@@ -2255,6 +2334,11 @@
       else if (action === "toggle-inventory-channel") toggleInventoryChannel(button.dataset.channelId, button.dataset.nextStatus);
       else if (action === "toggle-promo") togglePromo(button.dataset.promoId, button.dataset.nextStatus);
       else if (action === "copy-license-prefix") navigator.clipboard.writeText(button.dataset.copyValue || "").then(() => alert("Copied!"));
+      else if (action === "hide-license-key") clearRevealedLicenseKey();
+    });
+    window.addEventListener("beforeunload", clearRevealedLicenseKey);
+    document.addEventListener("keydown", event => {
+      if (event.key === "Escape" && document.getElementById("modal-reveal-license").style.display !== "none") clearRevealedLicenseKey();
     });
 
     // Search filters

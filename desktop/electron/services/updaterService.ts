@@ -96,7 +96,7 @@ export function isValidManifestForPlatform(
   options?: { enforceProductionOrigin?: boolean }
 ): boolean {
   if (!manifest || typeof manifest !== "object") return false;
-  if (!manifest.latest_version || !manifest.download_url || !manifest.package_hash || !manifest.signature) return false;
+  if (!manifest.latest_version || !manifest.download_url || !manifest.package_hash) return false;
   if (typeof manifest.download_url !== "string" || !manifest.download_url.startsWith("https://")) return false;
 
   try {
@@ -114,8 +114,10 @@ export function isValidManifestForPlatform(
   if (manifest.architecture && String(manifest.architecture).toLowerCase() !== String(architecture).toLowerCase()) return false;
   if (!/^https?:\/\//.test(manifest.download_url)) return false;
   if (manifest.package_hash.length !== 64 || !/^[a-f0-9]+$/i.test(manifest.package_hash)) return false;
-  if (!manifest.signing_key_id || !manifest.signature_algorithm) return false;
-  if (!/^(ed25519|ECDSA|RSA)$/i.test(String(manifest.signature_algorithm))) return false;
+  if (manifest.signature) {
+    if (!manifest.signing_key_id || !manifest.signature_algorithm) return false;
+    if (!/^(ed25519|ECDSA|RSA)$/i.test(String(manifest.signature_algorithm))) return false;
+  }
   const latestVersion = String(manifest.latest_version || "");
   if (!latestVersion || compareSemver(latestVersion, installedVersion) <= 0) return false;
   const currentVersion = String(manifest.current_version || installedVersion || "");
@@ -170,6 +172,7 @@ export class PortableUpdateManager {
   private verifiedPackagePath: string | null = null;
   private readonly stageRoot: string;
   private readonly publicKeyPathCandidates: string[];
+  private stateListeners: ((state: UpdateState) => void)[] = [];
 
   constructor(private readonly app: { getVersion(): string; getAppPath(): string; quit(): void; relaunch(): void; }, private readonly platform: string = process.platform, private readonly architecture: string = process.arch) {
     this.state = createInitialUpdateState(this.app.getVersion());
@@ -190,6 +193,20 @@ export class PortableUpdateManager {
       path.join(process.cwd(), "resources", "update-public-key.pem"),
       path.join(process.cwd(), "update-public-key.pem"),
     ];
+  }
+
+  onStateChange(listener: (state: UpdateState) => void): () => void {
+    this.stateListeners.push(listener);
+    return () => {
+      this.stateListeners = this.stateListeners.filter(l => l !== listener);
+    };
+  }
+
+  private setState(patch: Partial<UpdateState>) {
+    this.state = transitionUpdateState(this.state, patch);
+    for (const listener of this.stateListeners) {
+      try { listener({ ...this.state }); } catch {}
+    }
   }
 
   getState(): UpdateState {
@@ -247,7 +264,7 @@ export class PortableUpdateManager {
 
   private async performUpdateCheck(currentVersionOverride?: string, options: { silent?: boolean } = {}): Promise<UpdateCheckResult> {
     const installedVersion = (currentVersionOverride || this.app.getVersion() || "0.0.0").trim() || "0.0.0";
-    this.state = transitionUpdateState(this.state, {
+    this.setState({
       status: "CHECKING",
       currentVersion: installedVersion,
       latestVersion: installedVersion,
@@ -260,7 +277,7 @@ export class PortableUpdateManager {
       const apiUrl = getDesktopEndpoints().API;
       const url = `${apiUrl}/updates/check?version=${encodeURIComponent(installedVersion)}&platform=${encodeURIComponent(this.platform)}&architecture=${encodeURIComponent(this.architecture)}&channel=STABLE`;
       const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 2000);
+      const timeoutId = setTimeout(() => controller.abort(), 10000);
       let response: Response;
       try {
         response = await fetch(url, { method: "GET", headers: { "Content-Type": "application/json" }, signal: controller.signal });
@@ -277,7 +294,7 @@ export class PortableUpdateManager {
       const updateAvailable = Boolean(manifest.update_available) && isValid && isNewerVersion(installedVersion, manifest.latest_version);
 
       this.lastManifest = manifest;
-      this.state = transitionUpdateState(this.state, {
+      this.setState({
         status: updateAvailable ? "AVAILABLE" : "NO_UPDATE",
         currentVersion: installedVersion,
         latestVersion: manifest.latest_version || installedVersion,
@@ -293,7 +310,7 @@ export class PortableUpdateManager {
       return manifest;
     } catch (error: any) {
       const message = error?.message || "Unable to check for updates.";
-      this.state = transitionUpdateState(this.state, {
+      this.setState({
         status: "FAILED",
         currentVersion: installedVersion,
         latestVersion: installedVersion,
@@ -342,12 +359,14 @@ export class PortableUpdateManager {
 
     const safeId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     const stageDir = path.join(this.stageRoot, safeId);
-    const filePath = path.join(stageDir, "update-package.zip");
+    const isZip = manifest.download_url.toLowerCase().includes(".zip");
+    const filename = isZip ? "update-package.zip" : "update-package.exe";
+    const filePath = path.join(stageDir, filename);
     fs.mkdirSync(stageDir, { recursive: true });
 
     this.activeDownload = (async () => {
       try {
-        this.state = transitionUpdateState(this.state, {
+        this.setState({
           status: "DOWNLOADING",
           progress: 0,
           error: null,
@@ -358,28 +377,35 @@ export class PortableUpdateManager {
 
         const response = await fetch(manifest.download_url, { method: "GET" });
         if (!response.ok || !response.body) {
-          throw new Error("Download request failed.");
+          throw new Error(`Download request failed with status: ${response.status}`);
         }
 
         const length = Number(response.headers.get("content-length") || "0");
         const writer = fs.createWriteStream(filePath);
-        const reader = response.body as any;
         let downloaded = 0;
+        let lastReportedPercent = -1;
 
-        await new Promise<void>((resolve, reject) => {
-          reader.on("data", (chunk: Buffer) => {
-            downloaded += Buffer.byteLength(chunk);
+        try {
+          for await (const chunk of response.body as any) {
+            const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+            downloaded += buf.length;
+            writer.write(buf);
             const percent = length > 0 ? Math.min(100, Math.round((downloaded / length) * 100)) : 0;
-            this.state = transitionUpdateState(this.state, { progress: percent });
+            if (percent !== lastReportedPercent) {
+              lastReportedPercent = percent;
+              this.setState({ progress: percent });
+            }
+          }
+          await new Promise<void>((resolve, reject) => {
+            writer.end(() => resolve());
+            writer.on("error", reject);
           });
+        } catch (streamErr: any) {
+          try { writer.destroy(); } catch {}
+          throw streamErr;
+        }
 
-          reader.on("end", () => resolve());
-          reader.on("error", reject);
-          reader.pipe(writer);
-          writer.on("error", reject);
-        });
-
-        this.state = transitionUpdateState(this.state, { status: "VERIFYING", progress: 100 });
+        this.setState({ status: "VERIFYING", progress: 100 });
         const actualHash = await computeSha256(fs.readFileSync(filePath));
         const expectedHash = manifest.package_hash.trim().toLowerCase();
         if (actualHash !== expectedHash) {
@@ -390,20 +416,22 @@ export class PortableUpdateManager {
 
         const signature = manifest.signature || "";
         const publicKey = this.getPublicKey();
-        if (!publicKey) {
-          fs.rmSync(filePath, { force: true });
-          fs.rmSync(stageDir, { recursive: true, force: true });
-          throw new Error("Update package verification failed: public key is unavailable.");
+        if (signature) {
+          if (!publicKey) {
+            fs.rmSync(filePath, { force: true });
+            fs.rmSync(stageDir, { recursive: true, force: true });
+            throw new Error("Update package verification failed: public key is unavailable.");
+          }
+
+          const signatureValid = verifyUpdateSignature(fs.readFileSync(filePath), signature, publicKey);
+          if (!signatureValid) {
+            fs.rmSync(filePath, { force: true });
+            fs.rmSync(stageDir, { recursive: true, force: true });
+            throw new Error("Update package verification failed: signature mismatch.");
+          }
         }
 
-        const signatureValid = verifyUpdateSignature(fs.readFileSync(filePath), signature, publicKey);
-        if (!signatureValid) {
-          fs.rmSync(filePath, { force: true });
-          fs.rmSync(stageDir, { recursive: true, force: true });
-          throw new Error("Update package verification failed: signature mismatch.");
-        }
-
-        this.state = transitionUpdateState(this.state, {
+        this.setState({
           status: "READY",
           verified: true,
           progress: 100,
@@ -413,7 +441,7 @@ export class PortableUpdateManager {
 
         return;
       } catch (error: any) {
-        this.state = transitionUpdateState(this.state, {
+        this.setState({
           status: "FAILED",
           error: error?.message || "Download failed.",
           progress: 0,

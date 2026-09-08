@@ -1,13 +1,16 @@
 import type { ReactNode } from "react";
 import { Blocks, Coffee, Cookie, FolderTree, Laptop, Layers3, LayoutTemplate, Moon, ShieldCheck, UserRound } from "lucide-react";
-import { visualContent as copy } from "../content/visualContent";
 import { marketingVisuals, workflowAssets } from "../content/marketingVisuals";
 import { MarketingImage, type ImageAsset } from "./MarketingImage";
+import { ExpandableImage } from "./ExpandableImage";
+import { usePublicLanguage } from "../i18n/PublicLanguage";
 
 export type MarketingVisualId = "PRODUCT_HERO" | "WORKFLOW_BEFORE_AFTER" | "MAIN_PRODUCT_OVERVIEW" | "DEVELOPER_COFFEE_NIGHT" | "PRESET_DEMO" | "EXTENSION_DEMO" | "SOCIAL_PROOF";
 
 /** Approved real assets replace matching slots; pending fallbacks remain reusable. */
 export function MarketingVisual({ id, children }: { id: MarketingVisualId; children?: ReactNode }) {
+  const { resources } = usePublicLanguage();
+  const copy = resources.visual;
   if (id === "SOCIAL_PROOF") return <div data-visual-id={id} hidden />;
   if (children) return <div className="marketing-visual-slot" data-visual-id={id}>{children}</div>;
   const mapped: { asset: ImageAsset; mobileAsset?: ImageAsset } | null = id in marketingVisuals ? marketingVisuals[id as keyof typeof marketingVisuals] : null;
@@ -17,9 +20,8 @@ export function MarketingVisual({ id, children }: { id: MarketingVisualId; child
     const coffee = id === "DEVELOPER_COFFEE_NIGHT";
     const sizes = small ? "(max-width: 640px) calc(100vw - 28px), (max-width: 980px) calc((100vw - 78px) / 2), 362px" : coffee ? "(max-width: 640px) calc(100vw - 72px), (max-width: 980px) 320px, 410px" : undefined;
     return <figure className={`real-visual ${coffee ? "coffee-visual" : "workspace-proof"} ${small ? "detail-visual" : ""}`} data-visual-id={id}>
-      <MarketingImage asset={mapped.asset} mobileAsset={mapped.mobileAsset} alt={content.alt} sizes={sizes} critical={id === "PRODUCT_HERO"} />
+      <ExpandableImage src={mapped.asset.webp[mapped.asset.webp.length - 1].src} alt={content.alt}><MarketingImage asset={mapped.asset} mobileAsset={mapped.mobileAsset} alt={content.alt} sizes={sizes} critical={id === "PRODUCT_HERO"} /></ExpandableImage>
       <figcaption>{content.caption}</figcaption>
-      {!coffee && <a className="visual-enlarge" href={mapped.asset.webp[mapped.asset.webp.length - 1].src} target="_blank" rel="noopener noreferrer">{copy.enlarge}</a>}
       {id === "MAIN_PRODUCT_OVERVIEW" && <ol className="visual-annotations">{copy.annotations.map(label => <li key={label}>{label}</li>)}</ol>}
     </figure>;
   }
@@ -48,5 +50,9 @@ export function MarketingVisual({ id, children }: { id: MarketingVisualId; child
 }
 
 export function WorkflowImage({ side }: { side: "before" | "after" }) {
-  return <MarketingImage asset={workflowAssets[side]} alt={side === "before" ? copy.beforeAlt : copy.afterAlt} sizes="(max-width: 640px) calc(100vw - 84px), (max-width: 1200px) calc((100vw - 170px) / 2), 530px" />;
+  const { resources } = usePublicLanguage();
+  const copy = resources.visual;
+  const asset = workflowAssets[side];
+  const alt = side === "before" ? copy.beforeAlt : copy.afterAlt;
+  return <ExpandableImage src={asset.webp[asset.webp.length - 1].src} alt={alt}><MarketingImage asset={asset} alt={alt} sizes="(max-width: 640px) calc(100vw - 84px), (max-width: 1200px) calc((100vw - 170px) / 2), 530px" /></ExpandableImage>;
 }

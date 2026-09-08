@@ -561,6 +561,27 @@ export function runMigrations(db: Database.Database): { applied: string[]; total
     applied.push(migration011Name);
   }
 
+  const migration012Name = "012_license_credential_encryption";
+  if (!appliedSet.has(migration012Name) && !applied.includes(migration012Name)) {
+    db.transaction(() => {
+      const licensesExists = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'licenses'").get();
+      if (licensesExists) {
+        const existing = new Set((db.prepare("PRAGMA table_info(licenses)").all() as { name: string }[]).map(column => column.name));
+        const columns = [
+          ["license_key_ciphertext", "TEXT"],
+          ["license_key_iv", "TEXT"],
+          ["license_key_auth_tag", "TEXT"],
+          ["license_key_encryption_version", "INTEGER"],
+        ] as const;
+        for (const [name, type] of columns) {
+          if (!existing.has(name)) db.exec(`ALTER TABLE licenses ADD COLUMN ${name} ${type};`);
+        }
+      }
+      db.prepare("INSERT INTO migrations (name, applied_at) VALUES (?, ?)").run(migration012Name, Date.now());
+    }).immediate();
+    applied.push(migration012Name);
+  }
+
   return { applied, total: appliedSet.size + applied.length };
 }
 

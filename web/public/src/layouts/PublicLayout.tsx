@@ -1,37 +1,52 @@
-import { Menu, X } from "lucide-react";
+import { Menu, Moon, Sun, X } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
 import { useAuth } from "../app/AuthContext";
 import { Link, useRouter } from "../app/router";
 import { Brand } from "../components/Brand";
 import { GoldenConnection } from "../components/ObsidianVisual";
 import { ScrollRevealController } from "../components/ScrollRevealController";
-
-const links = [["/", "Home"], ["/features", "Features"], ["/pricing", "Pricing"], ["/download", "Download"]] as const;
+import { usePublicLanguage, type PublicLanguage } from "../i18n/PublicLanguage";
 
 export function PublicLayout({ children }: { children: ReactNode }) {
   const { path } = useRouter();
   const { status } = useAuth();
+  const { language, resources, selectLanguage } = usePublicLanguage();
+  const copy = resources.common;
+  const links = [["/", copy.nav.home], ["/features", copy.nav.features], ["/pricing", copy.nav.pricing], ["/download", copy.nav.download]] as const;
   const [open, setOpen] = useState(false);
+  const marketingPage = ["/", "/features", "/pricing", "/download"].includes(path);
+  const [theme, setTheme] = useState<"dark" | "light">(() => {
+    try { return localStorage.getItem("account-manager.public-theme") === "light" ? "light" : "dark"; }
+    catch { return "dark"; }
+  });
+  const toggleTheme = () => setTheme(current => {
+    const next = current === "dark" ? "light" : "dark";
+    try { localStorage.setItem("account-manager.public-theme", next); } catch { /* Theme still works when storage is unavailable. */ }
+    return next;
+  });
+  const themeLabel = language === "id" ? "Mode terang" : "Light mode";
   useEffect(() => setOpen(false), [path]);
 
-  return <div className="public-shell">
+  return <div className={marketingPage ? "public-shell story-design" : "public-shell"} data-theme={marketingPage ? theme : undefined}>
     <ScrollRevealController routeKey={path} />
     <header className="public-header">
       <div className="nav-wrap">
-        <Brand />
-        <button className="mobile-menu" aria-label={open ? "Tutup menu" : "Buka menu"} aria-expanded={open} aria-controls="public-navigation" onClick={() => setOpen(value => !value)}>{open ? <X /> : <Menu />}</button>
-        <nav id="public-navigation" aria-label="Navigasi utama" className={open ? "nav-links open" : "nav-links"}>
+        <Brand ariaLabel={copy.nav.brandHome} />
+        <button className="mobile-menu" aria-label={open ? copy.nav.closeMenu : copy.nav.openMenu} aria-expanded={open} aria-controls="public-navigation" onClick={() => setOpen(value => !value)}>{open ? <X /> : <Menu />}</button>
+        <nav id="public-navigation" aria-label={copy.nav.mainLabel} className={open ? "nav-links open" : "nav-links"}>
           {links.map(([to, label]) => <Link key={to} to={to} className={path === to ? "active" : undefined} ariaCurrent={path === to ? "page" : undefined}>{label}</Link>)}
-          <Link to={status === "AUTHENTICATED" ? "/account" : "/login"} className="button button-small">{status === "AUTHENTICATED" ? "My Account" : "Login"}</Link>
+          <div className="language-switch" role="group" aria-label="Language / Bahasa">{(["id", "en"] as PublicLanguage[]).map(option => <button key={option} type="button" className={language === option ? "active" : undefined} aria-pressed={language === option} aria-label={option === "id" ? "Bahasa Indonesia" : "English"} onClick={() => selectLanguage(option)}>{option.toUpperCase()}</button>)}</div>
+          <Link to={status === "AUTHENTICATED" ? "/account" : "/login"} className="button button-small">{status === "AUTHENTICATED" ? copy.nav.account : copy.nav.login}</Link>
         </nav>
+        {marketingPage && <button type="button" className="theme-toggle" aria-label={themeLabel} aria-pressed={theme === "light"} title={language === "id" ? `Beralih ke mode ${theme === "dark" ? "terang" : "gelap"}` : `Switch to ${theme === "dark" ? "light" : "dark"} mode`} onClick={toggleTheme}>{theme === "dark" ? <Sun size={19} aria-hidden="true" /> : <Moon size={19} aria-hidden="true" />}</button>}
       </div>
     </header>
     <main>{children}</main>
     <footer className="public-footer">
       <GoldenConnection className="footer-connection" />
-      <div><Brand /><p>Kelola banyak akun dengan ruang kerja desktop yang tetap rapi dan terisolasi.</p></div>
-      <nav aria-label="Navigasi footer">{links.slice(1).map(([to, label]) => <Link key={to} to={to}>{label}</Link>)}</nav>
-      <small>© 2026 Account Manager. Data workspace tetap berada di perangkat Anda.</small>
+      <div><Brand ariaLabel={copy.nav.brandHome} /><p>{copy.footer.description}</p></div>
+      <nav aria-label={copy.nav.footerLabel}>{links.slice(1).map(([to, label]) => <Link key={to} to={to}>{label}</Link>)}</nav>
+      <small>{copy.footer.copyright}</small>
     </footer>
   </div>;
 }

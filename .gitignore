@@ -16,8 +16,8 @@ out/
 *.log
 
 # Icons generated during packaging
-desktop/build/icon.png
-desktop/build/icon.ico
+# NOTE: desktop/build/icon.png + icon.ico are committed intentionally —
+# no generator exists in-repo, and electron-builder needs them on fresh clones.
 build/icon.png
 build/icon.ico
 
@@ -51,3 +51,6 @@ START-DEV.bat
 LIFETIME_Plan.png
 PRO_Plan_Bulanan.png
 PRO_Plan_Tahunan.png
+
+# Staged rotation secrets (never commit)
+.rotation-staging

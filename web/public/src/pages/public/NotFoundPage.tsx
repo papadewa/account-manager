@@ -1,7 +1,10 @@
 import { Link } from "../../app/router";
 import { usePageMeta } from "../../hooks/usePageMeta";
+import { usePublicLanguage } from "../../i18n/PublicLanguage";
 
 export function NotFoundPage() {
-  usePageMeta("Page not found", "Halaman yang Anda cari tidak ditemukan.", true);
-  return <section className="section not-found"><span>404</span><h1>Halaman tidak ditemukan.</h1><p>Alamat mungkin berubah atau halaman sudah tidak tersedia.</p><Link to="/" className="button">Kembali ke Home</Link></section>;
+  const { resources } = usePublicLanguage();
+  const copy = resources.common.notFound;
+  usePageMeta(copy.heading, copy.meta, true);
+  return <section className="section not-found"><span>404</span><h1>{copy.heading}</h1><p>{copy.description}</p><Link to="/" className="button">{copy.cta}</Link></section>;
 }

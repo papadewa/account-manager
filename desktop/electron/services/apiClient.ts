@@ -170,6 +170,10 @@ export class ApiClient {
     return this.deviceIdentityService.getPublicDeviceId();
   }
 
+  ensureDeviceIdentityPersisted(): void {
+    this.deviceIdentityService.ensurePersisted();
+  }
+
   /**
    * Private device secret.
    * SCOPE: Electron-main only. NEVER exposed to renderer, API, logs, or updater.

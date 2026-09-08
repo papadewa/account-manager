@@ -14,6 +14,7 @@ function sanitizeFilename(s:string){ return s.replace(/[^a-zA-Z0-9._-]/g,"_"); }
 export async function exportWorkspace(parentWindow:any){
   const groups=store.getGroups();
   const accounts=store.getAccounts();
+  const presets=store.getPresets();
   const settings=loadSettings();
 
   const payload={
@@ -23,12 +24,15 @@ export async function exportWorkspace(parentWindow:any){
     appVersion: app.getVersion(),
     groups,
     accounts,
+    presets,
     settings
   };
 
-  // validate no passwords/cookies/tokens
+  // validate no raw passwords/cookies/credentials keys in payload
   const json=JSON.stringify(payload,null,2);
-  if(/password/i.test(json) || /cookie/i.test(json) && json.includes("raw")) throw new Error("Backup validation failed");
+  if(/"password"\s*:/i.test(json) || /"rawCookies"\s*:/i.test(json) || /"authToken"\s*:/i.test(json)) {
+    throw new Error("Backup validation failed: credential payload detected");
+  }
 
   const defaultName="AIWorkspace_Backup_"+new Date().toISOString().slice(0,10)+".awmbackup";
   const { canceled, filePath } = await dialog.showSaveDialog(parentWindow, {
@@ -40,7 +44,7 @@ export async function exportWorkspace(parentWindow:any){
   // ensure dir exists and check disk space roughly
   fs.mkdirSync(path.dirname(filePath),{recursive:true});
   fs.writeFileSync(filePath, json, "utf-8");
-  return { canceled:false, filePath, groups: groups.length, accounts: accounts.length };
+  return { canceled:false, filePath, groups: groups.length, accounts: accounts.length, presets: presets.length };
 }
 
 function validateBackupFilePath(p:string){
@@ -74,6 +78,7 @@ export async function importPreview(filePath:string){
     appVersion: data.appVersion,
     groups: data.groups.length,
     accounts: data.accounts.length,
+    presets: Array.isArray(data.presets) ? data.presets.length : 0,
     settings: !!data.settings,
     browserProfiles: false,
     groupsDetail: data.groups.map((g:any)=>({id:g.id,name:g.name,url:g.url||g.website_url})),
@@ -81,7 +86,7 @@ export async function importPreview(filePath:string){
   };
 }
 
-export async function importWorkspace(filePath:string, strategy:{ group: "skip"|"replace"|"new", account: "skip"|"replace"|"new" }, parentWindow:any){
+export async function importWorkspace(filePath:string, strategy:any, parentWindow:any){
   const preview=await importPreview(filePath);
   const data=preview.raw;
 
@@ -119,7 +124,16 @@ export async function importWorkspace(filePath:string, strategy:{ group: "skip"|
     validateProfileId(pid);
     validateAccountName(a.name);
   }
-  if(!strategy || !["skip","replace","new"].includes(strategy.group) || !["skip","replace","new"].includes(strategy.account)){
+
+  const strat = typeof strategy === "string"
+    ? { group: strategy, account: strategy, preset: strategy }
+    : {
+        group: strategy?.group || "skip",
+        account: strategy?.account || "skip",
+        preset: strategy?.preset || strategy?.group || "skip",
+      };
+
+  if(!["skip","replace","new"].includes(strat.group) || !["skip","replace","new"].includes(strat.account) || !["skip","replace","new"].includes(strat.preset)){
     throw new Error("Invalid import strategy");
   }
 
@@ -127,25 +141,36 @@ export async function importWorkspace(filePath:string, strategy:{ group: "skip"|
     const existingGroups=store.getGroups();
     const existingAccounts=store.getAccounts();
     const groupIdMap=new Map<string,string>(); // oldId -> newId if "new"
+    const accountIdMap=new Map<string,string>(); // oldId -> newId
 
     // handle groups
     for(const g of data.groups){
       const exists=existingGroups.find(x=>x.id===g.id || x.name===g.name);
       if(exists){
-        if(strategy.group==="skip") continue;
-        if(strategy.group==="replace"){
+        if(strat.group==="skip") {
+          groupIdMap.set(g.id, exists.id);
+          continue;
+        }
+        if(strat.group==="replace"){
           store.updateGroup(exists.id, { name:g.name, url:g.url||g.website_url, icon:g.icon, description:g.description, sort_order:g.sort_order });
           groupIdMap.set(g.id, exists.id);
-        } else if(strategy.group==="new"){
-          const newId="grp_"+Math.random().toString(36).slice(2,9);
+        } else if(strat.group==="new"){
+          let newId="grp_"+Math.random().toString(36).slice(2,9);
+          while(store.getGroups().some(x=>x.id===newId)){
+            newId="grp_"+Math.random().toString(36).slice(2,9);
+          }
           const toAdd={ ...g, id:newId };
           store.addGroup(toAdd);
           groupIdMap.set(g.id, newId);
         }
       } else {
         // new group
-        store.addGroup({ ...g, sort_order: g.sort_order ?? existingGroups.length });
-        groupIdMap.set(g.id, g.id);
+        let gid = g.id;
+        if(store.getGroups().some(x=>x.id===gid)){
+          gid="grp_"+Math.random().toString(36).slice(2,9);
+        }
+        store.addGroup({ ...g, id:gid, sort_order: g.sort_order ?? existingGroups.length });
+        groupIdMap.set(g.id, gid);
       }
     }
 
@@ -157,30 +182,79 @@ export async function importWorkspace(filePath:string, strategy:{ group: "skip"|
       if(!groupExists) continue; // skip orphan
       const existsAcc=existingAccounts.find(x=> x.profileId===a.profileId || (x.groupId===mappedGroupId && x.name===a.name));
       if(existsAcc){
-        if(strategy.account==="skip") continue;
-        if(strategy.account==="replace"){
+        if(strat.account==="skip") {
+          accountIdMap.set(a.id, existsAcc.id);
+          continue;
+        }
+        if(strat.account==="replace"){
           store.updateAccount(existsAcc.id, { name:a.name, groupId:mappedGroupId, notes:a.notes, profileId: existsAcc.profileId /* never overwrite profileId */ });
-        } else if(strategy.account==="new"){
-          const newId="acc_"+Math.random().toString(36).slice(2,9);
-          const newPid="profile_"+Math.random().toString(36).slice(2,9);
+          accountIdMap.set(a.id, existsAcc.id);
+        } else if(strat.account==="new"){
+          let newId="acc_"+Math.random().toString(36).slice(2,9);
+          while(store.getAccounts().some(x=>x.id===newId)){
+            newId="acc_"+Math.random().toString(36).slice(2,9);
+          }
+          let newPid="profile_"+Math.random().toString(36).slice(2,9);
+          while(store.getAccounts().some(x=>x.profileId===newPid)){
+            newPid="profile_"+Math.random().toString(36).slice(2,9);
+          }
           const toAdd={ ...a, id:newId, groupId:mappedGroupId, profileId:newPid };
-          // ensure profile dir created
           store.addAccount(toAdd);
+          accountIdMap.set(a.id, newId);
         }
       } else {
-        // import as new but keep original profileId only if not exists? never overwrite existing profile dir
-        // if profileId already exists in existing, generate new
-        let pid=a.profileId;
-        if(existingAccounts.some(x=>x.profileId===pid)){
+        let pid=a.profileId || a.profile_id;
+        while(!pid || store.getAccounts().some(x=>x.profileId===pid)){
           pid="profile_"+Math.random().toString(36).slice(2,9);
         }
-        const toAdd={ ...a, groupId:mappedGroupId, profileId: pid };
-        // ensure profile path is under userData/profiles
+        let accId = a.id;
+        if(store.getAccounts().some(x=>x.id===accId)){
+          accId="acc_"+Math.random().toString(36).slice(2,9);
+        }
+        const toAdd={ ...a, id:accId, groupId:mappedGroupId, profileId: pid };
         store.addAccount(toAdd);
+        accountIdMap.set(a.id, accId);
       }
     }
 
-    return { success:true, safetyDir, groups: data.groups.length, accounts: data.accounts.length };
+    // handle presets (Phase 8.5)
+    let importedPresetsCount = 0;
+    if(Array.isArray(data.presets)){
+      const existingPresets = store.getPresets();
+      for(const p of data.presets){
+        if(!p.name || typeof p.name !== "string" || !p.name.trim()) continue;
+        const mappedItems = (p.items || []).map((item: any) => ({
+          groupId: groupIdMap.get(item.group_id || item.groupId) || (item.group_id || item.groupId),
+          accountId: accountIdMap.get(item.account_id || item.accountId) || (item.account_id || item.accountId),
+          url: item.url
+        })).filter((item: any) => {
+          return store.getGroups().some(g => g.id === item.groupId) && store.getAccounts().some(a => a.id === item.accountId);
+        });
+
+        const existsPreset = existingPresets.find(x => x.id === p.id || x.name === p.name);
+        if(existsPreset){
+          if(strat.preset === "skip") continue;
+          if(strat.preset === "replace"){
+            store.updatePreset(existsPreset.id, { name: p.name.trim(), items: mappedItems });
+            importedPresetsCount++;
+          } else if(strat.preset === "new"){
+            store.createPreset(p.name.trim(), mappedItems);
+            importedPresetsCount++;
+          }
+        } else {
+          store.createPreset(p.name.trim(), mappedItems);
+          importedPresetsCount++;
+        }
+      }
+    }
+
+    return { 
+      success: true, 
+      safetyDir, 
+      groups: data.groups.length, 
+      accounts: data.accounts.length, 
+      presets: importedPresetsCount 
+    };
   } catch(e){
     // rollback: restore safety backup
     try{

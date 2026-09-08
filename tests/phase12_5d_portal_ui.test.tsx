@@ -105,7 +105,10 @@ describe("Phase 12.5D — auth and route protection", () => {
   it("uses the server-owned Google start route with account return", () => expect(read("web/public/src/pages/public/LoginPage.tsx")).toContain("/api/v1/web-auth/google/start?return_to=%2Faccount"));
   it("sends logout to the server with the in-memory CSRF header", () => { const text = read("web/public/src/api/client.ts"); expect(text).toContain('"/api/v1/web-auth/logout"'); expect(text).toContain('"X-CSRF-Token": csrfToken'); });
   it("clears user and CSRF state after successful logout", () => { const text = read("web/public/src/app/AuthContext.tsx"); expect(text).toContain('clear("UNAUTHENTICATED")'); expect(text).toContain("setCsrfToken(null)"); });
-  it("never stores auth in localStorage", () => expect(source()).not.toMatch(/localStorage\.(?:setItem|getItem)/));
+  it("never stores auth in localStorage", () => {
+    const authSource = [read("web/public/src/api/client.ts"), read("web/public/src/app/AuthContext.tsx")].join("\n");
+    expect(authSource).not.toMatch(/localStorage\.(?:setItem|getItem)/);
+  });
   it("never stores auth in sessionStorage", () => expect(source()).not.toMatch(/sessionStorage\.(?:setItem|getItem)/));
   it("never uses Bearer auth for the portal", () => expect(source()).not.toMatch(/Authorization["']?\s*:\s*[`"']Bearer/i));
   it("keeps CSRF only in React memory", () => { const text = read("web/public/src/app/AuthContext.tsx"); expect(text).toContain("useState<string | null>"); expect(text).not.toContain("document.cookie"); });
@@ -130,7 +133,7 @@ describe("Phase 12.5D — portal presentation", () => {
   it("handles device-not-found and CSRF errors", () => { const text = read("web/public/src/pages/portal/DevicesPage.tsx"); expect(text).toContain("DEVICE_NOT_FOUND"); expect(text).toContain("CSRF_VALIDATION_FAILED"); });
   it("provides portal empty states", async () => { const view = await renderAt("/account/devices", { ...auth, "GET /api/v1/portal/devices": { success: true, data: { active: [], released: [] } } }); expect(view.textContent).toContain("Tidak ada perangkat aktif"); expect(view.textContent).toContain("No released devices"); });
   it("clears auth on an expired portal session", () => { const text = read("web/public/src/app/AuthContext.tsx"); expect(text).toContain("caught.status === 401"); expect(text).toContain('clear("UNAUTHENTICATED")'); });
-  it("shows a controlled backend-unavailable state", async () => { const view = await renderAt("/pricing", { ...unauth, "GET /api/v1/public/plans": new Error("offline") }); expect(view.textContent).toContain("Tidak dapat terhubung ke server"); });
+  it("shows a controlled backend-unavailable state", async () => { const view = await renderAt("/pricing", { ...unauth, "GET /api/v1/public/plans": new Error("offline") }); expect(view.textContent).toContain("Terjadi kendala"); expect(view.textContent).toContain("Data tidak dapat dimuat"); expect(view.textContent).toContain("Coba lagi"); });
   it("never renders a raw license key recovery action", () => expect(source()).not.toMatch(/Show full key|Reveal key|Copy full key/));
   it("never exposes device identifiers or admin fields in UI source", () => { expect(source()).not.toContain("device_identifier"); expect(source()).not.toContain("license_key_hash"); expect(source()).not.toContain("provider_user_id"); });
   it("keeps public UI independent from desktop and admin source", () => { expect(source()).not.toMatch(/from ["'][^"']*desktop/); expect(source()).not.toMatch(/from ["'][^"']*web\/admin/); });

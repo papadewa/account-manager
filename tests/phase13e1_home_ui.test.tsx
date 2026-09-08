@@ -20,7 +20,7 @@ import { runMigrations } from "../web/server/src/database/migrations";
 import type { PublicPlanDto } from "../shared/api-types";
 
 const read = (file: string) => fs.readFileSync(file, "utf8");
-const sectionOrder = ["hero", "problem", "reframe", "transformation", "overview", "capabilities", "free", "growth", "coffee", "pricing", "privacy", "proof", "social", "faq", "final"];
+const sectionOrder = ["hero", "problem", "reframe", "transformation", "overview", "capabilities", "privacy", "free", "growth", "pricing", "proof", "social", "coffee", "faq", "final"];
 let root: Root, host: HTMLDivElement;
 const restores: Array<() => void> = [];
 function replace<T, K extends keyof T>(object: T, key: K, value: T[K]) {
@@ -64,8 +64,8 @@ describe("Phase 13E.1 — communication and authoritative pricing", () => {
     for (const item of homeContent.problem.items) expect(section("problem").textContent).toContain(item.title);
   });
   it("reframes the product as a workspace before transformation", async () => {
-    await render(); expect(section("reframe").textContent).toContain("Ini bukan sekadar multi-login.");
-    expect(section("reframe").textContent).toContain("alur kerja berbasis akun");
+    await render(); expect(section("reframe").textContent).toContain("Satu website. Beberapa akun. Tetap terpisah.");
+    expect(section("reframe").textContent).toContain("akun yang terdaftar pada website yang sama");
   });
   it("makes before/after understandable without color", async () => {
     await render(); const compare = section("transformation");
@@ -76,19 +76,20 @@ describe("Phase 13E.1 — communication and authoritative pricing", () => {
   it("shows one overview visual and places factual product proof after privacy", async () => {
     await render(); expect(section("overview").querySelectorAll("figure")).toHaveLength(1);
     expect(section("overview").querySelectorAll(".visual-annotations li")).toHaveLength(5);
-    expect(section("privacy").nextElementSibling).toBe(section("proof"));
+    expect(section("privacy").nextElementSibling).toBe(section("free"));
+    expect(section("pricing").nextElementSibling).toBe(section("proof"));
     expect(section("proof").querySelectorAll("li")).toHaveLength(6);
     expect(section("proof").textContent).toContain("Pembaruan otomatis");
     expect(section("overview").querySelector(".product-proof-list")).toBeNull();
   });
-  it("places the coffee moment directly between growth and pricing", async () => {
-    await render(); expect(section("growth").nextElementSibling).toBe(section("coffee"));
-    expect(section("coffee").nextElementSibling).toBe(section("pricing"));
+  it("places the voluntary coffee moment near the end before FAQ", async () => {
+    await render(); expect(section("social").nextElementSibling).toBe(section("coffee"));
+    expect(section("coffee").nextElementSibling).toBe(section("faq"));
     expect(section("coffee").querySelector("h2")?.textContent).toBe(homeContent.coffee.heading);
   });
   it("frames support as voluntary while respecting a visitor who stays on FREE", async () => {
     await render(); const text = section("coffee").textContent!;
-    expect(text).toContain("kopi dan camilan"); expect(text).toContain("creator, freelancer, dan UMKM");
+    expect(text).toContain("secangkir kopi"); expect(text).toContain("Harga, masa lisensi, dan batas setiap paket");
     expect(text).toContain("Tetap gunakan FREE selama sesuai kebutuhan");
     expect(text).not.toMatch(/cuma seharga kopi|masa tidak mau|kalau benar-benar mendukung|wajib|harus mendukung|must support|rasa bersalah|pengorbanan|kesulitan hidup|donasi/i);
   });
@@ -149,7 +150,7 @@ describe("Phase 13E.1 — communication and authoritative pricing", () => {
   });
   it("places natural growth before a concise pricing preview", async () => {
     await render(); expect(section("growth").querySelectorAll("ol li")).toHaveLength(4);
-    expect(section("growth").textContent).toContain("Gunakan FREE untuk mulai bekerja");
+    expect(section("growth").textContent).toContain("Sudah nyaman dengan FREE");
     expect(section("pricing").querySelector(".pricing-grid")).toBeNull();
     expect(section("pricing").querySelector('a[href="/pricing"]')).not.toBeNull();
   });
@@ -219,7 +220,7 @@ describe("Phase 13E.1 — customization, performance and accessibility contracts
       const text = read(`web/public/src/content/${file}.ts`);
       expect(text).not.toMatch(/15900|79900|129900|19900|89900|149900|current_price|standard_price|activation_limit|external_purchase_url|founder_purchase_count/);
     }
-    expect(pricingContent.products.PRO_YEARLY.badge).toBe("Best Value");
+    expect(pricingContent.products.PRO_YEARLY.badge).toBe("Pilihan tahunan");
   });
   it("keeps homepage marketing strings out of React components", () => {
     const text = read("web/public/src/pages/public/HomePage.tsx");

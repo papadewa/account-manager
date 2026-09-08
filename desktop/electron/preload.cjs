@@ -88,6 +88,13 @@ contextBridge.exposeInMainWorld("api", {
   platformDownloadUpdate: () => ipcRenderer.invoke("platform:downloadUpdate"),
   platformApplyUpdate: () => ipcRenderer.invoke("platform:applyUpdate"),
   platformCancelUpdate: () => ipcRenderer.invoke("platform:cancelUpdate"),
+  onUpdateState: (cb) => {
+    const listener = (_e, state) => cb(state);
+    ipcRenderer.on("update:state", listener);
+    return () => {
+      ipcRenderer.removeListener("update:state", listener);
+    };
+  },
   platformVerifyLicense: (licenseKey) => ipcRenderer.invoke("platform:verifyLicense", licenseKey),
   platformActivateLicense: (licenseKey, deviceName) => ipcRenderer.invoke("platform:activateLicense", licenseKey, deviceName),
   platformDeactivateDevice: () => ipcRenderer.invoke("platform:deactivateDevice"),

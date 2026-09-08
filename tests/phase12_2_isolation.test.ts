@@ -214,7 +214,8 @@ describe("Phase 12.2A — Electron Runtime Security & Extension Isolation Gate",
 
     it("8. no Chromium Data/Partitions contents are modified by detection", () => {
       // Detection only inspects in-memory data structures and performs zero filesystem operations
-      const dataRoot = path.resolve(__dirname, "../Data");
+      const dataRoot = process.env.ACCOUNT_MANAGER_TEST_DATA_ROOT;
+      if (!dataRoot) throw new Error("Test isolation violation: ACCOUNT_MANAGER_TEST_DATA_ROOT is required");
       const partitionsDir = path.join(dataRoot, "Partitions");
       const beforeExists = fs.existsSync(partitionsDir);
       let beforeEntries: string[] = [];
@@ -294,7 +295,9 @@ describe("Phase 12.2A — Electron Runtime Security & Extension Isolation Gate",
       expect(result.status).toBe(0);
 
       // Verify gate results artifact
-      const resultsFile = path.resolve(__dirname, "isolation-gate-results.json");
+      const testRoot = process.env.ACCOUNT_MANAGER_TEST_ROOT;
+      if (!testRoot) throw new Error("Test isolation violation: ACCOUNT_MANAGER_TEST_ROOT is required");
+      const resultsFile = path.resolve(testRoot, "isolation-gate-results.json");
       expect(fs.existsSync(resultsFile)).toBe(true);
       const gateResults = JSON.parse(fs.readFileSync(resultsFile, "utf8"));
 

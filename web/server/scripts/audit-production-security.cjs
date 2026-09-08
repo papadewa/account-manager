@@ -9,7 +9,7 @@ function walk(dir) {
     if (ignored.has(entry.name) || entry.isSymbolicLink()) continue;
     const file = path.join(dir, entry.name);
     if (entry.isDirectory()) walk(file);
-    else if (/\.(?:ts|tsx|js|cjs|json|md|html|txt|map|log)$/.test(file) || /^\.env/.test(entry.name)) files.push(file);
+    else if (/\.(?:ts|tsx|js|cjs|mjs|json|md|html|txt|map|log|example|bat|ps1|sh)$/.test(file) || /(?:^|\.)env(?:$|\.)/.test(entry.name)) files.push(file);
   }
 }
 walk(root);
@@ -27,7 +27,14 @@ for (const file of files) {
     const uri = /postgres(?:ql)?:\/\/[^\s"'<>`]+/g;
     for (const match of line.matchAll(uri)) {
       let realTarget = false;
-      try { const url = new URL(match[0]); realTarget = Boolean(url.password) && /\.supabase\.(co|com)$/.test(url.hostname); } catch {}
+      try {
+        const url = new URL(match[0]);
+        // Placeholder passwords (brackets, your_, example, changeme, ...) are
+        // documentation, not credentials. Anything else with a password on a
+        // hosted endpoint is treated as a real literal.
+        const placeholder = /[\[\]]|your_|example|changeme|placeholder|xxx+|password/i.test(url.password);
+        realTarget = Boolean(url.password) && !placeholder && /\.supabase\.(co|com)$/.test(url.hostname);
+      } catch {}
       findings.push({ file: relative, line: i + 1, kind: realTarget ? 'CLOUD_CREDENTIAL_LITERAL' : 'DB_URI_REVIEW' });
     }
     if (/-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----/.test(line)) findings.push({ file: relative, line: i + 1, kind: 'PRIVATE_KEY_MARKER_REVIEW' });

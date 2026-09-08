@@ -67,6 +67,8 @@ contextBridge.exposeInMainWorld("api", {
   onTabsCrashed: (cb:(info:any)=>void) => ipcRenderer.on("tabs:crashed", (_e,info)=>cb(info)),
   groupPreview: (url:string) => ipcRenderer.invoke("group:preview", url),
   groupFetchFavicon: (hostname:string) => ipcRenderer.invoke("group:fetchFavicon", hostname),
+  getPortableInfo: () => ipcRenderer.invoke("portable:info"),
+  openWorkspaceFolder: () => ipcRenderer.invoke("portable:openWorkspace"),
   browserOpen: (account:any, groupUrl:string, bounds:any) => ipcRenderer.invoke("browser:open", account, groupUrl, bounds),
   browserClose: () => ipcRenderer.invoke("browser:close"),
   browserBack: () => ipcRenderer.invoke("browser:back"),
@@ -91,6 +93,13 @@ contextBridge.exposeInMainWorld("api", {
   platformDownloadUpdate: () => ipcRenderer.invoke("platform:downloadUpdate"),
   platformApplyUpdate: () => ipcRenderer.invoke("platform:applyUpdate"),
   platformCancelUpdate: () => ipcRenderer.invoke("platform:cancelUpdate"),
+  onUpdateState: (cb: (state: any) => void) => {
+    const listener = (_e: any, state: any) => cb(state);
+    ipcRenderer.on("update:state", listener);
+    return () => {
+      ipcRenderer.removeListener("update:state", listener);
+    };
+  },
   platformVerifyLicense: (licenseKey?: string) => ipcRenderer.invoke("platform:verifyLicense", licenseKey),
   platformActivateLicense: (licenseKey: string, deviceName?: string) => ipcRenderer.invoke("platform:activateLicense", licenseKey, deviceName),
   platformDeactivateDevice: () => ipcRenderer.invoke("platform:deactivateDevice"),

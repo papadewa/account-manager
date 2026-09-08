@@ -29,6 +29,29 @@ let _portableRoot: string | null = null;
 let _dataRoot: string | null = null;
 let _isPortable: boolean = false;
 
+function isTestRuntime(): boolean {
+  return process.env.NODE_ENV === "test" || process.env.VITEST === "true";
+}
+
+function isSameOrWithin(candidate: string, parent: string): boolean {
+  const relative = path.relative(parent, candidate);
+  return relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative));
+}
+
+export function assertSafeTestDataRoot(candidate: string): string {
+  if (!candidate || !path.isAbsolute(candidate)) {
+    throw new Error("Test isolation violation: ACCOUNT_MANAGER_TEST_DATA_ROOT must be an absolute path");
+  }
+
+  const resolvedCandidate = path.resolve(candidate);
+  const protectedDataRoot = path.resolve(process.cwd(), "Data");
+  if (isSameOrWithin(resolvedCandidate, protectedDataRoot)) {
+    throw new Error(`Test isolation violation: refusing protected runtime Data path: ${resolvedCandidate}`);
+  }
+
+  return resolvedCandidate;
+}
+
 export function getPortableRoot(): string {
   if (_portableRoot) return _portableRoot;
   try {
@@ -54,6 +77,14 @@ export function getPortableRoot(): string {
 
 export function getDataRoot(): string {
   if (_dataRoot) return _dataRoot;
+  if (isTestRuntime()) {
+    const isolatedRoot = process.env.ACCOUNT_MANAGER_TEST_DATA_ROOT;
+    if (!isolatedRoot) {
+      throw new Error("Test isolation violation: ACCOUNT_MANAGER_TEST_DATA_ROOT is required in test mode");
+    }
+    _dataRoot = assertSafeTestDataRoot(isolatedRoot);
+    return _dataRoot;
+  }
   _dataRoot = path.join(getPortableRoot(), "Data");
   return _dataRoot;
 }

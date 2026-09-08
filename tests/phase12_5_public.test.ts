@@ -19,13 +19,14 @@ describe("Phase 12.5 public website foundation", () => {
   it("keeps the local-first product promise visible", () => {
     const source = readPublicSource();
     expect(source.toLowerCase()).toContain("banyak akun");
-    expect(source).toContain("Data browser Anda tetap di perangkat Anda");
+    expect(source).toContain("Data browser lokal. Fungsi server dijelaskan.");
     expect(source.toLowerCase()).toContain("terisolasi");
   });
 
-  it("does not enable browser portal auth with desktop token storage", () => {
+  it("stores only the explicit public language preference, never browser auth tokens", () => {
     const source = readPublicSource();
-    expect(source).not.toMatch(/localStorage\.(?:setItem|getItem)/);
+    expect(source).toContain('account-manager.public-language');
+    expect(source).not.toMatch(/localStorage\.(?:setItem|getItem)\([^)]*(?:token|session|auth)/i);
     expect(source).toContain("cookie HttpOnly");
     expect(source).toContain("proteksi CSRF");
   });

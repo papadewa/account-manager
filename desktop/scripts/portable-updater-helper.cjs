@@ -109,9 +109,18 @@ async function run(context) {
 
   try {
     if (fs.statSync(packagePath).isFile()) {
-      if (path.extname(packagePath).toLowerCase() !== ".zip") fail("Staged package must be a ZIP or an extracted directory.");
-      extractZip(packagePath, extractedRoot);
-      payloadRoot = extractedRoot;
+      const ext = path.extname(packagePath).toLowerCase();
+      if (ext === ".zip") {
+        extractZip(packagePath, extractedRoot);
+        payloadRoot = extractedRoot;
+      } else if (ext === ".exe") {
+        fs.mkdirSync(extractedRoot, { recursive: true });
+        const targetExeName = context.executablePath ? path.basename(context.executablePath) : "Account Manager.exe";
+        fs.copyFileSync(packagePath, path.join(extractedRoot, targetExeName));
+        payloadRoot = extractedRoot;
+      } else {
+        fail("Staged package must be a ZIP, EXE, or an extracted directory.");
+      }
     }
     if (!fs.statSync(payloadRoot).isDirectory()) fail("Staged payload is not a directory.");
     assertSafeTree(payloadRoot);

@@ -11,10 +11,10 @@ export function safeExternalPurchaseUrl(value: unknown): string | null {
   } catch { return null; }
 }
 
-export function formatDate(value: string | null, fallback = "—") {
+export function formatDate(value: string | null, fallback = "—", locale?: string) {
   if (!value) return fallback;
   const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? fallback : new Intl.DateTimeFormat(undefined, { dateStyle: "medium" }).format(date);
+  return Number.isNaN(date.getTime()) ? fallback : new Intl.DateTimeFormat(locale, { dateStyle: "medium" }).format(date);
 }
 
 export function formatDateTime(value: string | null, fallback = "—") {
