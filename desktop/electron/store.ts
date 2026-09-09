@@ -34,6 +34,7 @@ export interface Account { id:string; groupId:string; name:string; profileId:str
 export interface UserProfile { id:string; name:string; email:string; avatar?:string; provider:"google"|"email"; createdAt:number; lastLoginAt:number; }
 
 export interface PresetItem {
+  id?: string;
   preset_id: string;
   group_id: string;
   account_id: string;
@@ -104,6 +105,17 @@ function validateAndParseDb(raw: string): JsonDbStructure {
   if (parsed.groups && !Array.isArray(parsed.groups)) throw new Error("Corrupted groups");
   if (parsed.accounts && !Array.isArray(parsed.accounts)) throw new Error("Corrupted accounts");
   if (parsed.presets && !Array.isArray(parsed.presets)) parsed.presets = [];
+  if (Array.isArray(parsed.presets)) {
+    for (const p of parsed.presets) {
+      if (p && Array.isArray(p.items)) {
+        for (let idx = 0; idx < p.items.length; idx++) {
+          if (!p.items[idx].id) {
+            p.items[idx].id = `psi_${p.items[idx].account_id || idx}_${idx}`;
+          }
+        }
+      }
+    }
+  }
 
   const rawAccounts: Account[] = parsed.accounts || [];
   const legacyConflicts = detectProfileIdConflicts(rawAccounts);
@@ -513,7 +525,7 @@ export const store = {
     return j.presets.find(p => p.id === id) || null;
   },
 
-  createPreset(name: string, items: { groupId: string; accountId: string; url?: string }[] = [], options?: { maxPresets?: number | null }): Preset {
+  createPreset(name: string, items: { id?: string; groupId: string; accountId: string; url?: string }[] = [], options?: { maxPresets?: number | null }): Preset {
     ensureDb();
     const trimmedName = (name || "").trim();
     if (!trimmedName) throw new Error("Preset name cannot be empty");
@@ -544,10 +556,13 @@ export const store = {
         throw new Error(`Account ${account.name} does not belong to group ${group.name}`);
       }
 
-      const key = `${presetId}:${item.groupId}:${item.accountId}`;
+      // If item has a specific id (e.g. from open tab instances), preserve each instance.
+      // If item.id is omitted, deduplicate identical (groupId, accountId, url) tuples.
+      const key = item.id || (item.url ? `${presetId}:${item.groupId}:${item.accountId}:${item.url}` : `${presetId}:${item.groupId}:${item.accountId}`);
       if (!seen.has(key)) {
         seen.add(key);
         validItems.push({
+          id: item.id || `psi_${uid()}`,
           preset_id: presetId,
           group_id: item.groupId,
           account_id: item.accountId,
@@ -570,7 +585,7 @@ export const store = {
     return preset;
   },
 
-  updatePreset(id: string, patch: { name?: string; items?: { groupId: string; accountId: string; url?: string }[] }): Preset {
+  updatePreset(id: string, patch: { name?: string; items?: { id?: string; groupId: string; accountId: string; url?: string }[] }): Preset {
     ensureDb();
     const j = ensureJsonDb();
     const i = j.presets.findIndex(p => p.id === id);
@@ -600,10 +615,11 @@ export const store = {
           throw new Error(`Account ${account.name} does not belong to group ${group.name}`);
         }
 
-        const key = `${id}:${item.groupId}:${item.accountId}`;
+        const key = item.id || (item.url ? `${id}:${item.groupId}:${item.accountId}:${item.url}` : `${id}:${item.groupId}:${item.accountId}`);
         if (!seen.has(key)) {
           seen.add(key);
           validItems.push({
+            id: item.id || `psi_${uid()}`,
             preset_id: id,
             group_id: item.groupId,
             account_id: item.accountId,
@@ -628,13 +644,13 @@ export const store = {
     return j.presets.length < initialLen;
   },
 
-  addAccountsToPreset(presetId: string, items: { groupId: string; accountId: string; url?: string }[]): Preset {
+  addAccountsToPreset(presetId: string, items: { id?: string; groupId: string; accountId: string; url?: string }[]): Preset {
     ensureDb();
     const j = ensureJsonDb();
     const preset = j.presets.find(p => p.id === presetId);
     if (!preset) throw new Error("Preset not found");
 
-    const seen = new Set(preset.items.map(it => `${it.group_id}:${it.account_id}`));
+    const seen = new Set(preset.items.map(it => it.id || (it.url ? `${it.group_id}:${it.account_id}:${it.url}` : `${it.group_id}:${it.account_id}`)));
 
     for (const item of items) {
       const group = j.groups.find(g => g.id === item.groupId);
@@ -647,10 +663,11 @@ export const store = {
         throw new Error(`Account ${account.name} does not belong to group ${group.name}`);
       }
 
-      const key = `${item.groupId}:${item.accountId}`;
+      const key = item.id || (item.url ? `${item.groupId}:${item.accountId}:${item.url}` : `${item.groupId}:${item.accountId}`);
       if (!seen.has(key)) {
         seen.add(key);
         preset.items.push({
+          id: item.id || `psi_${uid()}`,
           preset_id: presetId,
           group_id: item.groupId,
           account_id: item.accountId,
@@ -664,13 +681,18 @@ export const store = {
     return preset;
   },
 
-  removeAccountFromPreset(presetId: string, accountId: string): Preset {
+  removeAccountFromPreset(presetId: string, itemIdOrAccountId: string): Preset {
     ensureDb();
     const j = ensureJsonDb();
     const preset = j.presets.find(p => p.id === presetId);
     if (!preset) throw new Error("Preset not found");
 
-    preset.items = preset.items.filter(it => it.account_id !== accountId);
+    const hasItemIdMatch = preset.items.some(it => it.id === itemIdOrAccountId);
+    if (hasItemIdMatch) {
+      preset.items = preset.items.filter(it => it.id !== itemIdOrAccountId);
+    } else {
+      preset.items = preset.items.filter(it => it.account_id !== itemIdOrAccountId);
+    }
     preset.updatedAt = Date.now();
     saveJsonDb(j);
     return preset;

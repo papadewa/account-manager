@@ -80,6 +80,21 @@ export class DeviceCheckInService {
       if (!Number.isSafeInteger(license.activation_limit) || license.activation_limit < 1) {
         throw new AppError(500, "INVALID_LICENSE_CONFIGURATION", "License device limit is invalid.");
       }
+
+      // Auto-cleanup stale devices (>30 days no heartbeat) before capacity check
+      const STALE_THRESHOLD_MS = 30 * 24 * 60 * 60 * 1000;
+      const now = Date.now();
+      const activeDevices = this.devices.findByLicenseId(license.id);
+      let releasedAny = false;
+      for (const d of activeDevices) {
+        if (d.device_identifier !== identifier && (now - (d.last_seen_at || 0)) > STALE_THRESHOLD_MS) {
+          this.devices.markReleased(d.id, now);
+          releasedAny = true;
+        }
+      }
+      if (releasedAny) {
+        this.licenses.setActivatedDevices(license.id, this.devices.countActiveByLicense(license.id));
+      }
     }
 
     const existing = this.devices.findByUserAndIdentifier(input.userId, identifier);

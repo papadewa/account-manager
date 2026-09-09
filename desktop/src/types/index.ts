@@ -26,6 +26,7 @@ export interface Account {
 }
 
 export interface PresetItem {
+  id?: string;
   preset_id: string;
   group_id: string;
   account_id: string;
@@ -109,11 +110,11 @@ declare global {
       // Presets (Phase 8.5)
       presetList?: () => Promise<Preset[]>;
       presetGet?: (id:string) => Promise<Preset | null>;
-      presetCreate?: (name:string, items?: { groupId: string; accountId: string; url?: string }[]) => Promise<Preset>;
-      presetUpdate?: (id:string, patch:{ name?: string; items?: { groupId: string; accountId: string; url?: string }[] }) => Promise<Preset>;
+      presetCreate?: (name:string, items?: { id?: string; groupId: string; accountId: string; url?: string }[]) => Promise<Preset>;
+      presetUpdate?: (id:string, patch:{ name?: string; items?: { id?: string; groupId: string; accountId: string; url?: string }[] }) => Promise<Preset>;
       presetDelete?: (id:string) => Promise<boolean>;
-      presetAddItems?: (presetId:string, items: { groupId: string; accountId: string; url?: string }[]) => Promise<Preset>;
-      presetRemoveItem?: (presetId:string, accountId:string) => Promise<Preset>;
+      presetAddItems?: (presetId:string, items: { id?: string; groupId: string; accountId: string; url?: string }[]) => Promise<Preset>;
+      presetRemoveItem?: (presetId:string, itemIdOrAccountId:string) => Promise<Preset>;
       presetOpen?: (presetId:string, bounds?: any) => Promise<{ openedCount: number }>;
       // Bulk Operations (Phase 8.5)
       bulkDeleteAccounts?: (accountIds: string[]) => Promise<{ deletedCount: number; affectedPresets: string[]; failedIds: string[] }>;

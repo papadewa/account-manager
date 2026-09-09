@@ -83,6 +83,22 @@ export class PostgresDeviceCheckInService {
       if (!Number.isSafeInteger(license.activation_limit) || license.activation_limit < 1) {
         throw new AppError(500, "INVALID_LICENSE_CONFIGURATION", "License device limit is invalid.");
       }
+
+      // Auto-cleanup stale devices (>30 days no heartbeat) before capacity check
+      const STALE_THRESHOLD_MS = 30 * 24 * 60 * 60 * 1000;
+      const now = Date.now();
+      const activeDevices = await this.devices.findByLicenseId(license.id, tx);
+      let releasedAny = false;
+      for (const d of activeDevices) {
+        if (d.device_identifier !== identifier && (now - (d.last_seen_at || 0)) > STALE_THRESHOLD_MS) {
+          await this.devices.markReleased(d.id, now, tx);
+          releasedAny = true;
+        }
+      }
+      if (releasedAny) {
+        const count = await this.devices.countActiveByLicense(license.id, tx);
+        await this.licenses.setActivatedDevices(license.id, count, tx);
+      }
     } else {
       // Level 6: Row lock on user row when checking in under FREE plan (no license)
       await this.users.findByIdForUpdate(input.userId, tx);

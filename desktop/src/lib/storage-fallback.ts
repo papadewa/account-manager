@@ -44,15 +44,21 @@ export const fallbackStore={
   // Presets (Phase 8.5)
   async presetList(): Promise<Preset[]> { return load().presets || []; },
   async presetGet(id: string): Promise<Preset | null> { return (load().presets || []).find(p=>p.id===id) || null; },
-  async presetCreate(name: string, items: { groupId: string; accountId: string }[] = []): Promise<Preset> {
+  async presetCreate(name: string, items: { id?: string; groupId: string; accountId: string; url?: string }[] = []): Promise<Preset> {
     const d = load();
     const pid = "pst_" + Math.random().toString(36).slice(2, 10);
     const validItems: PresetItem[] = [];
+    const seen = new Set<string>();
+    let idx = 0;
     for (const it of items) {
       const g = d.groups.find(x => x.id === it.groupId);
       const a = d.accounts.find(x => x.id === it.accountId);
       if (!g || !a || a.groupId !== it.groupId) continue;
-      validItems.push({ preset_id: pid, group_id: it.groupId, account_id: it.accountId, url: (it as any).url });
+      const key = it.id || (it.url ? `${pid}:${it.groupId}:${it.accountId}:${it.url}` : `${pid}:${it.groupId}:${it.accountId}`);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const itemId = it.id || `psi_${it.accountId}_${Date.now()}_${idx++}`;
+      validItems.push({ id: itemId, preset_id: pid, group_id: it.groupId, account_id: it.accountId, url: it.url });
     }
     const preset: Preset = { id: pid, name: name.trim(), items: validItems, createdAt: Date.now(), updatedAt: Date.now() };
     d.presets = d.presets || [];
@@ -60,7 +66,7 @@ export const fallbackStore={
     save(d);
     return preset;
   },
-  async presetUpdate(id: string, patch: { name?: string; items?: { groupId: string; accountId: string; url?: string }[] }): Promise<Preset> {
+  async presetUpdate(id: string, patch: { name?: string; items?: { id?: string; groupId: string; accountId: string; url?: string }[] }): Promise<Preset> {
     const d = load();
     const idx = (d.presets || []).findIndex(p => p.id === id);
     if (idx === -1) throw new Error("Preset not found");
@@ -68,11 +74,17 @@ export const fallbackStore={
     if (patch.name !== undefined) p.name = patch.name.trim();
     if (patch.items !== undefined) {
       const validItems: PresetItem[] = [];
+      const seen = new Set<string>();
+      let itemIdx = 0;
       for (const it of patch.items) {
         const g = d.groups.find(x => x.id === it.groupId);
         const a = d.accounts.find(x => x.id === it.accountId);
         if (!g || !a || a.groupId !== it.groupId) continue;
-        validItems.push({ preset_id: id, group_id: it.groupId, account_id: it.accountId, url: (it as any).url });
+        const key = it.id || (it.url ? `${id}:${it.groupId}:${it.accountId}:${it.url}` : `${id}:${it.groupId}:${it.accountId}`);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const itemId = it.id || `psi_${it.accountId}_${Date.now()}_${itemIdx++}`;
+        validItems.push({ id: itemId, preset_id: id, group_id: it.groupId, account_id: it.accountId, url: it.url });
       }
       p.items = validItems;
     }
@@ -86,30 +98,37 @@ export const fallbackStore={
     save(d);
     return true;
   },
-  async presetAddItems(presetId: string, items: { groupId: string; accountId: string; url?: string }[]): Promise<Preset> {
+  async presetAddItems(presetId: string, items: { id?: string; groupId: string; accountId: string; url?: string }[]): Promise<Preset> {
     const d = load();
     const p = (d.presets || []).find(x => x.id === presetId);
     if (!p) throw new Error("Preset not found");
-    const seen = new Set(p.items.map(it => `${it.group_id}:${it.account_id}`));
+    const seen = new Set(p.items.map(it => it.id || (it.url ? `${it.preset_id}:${it.group_id}:${it.account_id}:${it.url}` : `${it.preset_id}:${it.group_id}:${it.account_id}`)));
+    let idx = 0;
     for (const it of items) {
       const g = d.groups.find(x => x.id === it.groupId);
       const a = d.accounts.find(x => x.id === it.accountId);
       if (!g || !a || a.groupId !== it.groupId) continue;
-      const key = `${it.groupId}:${it.accountId}`;
+      const key = it.id || (it.url ? `${presetId}:${it.groupId}:${it.accountId}:${it.url}` : `${presetId}:${it.groupId}:${it.accountId}`);
       if (!seen.has(key)) {
         seen.add(key);
-        p.items.push({ preset_id: presetId, group_id: it.groupId, account_id: it.accountId, url: (it as any).url });
+        const itemId = it.id || `psi_${it.accountId}_${Date.now()}_${idx++}`;
+        p.items.push({ id: itemId, preset_id: presetId, group_id: it.groupId, account_id: it.accountId, url: it.url });
       }
     }
     p.updatedAt = Date.now();
     save(d);
     return p;
   },
-  async presetRemoveItem(presetId: string, accountId: string): Promise<Preset> {
+  async presetRemoveItem(presetId: string, itemIdOrAccountId: string): Promise<Preset> {
     const d = load();
     const p = (d.presets || []).find(x => x.id === presetId);
     if (!p) throw new Error("Preset not found");
-    p.items = p.items.filter(it => it.account_id !== accountId);
+    const hasMatchById = p.items.some(it => it.id === itemIdOrAccountId);
+    if (hasMatchById) {
+      p.items = p.items.filter(it => it.id !== itemIdOrAccountId);
+    } else {
+      p.items = p.items.filter(it => it.account_id !== itemIdOrAccountId);
+    }
     p.updatedAt = Date.now();
     save(d);
     return p;

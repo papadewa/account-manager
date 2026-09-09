@@ -1,6 +1,22 @@
+import fs from "fs";
+import path from "path";
+import { fileURLToPath } from "url";
 import { BrowserWindow, screen } from "electron";
 import { partitionFor } from "../browser/profileManager.js";
 import { validateProfileId } from "../security/validation.js";
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+function getExtensionPopupPreloadPath(): string | undefined {
+  const candidates = [
+    path.join(__dirname, "..", "extensionPopupPreload.cjs"),
+    path.join(__dirname, "extensionPopupPreload.cjs"),
+    path.join(process.cwd(), "desktop", "electron", "extensionPopupPreload.cjs"),
+    path.join(process.cwd(), "dist-electron", "desktop", "electron", "extensionPopupPreload.cjs"),
+  ];
+  return candidates.find((p) => fs.existsSync(p));
+}
 
 export interface ExtensionPopupOptions {
   extensionId: string;
@@ -58,6 +74,7 @@ export class ExtensionPopupHost {
     }
 
     const resolvedParent = parentWindow || BrowserWindow.getAllWindows().find(w => !w.isDestroyed() && w !== this.currentPopup);
+    const preloadPath = getExtensionPopupPreloadPath();
 
     const popup = new BrowserWindow({
       parent: resolvedParent,
@@ -76,6 +93,7 @@ export class ExtensionPopupHost {
       show: false,
       webPreferences: {
         partition, // Strict isolation: exactly the active Account partition
+        preload: preloadPath,
       },
     });
 

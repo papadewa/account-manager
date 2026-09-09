@@ -353,5 +353,74 @@ describe("Phase 8.5 — Presets & Bulk Operations", () => {
       expect(updated.items[1].url).toBe("https://canva.com/templates");
     });
   });
+
+  describe("5. Rencana B: Support Saving Multiple Duplicate Tab Instances for the Same Profile", () => {
+    it("saves multiple duplicate tabs of the same account with different URLs", () => {
+      const preset = store.createPreset("Multi Tabs Different URLs", [
+        { id: "psi_tab_1", groupId: "grp_1", accountId: "acc_1", url: "https://mail.google.com/mail/u/0/#inbox" },
+        { id: "psi_tab_2", groupId: "grp_1", accountId: "acc_1", url: "https://calendar.google.com/calendar" },
+      ]);
+
+      expect(preset.items).toHaveLength(2);
+      expect(preset.items[0].id).toBe("psi_tab_1");
+      expect(preset.items[0].account_id).toBe("acc_1");
+      expect(preset.items[0].url).toBe("https://mail.google.com/mail/u/0/#inbox");
+      expect(preset.items[1].id).toBe("psi_tab_2");
+      expect(preset.items[1].account_id).toBe("acc_1");
+      expect(preset.items[1].url).toBe("https://calendar.google.com/calendar");
+
+      // Verify retrieval from store
+      const retrieved = store.getPreset(preset.id)!;
+      expect(retrieved.items).toHaveLength(2);
+      expect(retrieved.items[0].id).toBe("psi_tab_1");
+      expect(retrieved.items[1].id).toBe("psi_tab_2");
+    });
+
+    it("saves multiple duplicate tabs of the same account with identical URLs", () => {
+      const preset = store.createPreset("Multi Tabs Identical URLs", [
+        { id: "psi_clone_1", groupId: "grp_1", accountId: "acc_1", url: "https://web.whatsapp.com" },
+        { id: "psi_clone_2", groupId: "grp_1", accountId: "acc_1", url: "https://web.whatsapp.com" },
+      ]);
+
+      expect(preset.items).toHaveLength(2);
+      expect(preset.items[0].id).toBe("psi_clone_1");
+      expect(preset.items[1].id).toBe("psi_clone_2");
+      expect(preset.items[0].account_id).toBe("acc_1");
+      expect(preset.items[1].account_id).toBe("acc_1");
+      expect(preset.items[0].url).toBe("https://web.whatsapp.com");
+      expect(preset.items[1].url).toBe("https://web.whatsapp.com");
+    });
+
+    it("removes only the targeted duplicate tab instance by item.id", () => {
+      const preset = store.createPreset("Targeted Removal", [
+        { id: "psi_tab_a", groupId: "grp_1", accountId: "acc_1", url: "https://web.whatsapp.com" },
+        { id: "psi_tab_b", groupId: "grp_1", accountId: "acc_1", url: "https://web.whatsapp.com" },
+      ]);
+
+      expect(preset.items).toHaveLength(2);
+
+      // Remove specifically psi_tab_a
+      const updated = store.removeAccountFromPreset(preset.id, "psi_tab_a");
+      expect(updated.items).toHaveLength(1);
+      expect(updated.items[0].id).toBe("psi_tab_b");
+      expect(updated.items[0].account_id).toBe("acc_1");
+
+      // Verify persistence
+      const fromStore = store.getPreset(preset.id)!;
+      expect(fromStore.items).toHaveLength(1);
+      expect(fromStore.items[0].id).toBe("psi_tab_b");
+    });
+
+    it("falls back to removing by account_id for legacy presets without item.id", () => {
+      const preset = store.createPreset("Legacy Removal", [
+        { groupId: "grp_1", accountId: "acc_1" },
+        { groupId: "grp_2", accountId: "acc_3" },
+      ]);
+
+      const updated = store.removeAccountFromPreset(preset.id, "acc_1");
+      expect(updated.items).toHaveLength(1);
+      expect(updated.items[0].account_id).toBe("acc_3");
+    });
+  });
 });
 

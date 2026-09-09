@@ -196,6 +196,28 @@ describe("Phase 14E — Device Identity & Offline Licensing Hardening", () => {
       const encPath = path.join(dir, "device_identity.enc");
       expect(fs.existsSync(encPath)).toBe(false);
     });
+
+    it("preserves identity without reprovisioning when adapter is temporarily unavailable before ready", () => {
+      const dir = createTempDir();
+      const adapterAvailable = new SimulatedStorageAdapter("machine-1", "user-1", true);
+      const initialService = new DeviceIdentityService(dir, adapterAvailable);
+      const initialPublicId = initialService.getPublicDeviceId();
+
+      // Simulate app restart where adapter is temporarily unavailable before app.whenReady()
+      const adapterUnavailable = new SimulatedStorageAdapter("machine-1", "user-1", false);
+      const startupService = new DeviceIdentityService(dir, adapterUnavailable);
+
+      // Early call before ready returns stable public ID from display file without reprovisioning
+      expect(startupService.getPublicDeviceId()).toBe(initialPublicId);
+
+      // Now app.whenReady() fires and adapter becomes available
+      adapterUnavailable.setAvailable(true);
+      startupService.ensurePersisted();
+
+      // Identity decrypted from encPath matches initial identity exactly
+      expect(startupService.getPublicDeviceId()).toBe(initialPublicId);
+      expect(startupService.getDeviceSecret()).toBe(initialService.getDeviceSecret());
+    });
   });
 
   // ==========================================================================
@@ -557,6 +579,42 @@ describe("Phase 14E — Device Identity & Offline Licensing Hardening", () => {
       await expect(client4.activateLicense(rawKey, "PC 4")).rejects.toMatchObject({
         code: "ACTIVATION_LIMIT_REACHED",
       });
+    });
+
+    it("auto-cleans stale devices (>30 days inactive) to free activation slots", async () => {
+      const rawKey = "AM-PRO-14E-STALE-CLEANUP";
+      const lic = licenses.create({
+        id: "lic_14e_stale",
+        rawKey,
+        user_id: userId,
+        plan_id: plans.findByCode("PRO")!.id,
+        license_type: "LIFETIME",
+        activation_limit: 1, // Limit of 1
+        status: "INACTIVE",
+      });
+
+      // Machine 1 activates
+      const client1 = new ApiClient(baseUrl.replace("/api/v1", ""), createTempDir(), new SimulatedStorageAdapter("pc-old", "user-1"));
+      client1.setAuthenticatedSession(token, userId);
+      await client1.activateLicense(rawKey, "Old Machine");
+
+      // Verify active count is 1
+      expect(devices.countActiveByLicense(lic.id)).toBe(1);
+
+      // Simulate Machine 1 becoming stale (>30 days ago)
+      const thirtyFiveDaysAgo = Date.now() - (35 * 24 * 60 * 60 * 1000);
+      const activeDev = devices.findByLicenseId(lic.id)[0];
+      db.prepare("UPDATE devices SET last_seen_at = ? WHERE id = ?").run(thirtyFiveDaysAgo, activeDev.id);
+
+      // Machine 2 checks in / activates — should auto-release stale Machine 1 and succeed!
+      const client2 = new ApiClient(baseUrl.replace("/api/v1", ""), createTempDir(), new SimulatedStorageAdapter("pc-new", "user-1"));
+      client2.setAuthenticatedSession(token, userId);
+      const res = await client2.activateLicense(rawKey, "New Machine");
+
+      expect(res.license.plan).toBe("PRO");
+      expect(devices.countActiveByLicense(lic.id)).toBe(1);
+      const oldDevAfter = devices.findById(activeDev.id);
+      expect(oldDevAfter?.status).toBe("DEACTIVATED");
     });
   });
 });

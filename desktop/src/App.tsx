@@ -52,7 +52,8 @@ import {
   ShieldAlert,
   MoreVertical,
   Puzzle,
-  Star
+  Star,
+  WifiOff
 } from "lucide-react";
 import appIconImg from "./assets/app_icon.png";
 import logoFolderImg from "./assets/logo_folder_transparent.png";
@@ -88,7 +89,7 @@ const store = {
   updatePreset: (id: string, patch: any) => (isElectron() && (window as any).api?.presetUpdate ? (window as any).api.presetUpdate(id, patch) : fallbackStore.presetUpdate(id, patch)),
   deletePreset: (id: string) => (isElectron() && (window as any).api?.presetDelete ? (window as any).api.presetDelete(id) : fallbackStore.presetDelete(id)),
   addPresetItems: (presetId: string, items: any[]) => (isElectron() && (window as any).api?.presetAddItems ? (window as any).api.presetAddItems(presetId, items) : fallbackStore.presetAddItems(presetId, items)),
-  removePresetItem: (presetId: string, accountId: string) => (isElectron() && (window as any).api?.presetRemoveItem ? (window as any).api.presetRemoveItem(presetId, accountId) : fallbackStore.presetRemoveItem(presetId, accountId)),
+  removePresetItem: (presetId: string, itemIdOrAccountId: string) => (isElectron() && (window as any).api?.presetRemoveItem ? (window as any).api.presetRemoveItem(presetId, itemIdOrAccountId) : fallbackStore.presetRemoveItem(presetId, itemIdOrAccountId)),
   openPreset: (presetId: string, bounds?: any) => (isElectron() && (window as any).api?.presetOpen ? (window as any).api.presetOpen(presetId, bounds) : fallbackStore.presetOpen(presetId)),
   bulkDeleteAccounts: (accountIds: string[]) => (isElectron() && (window as any).api?.bulkDeleteAccounts ? (window as any).api.bulkDeleteAccounts(accountIds) : fallbackStore.bulkDeleteAccounts(accountIds)),
   bulkArchiveAccounts: (accountIds: string[]) => (isElectron() && (window as any).api?.bulkArchiveAccounts ? (window as any).api.bulkArchiveAccounts(accountIds) : fallbackStore.bulkArchiveAccounts(accountIds)),
@@ -168,7 +169,7 @@ export default function App(){
   const [showCreatePreset, setShowCreatePreset] = useState(false);
   const [editingPreset, setEditingPreset] = useState<Preset | null>(null);
   const [presetNameInput, setPresetNameInput] = useState("");
-  const [presetSelectedAccounts, setPresetSelectedAccounts] = useState<{ groupId: string; accountId: string; url?: string }[]>([]);
+  const [presetSelectedAccounts, setPresetSelectedAccounts] = useState<{ id?: string; tabId?: string; groupId: string; accountId: string; url?: string }[]>([]);
   const [showProUpgradeModal, setShowProUpgradeModal] = useState(false);
   const [showBulkDeletePreview, setShowBulkDeletePreview] = useState(false);
   const [showBulkClearSessionPreview, setShowBulkClearSessionPreview] = useState(false);
@@ -177,6 +178,22 @@ export default function App(){
   const [bulkNewPresetName, setBulkNewPresetName] = useState<string>("");
   const [bulkResultModal, setBulkResultModal] = useState<{ title: string; message: string; details?: string[] } | null>(null);
   const [groupToDelete, setGroupToDelete] = useState<Group | null>(null);
+  // Web Hub State (Dashboard Embedded Portal)
+  const [webHubLoading, setWebHubLoading] = useState(true);
+  const [webHubOffline, setWebHubOffline] = useState(!navigator.onLine);
+  const [webHubKey, setWebHubKey] = useState(0);
+
+  useEffect(() => {
+    const handleOnline = () => { setWebHubOffline(false); setWebHubLoading(true); };
+    const handleOffline = () => { setWebHubOffline(true); setWebHubLoading(false); };
+    window.addEventListener("online", handleOnline);
+    window.addEventListener("offline", handleOffline);
+    return () => {
+      window.removeEventListener("online", handleOnline);
+      window.removeEventListener("offline", handleOffline);
+    };
+  }, []);
+
   const [active,setActive] = useState<Account|null>(null);
   const [bState,setBState] = useState<BrowserState|null>(null);
   const [addr,setAddr] = useState("");
@@ -1068,7 +1085,7 @@ export default function App(){
     setPresetNameInput("");
     const initialItems = accounts
       .filter(a => initialAccountIds.includes(a.id))
-      .map(a => ({ groupId: a.groupId, accountId: a.id }));
+      .map((a, idx) => ({ id: `psi_${a.id}_${Date.now()}_${idx}`, groupId: a.groupId, accountId: a.id }));
     setPresetSelectedAccounts(initialItems);
     setShowCreatePreset(true);
   }
@@ -1077,7 +1094,35 @@ export default function App(){
     if (isElectron()) { try { await (window as any).api?.tabsSetVisible?.(false); } catch {} }
     setEditingPreset(p);
     setPresetNameInput(p.name);
-    setPresetSelectedAccounts(p.items.map(it => ({ groupId: it.group_id, accountId: it.account_id, url: it.url })));
+    const openTabsByAccount = new Map<string, Tab[]>();
+    for (const t of tabs) {
+      const list = openTabsByAccount.get(t.accountId) || [];
+      list.push(t);
+      openTabsByAccount.set(t.accountId, list);
+    }
+    const usedTabIds = new Set<string>();
+    const items = p.items.map((it, idx) => {
+      const availTabs = openTabsByAccount.get(it.account_id) || [];
+      const match = availTabs.find(t => !usedTabIds.has(t.id) && (!it.url || t.url === it.url))
+                 || availTabs.find(t => !usedTabIds.has(t.id));
+      if (match) {
+        usedTabIds.add(match.id);
+        return {
+          id: it.id || `psi_${it.account_id}_${idx}`,
+          tabId: match.id,
+          groupId: it.group_id,
+          accountId: it.account_id,
+          url: it.url || match.url,
+        };
+      }
+      return {
+        id: it.id || `psi_${it.account_id}_${idx}`,
+        groupId: it.group_id,
+        accountId: it.account_id,
+        url: it.url,
+      };
+    });
+    setPresetSelectedAccounts(items);
     setShowCreatePreset(true);
   }
 
@@ -1115,9 +1160,9 @@ export default function App(){
     }
   }
 
-  async function removePresetItem(presetId: string, accountId: string) {
+  async function removePresetItem(presetId: string, itemIdOrAccountId: string) {
     try {
-      await store.removePresetItem(presetId, accountId);
+      await store.removePresetItem(presetId, itemIdOrAccountId);
       refresh();
     } catch (e: any) {
       alert(e.message || "Gagal menghapus item dari preset");
@@ -2675,12 +2720,12 @@ export default function App(){
 
                           {/* List of Accounts in Preset */}
                           <div className="mt-4 flex-1 space-y-2 bg-bg/60 p-3 rounded-xl border border-border/80 max-h-48 overflow-y-auto">
-                            {preset.items.map(it => {
+                            {preset.items.map((it, itemIdx) => {
                               const acc = accounts.find(a => a.id === it.account_id);
                               const grp = groups.find(g => g.id === it.group_id);
                               const fav = faviconFor(grp?.url || "");
                               return (
-                                <div key={`${preset.id}_${it.group_id}_${it.account_id}`} className="flex items-center justify-between gap-2 p-1.5 rounded-lg bg-surface border border-border/60 text-xs">
+                                <div key={it.id || `${preset.id}_${it.group_id}_${it.account_id}_${itemIdx}`} className="flex items-center justify-between gap-2 p-1.5 rounded-lg bg-surface border border-border/60 text-xs">
                                   <div className="flex items-center gap-2 min-w-0 flex-1">
                                     <img src={fav} alt="" className="w-4 h-4 rounded object-contain shrink-0" onError={e=>{(e.target as HTMLElement).style.display="none"}} />
                                     <span className="font-medium text-text-primary truncate">{acc?.name || "Akun Terhapus"}</span>
@@ -2694,7 +2739,7 @@ export default function App(){
                                     )}
                                   </div>
                                   <button 
-                                    onClick={() => removePresetItem(preset.id, it.account_id)}
+                                    onClick={() => removePresetItem(preset.id, it.id || it.account_id)}
                                     title="Hapus dari preset"
                                     className="w-5 h-5 rounded hover:bg-danger/10 text-text-muted hover:text-danger flex items-center justify-center transition-colors shrink-0"
                                   >
@@ -3335,7 +3380,7 @@ export default function App(){
                 )}
               </div>
 
-              <div className="flex-1 overflow-y-auto p-6 space-y-6 bg-bg">
+              <div className="flex-1 overflow-y-auto p-6 space-y-6 bg-bg scroll-smooth">
                 {/* Search Results */}
                 {search.trim() && (
                   <div>
@@ -3455,165 +3500,265 @@ export default function App(){
                       </button>
                     </div>}
 
-                    {/* Accounts Quick Launch Section */}
-                    <div>
-                      <div className="text-xs font-semibold tracking-widest text-text-muted mb-3 flex items-center justify-between">
-                        <div className="flex items-center gap-2">
-                          <span>{sel ? "AKUN DI " + groups.find(g=>g.id===sel)?.name.toUpperCase() : "SEMUA AKUN • QUICK LAUNCH"}</span>
-                          {isBulkMode && (
-                            <span className="text-[10px] px-2 py-0.5 rounded-full bg-accent/20 text-accent font-semibold">
-                              Mode Pilih Aktif
-                            </span>
-                          )}
+                    {/* When a group is selected: Show Accounts in that Group */}
+                    {sel !== null ? (
+                      <div>
+                        <div className="text-xs font-semibold tracking-widest text-text-muted mb-3 flex items-center justify-between">
+                          <div className="flex items-center gap-2">
+                            <span>{"AKUN DI " + groups.find(g=>g.id===sel)?.name.toUpperCase()}</span>
+                            {isBulkMode && (
+                              <span className="text-[10px] px-2 py-0.5 rounded-full bg-accent/20 text-accent font-semibold">
+                                Mode Pilih Aktif
+                              </span>
+                            )}
+                          </div>
+                          <div className="flex items-center gap-3">
+                            {isBulkMode && (
+                              <button 
+                                onClick={() => {
+                                  const list = accounts.filter(a=>a.groupId===sel);
+                                  handleSelectAllVisible(list.map(a=>a.id));
+                                }}
+                                className="text-xs text-accent hover:underline flex items-center gap-1 font-semibold"
+                              >
+                                <ListChecks size={13} /> {t.selectAllVisible || "Pilih Semua Terlihat"}
+                              </button>
+                            )}
+                            <button onClick={()=>setSel(null)} className="text-xs text-accent hover:underline flex items-center gap-1 font-semibold">
+                              ← Kembali ke Dashboard
+                            </button>
+                          </div>
                         </div>
-                        <div className="flex items-center gap-3">
-                          {isBulkMode && (
-                            <button 
+
+                        {(()=>{ 
+                          const list = accounts.filter(a=>a.groupId===sel); 
+                          if(!list.length) return (
+                            <div className="rounded-card bg-surface border border-border p-8 text-center">
+                              <div className="w-12 h-12 rounded-xl bg-bg border border-border mx-auto flex items-center justify-center text-text-muted">
+                                <User size={24} />
+                              </div>
+                              <div className="mt-2 text-sm font-semibold text-text-primary">Belum ada akun di grup ini</div>
+                              <div className="text-xs text-text-muted mt-1">Buat akun untuk memulai sesi browser terisolasi.</div>
+                              <button 
+                                onClick={()=>openAddAccount(sel)} 
+                                className="mt-4 h-8 px-4 rounded-input bg-accent text-sidebar font-semibold text-xs inline-flex items-center gap-1.5 shadow-gold-glow"
+                              >
+                                <Plus size={13} /> Add Account
+                              </button>
+                            </div>
+                          ); 
+
+                          return (
+                            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+                              {list.map(a=>{ 
+                                const g = groups.find(x=>x.id===a.groupId); 
+                                const fav = faviconFor(g?.url||""); 
+                                const tabForAcc = tabs.find(t=>t.accountId===a.id); 
+                                const isSelected = selectedAccountIds.includes(a.id);
+
+                                return (
+                                  <div 
+                                    key={a.id} 
+                                    onClick={() => { if (isBulkMode) toggleAccountSelection(a.id); }}
+                                    className={`rounded-card bg-surface border p-4 flex flex-col transition-all duration-200 batik-corner relative ${
+                                      isBulkMode ? "cursor-pointer" : ""
+                                    } ${
+                                      isSelected 
+                                        ? "border-accent shadow-gold-glow bg-accent/5 ring-1 ring-accent/30" 
+                                        : "border-border hover:border-accent/30 hover:shadow-gold-glow"
+                                    }`}
+                                  >
+                                    <div className="flex gap-3 items-start">
+                                      {isBulkMode && (
+                                        <button 
+                                          onClick={(e) => { e.stopPropagation(); toggleAccountSelection(a.id); }}
+                                          className="mt-1 w-5 h-5 rounded border border-accent/60 flex items-center justify-center bg-bg text-accent shrink-0"
+                                        >
+                                          {isSelected ? <CheckSquare size={16} className="text-accent fill-accent/20" /> : <Square size={16} className="text-text-muted" />}
+                                        </button>
+                                      )}
+                                      <div className="w-10 h-10 rounded-xl bg-bg border border-border flex items-center justify-center overflow-hidden shrink-0">
+                                        <img src={fav} alt="" className="w-5 h-5 object-contain" onError={(e)=>{(e.target as HTMLImageElement).style.display="none"}} />
+                                      </div>
+                                      <div className="flex-1 min-w-0">
+                                        <div className="font-semibold text-text-primary truncate text-sm flex items-center gap-1.5">
+                                          <span>{a.name}</span> 
+                                          {(resourceState.lockedAccountIds.has(a.id) || resourceState.lockedGroupIds.has(a.groupId)) && (
+                                            <span className="text-[10px] px-1.5 py-0.5 rounded bg-warning/15 border border-warning/30 text-warning font-medium flex items-center gap-1">
+                                              <Lock size={10} /> Locked — Upgrade to PRO
+                                            </span>
+                                          )}
+                                          {tabForAcc && <span className="w-2 h-2 rounded-full bg-success" title="Tab aktif"></span>}
+                                          {a.status === "archived" && (
+                                            <span className="text-[10px] px-1.5 py-0.2 rounded bg-text-muted/20 text-text-muted font-mono">
+                                              Arsip
+                                            </span>
+                                          )}
+                                        </div>
+                                        <div className="text-xs text-text-muted truncate">{g?.name}</div>
+                                        <div className="text-[11px] font-mono text-text-muted/60 truncate">persist:account_{a.profileId}</div>
+                                      </div>
+                                      <span className={`w-2 h-2 rounded-full mt-2 shrink-0 ${
+                                        resourceState.lockedAccountIds.has(a.id) || resourceState.lockedGroupIds.has(a.groupId) ? "bg-warning" : "bg-success"
+                                      }`} title={resourceState.lockedAccountIds.has(a.id) || resourceState.lockedGroupIds.has(a.groupId) ? "Locked" : "Profile Ready"}></span>
+                                    </div>
+
+                                    <div className="mt-2 text-[11px] text-text-muted font-mono tabular-nums">
+                                      Last: {timeAgo(a.lastAccessedAt||a.lastOpenedAt)} {tabForAcc && "• (Tab Open)"}
+                                    </div>
+
+                                    <div className="mt-3 grid grid-cols-2 gap-2">
+                                      <button 
+                                        onClick={(e)=>{ e.stopPropagation(); openAccount(a); }} 
+                                        className={`col-span-2 h-9 rounded-input font-semibold text-sm transition-all flex items-center justify-center gap-1.5 ${
+                                          resourceState.lockedAccountIds.has(a.id) || resourceState.lockedGroupIds.has(a.groupId)
+                                            ? "bg-surface border border-warning/40 text-warning hover:bg-warning/10"
+                                            : "bg-gradient-to-br from-accent to-accent-2 text-sidebar shadow-gold-glow hover:brightness-110"
+                                        }`}
+                                      >
+                                        {resourceState.lockedAccountIds.has(a.id) || resourceState.lockedGroupIds.has(a.groupId) ? (
+                                          <>
+                                            <Lock size={13} /> Locked — Upgrade to PRO
+                                          </>
+                                        ) : (
+                                          <>
+                                            <Play size={13} className="fill-current" /> Open {tabForAcc ? "(Switch Tab)" : "Session"}
+                                          </>
+                                        )}
+                                      </button>
+                                      <button 
+                                        onClick={(e)=>{ e.stopPropagation(); openEditAccount(a); }} 
+                                        className="h-8 rounded-input bg-bg border border-border text-xs text-text-secondary hover:text-text-primary hover:border-accent/30 transition-colors flex items-center justify-center gap-1"
+                                      >
+                                        <Pencil size={11} /> Edit
+                                      </button>
+                                      <button 
+                                        onClick={(e)=>{ e.stopPropagation(); clearAccount(a); }} 
+                                        className="h-8 rounded-input bg-bg border border-border text-xs text-text-secondary hover:text-text-primary hover:border-accent/30 transition-colors flex items-center justify-center gap-1"
+                                      >
+                                        <Eraser size={11} /> Clear
+                                      </button>
+                                      <button 
+                                        onClick={(e)=>{ e.stopPropagation(); dupAccount(a); }} 
+                                        className="h-8 rounded-input bg-bg border border-border text-xs text-text-secondary hover:text-text-primary hover:border-accent/30 transition-colors flex items-center justify-center gap-1"
+                                      >
+                                        <Copy size={11} /> Duplicate
+                                      </button>
+                                      <button 
+                                        onClick={(e)=>{ e.stopPropagation(); delAccount(a.id); }} 
+                                        className="h-8 rounded-input bg-transparent border border-danger/30 text-danger text-xs hover:bg-danger/10 transition-colors flex items-center justify-center gap-1"
+                                      >
+                                        <Trash2 size={11} /> Delete
+                                      </button>
+                                    </div>
+                                  </div>
+                                ); 
+                              })}
+                            </div>
+                          ); 
+                        })()}
+                      </div>
+                    ) : (
+                      /* When no group is selected (Default Dashboard): Show Account Manager Hub */
+                      <div className="pt-2">
+                        <div className="text-xs font-semibold tracking-widest text-text-muted mb-3 flex items-center justify-between">
+                          <div className="flex items-center gap-2">
+                            <Globe size={13} className="text-accent" />
+                            <span>ACCOUNT MANAGER HUB • OFFICIAL UPDATES & TIPS</span>
+                            <span className="text-[10px] font-bold px-1.5 py-0.2 rounded bg-accent/15 border border-accent/30 text-accent">
+                              LIVE
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-3">
+                            <button
                               onClick={() => {
-                                const list = sel ? accounts.filter(a=>a.groupId===sel) : accounts;
-                                handleSelectAllVisible(list.map(a=>a.id));
+                                setWebHubLoading(true);
+                                setWebHubOffline(false);
+                                setWebHubKey(k => k + 1);
                               }}
-                              className="text-xs text-accent hover:underline flex items-center gap-1 font-semibold"
+                              className="text-xs text-text-muted hover:text-accent flex items-center gap-1 transition-colors"
+                              title="Muat ulang konten web"
                             >
-                              <ListChecks size={13} /> {t.selectAllVisible || "Pilih Semua Terlihat"}
+                              <RotateCw size={12} className={webHubLoading ? "animate-spin text-accent" : ""} />
+                              <span>Muat Ulang</span>
                             </button>
-                          )}
-                          {sel && (
-                            <button onClick={()=>setSel(null)} className="text-xs text-accent hover:underline flex items-center gap-1">
-                              Tampilkan Semua
+                            <button
+                              onClick={() => {
+                                const url = "https://accountmanager.my.id/";
+                                if (isElectron() && (window as any).api?.browserOpenExternal) {
+                                  (window as any).api.browserOpenExternal(url);
+                                } else {
+                                  window.open(url, "_blank");
+                                }
+                              }}
+                              className="text-xs text-accent hover:underline flex items-center gap-1 font-medium"
+                              title="Buka situs web di browser luar"
+                            >
+                              <ExternalLink size={12} />
+                              <span>Buka di Browser</span>
                             </button>
+                          </div>
+                        </div>
+
+                        {/* Web Embed Frame Container with slide-up viewport clearance */}
+                        <div className="w-full h-[calc(100vh-140px)] min-h-[640px] rounded-card bg-surface border border-border overflow-hidden shadow-card relative flex flex-col">
+                          {/* Offline Fallback State */}
+                          {webHubOffline ? (
+                            <div className="flex-1 flex flex-col items-center justify-center p-8 text-center bg-surface">
+                              <div className="w-14 h-14 rounded-2xl bg-bg border border-border/80 flex items-center justify-center text-text-muted mb-3 shadow-inner">
+                                <WifiOff size={26} className="text-warning/80" />
+                              </div>
+                              <div className="text-sm font-semibold text-text-primary">
+                                Halaman Web Tidak Dapat Dimuat
+                              </div>
+                              <div className="text-xs text-text-muted max-w-md mt-1 mb-4 leading-relaxed">
+                                Tidak dapat terhubung ke <span className="font-mono text-accent">https://accountmanager.my.id/</span>. Periksa koneksi internet Anda atau coba lagi.
+                              </div>
+                              <button
+                                onClick={() => {
+                                  setWebHubOffline(false);
+                                  setWebHubLoading(true);
+                                  setWebHubKey(k => k + 1);
+                                }}
+                                className="h-8 px-4 rounded-input bg-gradient-to-br from-accent to-accent-2 text-sidebar font-semibold text-xs flex items-center gap-1.5 shadow-gold-glow hover:brightness-110 transition-all"
+                              >
+                                <RotateCw size={13} />
+                                <span>Coba Lagi</span>
+                              </button>
+                            </div>
+                          ) : (
+                            <>
+                              {/* Loading Skeleton */}
+                              {webHubLoading && (
+                                <div className="absolute inset-0 z-10 flex flex-col items-center justify-center bg-surface/90 backdrop-blur-sm gap-3">
+                                  <div className="w-8 h-8 rounded-full border-2 border-accent border-t-transparent animate-spin"></div>
+                                  <div className="text-xs font-semibold text-text-primary tracking-wide flex items-center gap-2">
+                                    <Globe size={14} className="text-accent" />
+                                    <span>Memuat Account Manager Hub...</span>
+                                  </div>
+                                  <div className="text-[11px] text-text-muted font-mono">
+                                    https://accountmanager.my.id/
+                                  </div>
+                                </div>
+                              )}
+
+                              <iframe
+                                key={webHubKey}
+                                src="https://accountmanager.my.id/"
+                                title="Account Manager Hub"
+                                className="w-full h-full border-0 bg-transparent flex-1"
+                                onLoad={() => setWebHubLoading(false)}
+                                onError={() => {
+                                  setWebHubLoading(false);
+                                  setWebHubOffline(true);
+                                }}
+                                allow="clipboard-read; clipboard-write"
+                              />
+                            </>
                           )}
                         </div>
                       </div>
-
-                      {(()=>{ 
-                        const list = sel ? accounts.filter(a=>a.groupId===sel) : accounts; 
-                        if(!list.length) return (
-                          <div className="rounded-card bg-surface border border-border p-8 text-center">
-                            <div className="w-12 h-12 rounded-xl bg-bg border border-border mx-auto flex items-center justify-center text-text-muted">
-                              <User size={24} />
-                            </div>
-                            <div className="mt-2 text-sm font-semibold text-text-primary">Belum ada akun di grup ini</div>
-                            <div className="text-xs text-text-muted mt-1">Buat akun untuk memulai sesi browser terisolasi.</div>
-                            <button 
-                              onClick={()=>openAddAccount(sel||undefined)} 
-                              className="mt-4 h-8 px-4 rounded-input bg-accent text-sidebar font-semibold text-xs inline-flex items-center gap-1.5 shadow-gold-glow"
-                            >
-                              <Plus size={13} /> Add Account
-                            </button>
-                          </div>
-                        ); 
-
-                        return (
-                          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-                            {list.map(a=>{ 
-                              const g = groups.find(x=>x.id===a.groupId); 
-                              const fav = faviconFor(g?.url||""); 
-                              const tabForAcc = tabs.find(t=>t.accountId===a.id); 
-                              const isSelected = selectedAccountIds.includes(a.id);
-
-                              return (
-                                <div 
-                                  key={a.id} 
-                                  onClick={() => { if (isBulkMode) toggleAccountSelection(a.id); }}
-                                  className={`rounded-card bg-surface border p-4 flex flex-col transition-all duration-200 batik-corner relative ${
-                                    isBulkMode ? "cursor-pointer" : ""
-                                  } ${
-                                    isSelected 
-                                      ? "border-accent shadow-gold-glow bg-accent/5 ring-1 ring-accent/30" 
-                                      : "border-border hover:border-accent/30 hover:shadow-gold-glow"
-                                  }`}
-                                >
-                                  <div className="flex gap-3 items-start">
-                                    {isBulkMode && (
-                                      <button 
-                                        onClick={(e) => { e.stopPropagation(); toggleAccountSelection(a.id); }}
-                                        className="mt-1 w-5 h-5 rounded border border-accent/60 flex items-center justify-center bg-bg text-accent shrink-0"
-                                      >
-                                        {isSelected ? <CheckSquare size={16} className="text-accent fill-accent/20" /> : <Square size={16} className="text-text-muted" />}
-                                      </button>
-                                    )}
-                                    <div className="w-10 h-10 rounded-xl bg-bg border border-border flex items-center justify-center overflow-hidden shrink-0">
-                                      <img src={fav} alt="" className="w-5 h-5 object-contain" onError={(e)=>{(e.target as HTMLImageElement).style.display="none"}} />
-                                    </div>
-                                    <div className="flex-1 min-w-0">
-                                      <div className="font-semibold text-text-primary truncate text-sm flex items-center gap-1.5">
-                                        <span>{a.name}</span> 
-                                        {(resourceState.lockedAccountIds.has(a.id) || resourceState.lockedGroupIds.has(a.groupId)) && (
-                                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-warning/15 border border-warning/30 text-warning font-medium flex items-center gap-1">
-                                            <Lock size={10} /> Locked — Upgrade to PRO
-                                          </span>
-                                        )}
-                                        {tabForAcc && <span className="w-2 h-2 rounded-full bg-success" title="Tab aktif"></span>}
-                                        {a.status === "archived" && (
-                                          <span className="text-[10px] px-1.5 py-0.2 rounded bg-text-muted/20 text-text-muted font-mono">
-                                            Arsip
-                                          </span>
-                                        )}
-                                      </div>
-                                      <div className="text-xs text-text-muted truncate">{g?.name}</div>
-                                      <div className="text-[11px] font-mono text-text-muted/60 truncate">persist:account_{a.profileId}</div>
-                                    </div>
-                                    <span className={`w-2 h-2 rounded-full mt-2 shrink-0 ${
-                                      resourceState.lockedAccountIds.has(a.id) || resourceState.lockedGroupIds.has(a.groupId) ? "bg-warning" : "bg-success"
-                                    }`} title={resourceState.lockedAccountIds.has(a.id) || resourceState.lockedGroupIds.has(a.groupId) ? "Locked" : "Profile Ready"}></span>
-                                  </div>
-
-                                  <div className="mt-2 text-[11px] text-text-muted font-mono tabular-nums">
-                                    Last: {timeAgo(a.lastAccessedAt||a.lastOpenedAt)} {tabForAcc && "• (Tab Open)"}
-                                  </div>
-
-                                  <div className="mt-3 grid grid-cols-2 gap-2">
-                                    <button 
-                                      onClick={(e)=>{ e.stopPropagation(); openAccount(a); }} 
-                                      className={`col-span-2 h-9 rounded-input font-semibold text-sm transition-all flex items-center justify-center gap-1.5 ${
-                                        resourceState.lockedAccountIds.has(a.id) || resourceState.lockedGroupIds.has(a.groupId)
-                                          ? "bg-surface border border-warning/40 text-warning hover:bg-warning/10"
-                                          : "bg-gradient-to-br from-accent to-accent-2 text-sidebar shadow-gold-glow hover:brightness-110"
-                                      }`}
-                                    >
-                                      {resourceState.lockedAccountIds.has(a.id) || resourceState.lockedGroupIds.has(a.groupId) ? (
-                                        <>
-                                          <Lock size={13} /> Locked — Upgrade to PRO
-                                        </>
-                                      ) : (
-                                        <>
-                                          <Play size={13} className="fill-current" /> Open {tabForAcc ? "(Switch Tab)" : "Session"}
-                                        </>
-                                      )}
-                                    </button>
-                                    <button 
-                                      onClick={(e)=>{ e.stopPropagation(); openEditAccount(a); }} 
-                                      className="h-8 rounded-input bg-bg border border-border text-xs text-text-secondary hover:text-text-primary hover:border-accent/30 transition-colors flex items-center justify-center gap-1"
-                                    >
-                                      <Pencil size={11} /> Edit
-                                    </button>
-                                    <button 
-                                      onClick={(e)=>{ e.stopPropagation(); clearAccount(a); }} 
-                                      className="h-8 rounded-input bg-bg border border-border text-xs text-text-secondary hover:text-text-primary hover:border-accent/30 transition-colors flex items-center justify-center gap-1"
-                                    >
-                                      <Eraser size={11} /> Clear
-                                    </button>
-                                    <button 
-                                      onClick={(e)=>{ e.stopPropagation(); dupAccount(a); }} 
-                                      className="h-8 rounded-input bg-bg border border-border text-xs text-text-secondary hover:text-text-primary hover:border-accent/30 transition-colors flex items-center justify-center gap-1"
-                                    >
-                                      <Copy size={11} /> Duplicate
-                                    </button>
-                                    <button 
-                                      onClick={(e)=>{ e.stopPropagation(); delAccount(a.id); }} 
-                                      className="h-8 rounded-input bg-transparent border border-danger/30 text-danger text-xs hover:bg-danger/10 transition-colors flex items-center justify-center gap-1"
-                                    >
-                                      <Trash2 size={11} /> Delete
-                                    </button>
-                                  </div>
-                                </div>
-                              ); 
-                            })}
-                          </div>
-                        ); 
-                      })()}
-                    </div>
+                    )}
                   </>
                 )}
               </div>
@@ -4601,22 +4746,27 @@ export default function App(){
                       <button
                         type="button"
                         onClick={() => {
-                          const allOpenSelected = tabs.every(t =>
-                            presetSelectedAccounts.some(it => it.accountId === t.accountId && it.groupId === t.groupId && it.url === t.url)
+                          const allOpenSelected = tabs.length > 0 && tabs.every(t =>
+                            presetSelectedAccounts.some(it => it.tabId === t.id)
                           );
                           if (allOpenSelected) {
+                            const openTabIds = new Set(tabs.map(t => t.id));
                             setPresetSelectedAccounts(prev =>
-                              prev.filter(it => !tabs.some(t => t.accountId === it.accountId && t.groupId === it.groupId && t.url === t.url))
+                              prev.filter(it => !it.tabId || !openTabIds.has(it.tabId))
                             );
                           } else {
                             setPresetSelectedAccounts(prev => {
                               const next = [...prev];
                               for (const t of tabs) {
-                                const existsIdx = next.findIndex(it => it.accountId === t.accountId && it.groupId === t.groupId);
-                                if (existsIdx >= 0) {
-                                  next[existsIdx] = { groupId: t.groupId, accountId: t.accountId, url: t.url };
-                                } else {
-                                  next.push({ groupId: t.groupId, accountId: t.accountId, url: t.url });
+                                const exists = next.some(it => it.tabId === t.id);
+                                if (!exists) {
+                                  next.push({
+                                    id: `psi_${t.id}`,
+                                    tabId: t.id,
+                                    groupId: t.groupId,
+                                    accountId: t.accountId,
+                                    url: t.url,
+                                  });
                                 }
                               }
                               return next;
@@ -4625,7 +4775,7 @@ export default function App(){
                         }}
                         className="text-[11px] text-accent hover:underline font-medium"
                       >
-                        {tabs.every(t => presetSelectedAccounts.some(it => it.accountId === t.accountId && it.groupId === t.groupId && it.url === t.url))
+                        {tabs.length > 0 && tabs.every(t => presetSelectedAccounts.some(it => it.tabId === t.id))
                           ? "Batal Pilih Semua Tab"
                           : "Pilih Semua Tab Terbuka"}
                       </button>
@@ -4660,7 +4810,7 @@ export default function App(){
                         const acc = accounts.find(a => a.id === t.accountId);
                         const grp = groups.find(g => g.id === t.groupId);
                         const isSelected = presetSelectedAccounts.some(
-                          it => it.accountId === t.accountId && it.groupId === t.groupId && it.url === t.url
+                          it => it.tabId === t.id
                         );
                         return (
                           <div
@@ -4668,10 +4818,9 @@ export default function App(){
                             onClick={() => {
                               setPresetSelectedAccounts(prev => {
                                 if (isSelected) {
-                                  return prev.filter(it => !(it.accountId === t.accountId && it.groupId === t.groupId && it.url === t.url));
+                                  return prev.filter(it => it.tabId !== t.id);
                                 } else {
-                                  const filtered = prev.filter(it => !(it.accountId === t.accountId && it.groupId === t.groupId));
-                                  return [...filtered, { groupId: t.groupId, accountId: t.accountId, url: t.url }];
+                                  return [...prev, { id: `psi_${t.id}`, tabId: t.id, groupId: t.groupId, accountId: t.accountId, url: t.url }];
                                 }
                               });
                             }}
@@ -4734,8 +4883,8 @@ export default function App(){
                         </div>
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
                           {gAccounts.map(a => {
-                            const selectedItem = presetSelectedAccounts.find(it => it.accountId === a.id);
-                            const isSelected = !!selectedItem;
+                            const matchingItems = presetSelectedAccounts.filter(it => it.accountId === a.id);
+                            const isSelected = matchingItems.length > 0;
                             return (
                               <div 
                                 key={a.id} 
@@ -4743,7 +4892,7 @@ export default function App(){
                                   setPresetSelectedAccounts(prev => 
                                     isSelected 
                                       ? prev.filter(it => it.accountId !== a.id)
-                                      : [...prev, { groupId: g.id, accountId: a.id }]
+                                      : [...prev, { id: `psi_${a.id}_${Date.now()}`, groupId: g.id, accountId: a.id }]
                                   );
                                 }}
                                 className={`flex items-center justify-between gap-2 p-2 rounded-lg border text-xs cursor-pointer transition-all ${
@@ -4754,11 +4903,15 @@ export default function App(){
                                   {isSelected ? <CheckSquare size={14} className="text-accent shrink-0" /> : <Square size={14} className="text-text-muted shrink-0" />}
                                   <span className="font-medium truncate">{a.name}</span>
                                 </div>
-                                {selectedItem?.url && (
-                                  <span className="text-[9px] text-accent/90 bg-accent/15 border border-accent/30 px-1 py-0.2 rounded font-mono shrink-0 truncate max-w-[90px]" title={selectedItem.url}>
+                                {matchingItems.length > 1 ? (
+                                  <span className="text-[9px] text-accent font-semibold bg-accent/20 border border-accent/40 px-1.5 py-0.5 rounded font-mono shrink-0">
+                                    📌 {matchingItems.length} Tab
+                                  </span>
+                                ) : matchingItems[0]?.url ? (
+                                  <span className="text-[9px] text-accent/90 bg-accent/15 border border-accent/30 px-1 py-0.2 rounded font-mono shrink-0 truncate max-w-[90px]" title={matchingItems[0].url}>
                                     📌 URL
                                   </span>
-                                )}
+                                ) : null}
                               </div>
                             );
                           })}

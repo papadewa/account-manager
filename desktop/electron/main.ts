@@ -351,6 +351,22 @@ function createMainWindow(){
     }
     return {action:"deny"};
   });
+
+  // Allow embedding official web portal in Dashboard iframe
+  session.defaultSession.webRequest.onHeadersReceived(
+    { urls: ["https://accountmanager.my.id/*", "https://*.accountmanager.my.id/*"] },
+    (details, callback) => {
+      const responseHeaders = { ...details.responseHeaders };
+      delete responseHeaders["x-frame-options"];
+      delete responseHeaders["X-Frame-Options"];
+      if (responseHeaders["content-security-policy"]) {
+        responseHeaders["content-security-policy"] = responseHeaders["content-security-policy"].map(csp =>
+          csp.replace(/frame-ancestors\s+[^;]+(;|$)/gi, "")
+        );
+      }
+      callback({ responseHeaders });
+    }
+  );
   // Block navigation to dangerous protocols in main window
   mainWindow.webContents.on("will-navigate", (event:any, url:string)=>{
     if(url.startsWith("file://") || url.startsWith("app://") || url.startsWith("http://localhost:5174") || url.startsWith("http://127.0.0.1:5174")) return;
@@ -1509,6 +1525,101 @@ ipcMain.handle("extensions:selectFolder", async () => {
   return { canceled: false, folderPath: filePaths[0] };
 });
 
+// Extension Cookies Bridge IPC handlers (bridges popup extension chrome.cookies to active partition session.cookies)
+ipcMain.handle("extensions:cookies:get", async (event: any, details: any) => {
+  try {
+    const callerUrl = event.sender.getURL();
+    if (!callerUrl.startsWith("chrome-extension://")) {
+      throw new Error("Unauthorized cookie access: caller is not an extension page");
+    }
+    const filter: any = {};
+    if (details && typeof details === "object") {
+      if (typeof details.url === "string" && details.url.trim()) filter.url = details.url.trim();
+      if (typeof details.name === "string") filter.name = details.name;
+      if (typeof details.domain === "string") filter.domain = details.domain;
+      if (typeof details.path === "string") filter.path = details.path;
+    }
+    const cookies = await event.sender.session.cookies.get(filter);
+    const cookie = cookies && cookies.length > 0 ? cookies[0] : null;
+    return cookie ? { ...cookie, storeId: details?.storeId || "0" } : null;
+  } catch (err: any) {
+    console.warn("[IPC:extensions:cookies:get] error:", err?.message);
+    return null;
+  }
+});
+
+ipcMain.handle("extensions:cookies:getAll", async (event: any, details: any) => {
+  try {
+    const callerUrl = event.sender.getURL();
+    if (!callerUrl.startsWith("chrome-extension://")) {
+      throw new Error("Unauthorized cookie access: caller is not an extension page");
+    }
+    const filter: any = {};
+    if (details && typeof details === "object") {
+      if (typeof details.url === "string" && details.url.trim()) filter.url = details.url.trim();
+      if (typeof details.name === "string") filter.name = details.name;
+      if (typeof details.domain === "string") filter.domain = details.domain;
+      if (typeof details.path === "string") filter.path = details.path;
+      if (typeof details.secure === "boolean") filter.secure = details.secure;
+      if (typeof details.session === "boolean") filter.session = details.session;
+    }
+    const cookies = await event.sender.session.cookies.get(filter);
+    const storeId = details?.storeId || "0";
+    return (cookies || []).map((c: any) => ({ ...c, storeId }));
+  } catch (err: any) {
+    console.warn("[IPC:extensions:cookies:getAll] error:", err?.message);
+    return [];
+  }
+});
+
+ipcMain.handle("extensions:cookies:set", async (event: any, details: any) => {
+  try {
+    const callerUrl = event.sender.getURL();
+    if (!callerUrl.startsWith("chrome-extension://")) {
+      throw new Error("Unauthorized cookie access: caller is not an extension page");
+    }
+    if (!details || typeof details !== "object" || !details.url) {
+      throw new Error("Invalid cookie details: 'url' is required");
+    }
+    const { storeId, ...cookieData } = details;
+    await event.sender.session.cookies.set(cookieData);
+    const cookies = await event.sender.session.cookies.get({
+      url: details.url,
+      name: details.name,
+    });
+    const saved = cookies && cookies.length > 0 ? cookies[0] : null;
+    return saved ? { ...saved, storeId: storeId || "0" } : null;
+  } catch (err: any) {
+    console.warn("[IPC:extensions:cookies:set] error:", err?.message);
+    return null;
+  }
+});
+
+ipcMain.handle("extensions:cookies:remove", async (event: any, details: any) => {
+  try {
+    const callerUrl = event.sender.getURL();
+    if (!callerUrl.startsWith("chrome-extension://")) {
+      throw new Error("Unauthorized cookie access: caller is not an extension page");
+    }
+    if (!details || typeof details !== "object" || !details.url || !details.name) {
+      throw new Error("Invalid cookie details: 'url' and 'name' are required");
+    }
+    await event.sender.session.cookies.remove(details.url, details.name);
+    return {
+      url: details.url,
+      name: details.name,
+      storeId: details.storeId || "0",
+    };
+  } catch (err: any) {
+    console.warn("[IPC:extensions:cookies:remove] error:", err?.message);
+    return null;
+  }
+});
+
+ipcMain.handle("extensions:cookies:getAllCookieStores", async (_event: any) => {
+  return [{ id: "0", tabIds: [] }];
+});
+
 
 // Settings
 ipcMain.handle("settings:get", ()=> loadSettings());
@@ -2278,7 +2389,12 @@ app.whenReady().then(()=>{
   // Ensure portable dirs exist (also handles migration)
   try { ensurePortableDirs(); } catch {}
   // Ensure device identity is securely persisted with DPAPI now that app is ready
-  try { apiClient.ensureDeviceIdentityPersisted(); } catch {}
+  try {
+    apiClient.ensureDeviceIdentityPersisted();
+    console.log("[app] Device ID:", apiClient.getDeviceId());
+  } catch (err: any) {
+    console.error("[app] Device identity persistence failed:", err?.message);
+  }
   // Load authenticated session now that app is ready
   try { authService.loadSessionFromDisk(); } catch {}
   // Writable check at ready time (second defence)

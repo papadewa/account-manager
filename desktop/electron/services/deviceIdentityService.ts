@@ -184,6 +184,21 @@ export class DeviceIdentityService {
     }
 
     if (fs.existsSync(encPath)) {
+      if (!this.storageAdapter.isAvailable()) {
+        // OS protection is not yet available (e.g. before app.whenReady() in Electron).
+        // CRITICAL: Never reprovision while storage adapter is temporarily unavailable,
+        // as that destroys existing installation identity and registers phantom device IDs.
+        if (!this.inMemoryPublicId) {
+          const displayId = this.readDisplayFile(displayPath);
+          if (displayId) {
+            this.inMemoryPublicId = displayId;
+            return;
+          }
+        } else {
+          return;
+        }
+      }
+
       try {
         const cipherBuffer = fs.readFileSync(encPath);
         const decryptedJson = this.storageAdapter.decrypt(cipherBuffer);
@@ -269,5 +284,19 @@ export class DeviceIdentityService {
     } catch {
       // Display file sync failure is non-fatal; authority remains the protected secret
     }
+  }
+
+  private readDisplayFile(displayPath: string): string | null {
+    try {
+      if (fs.existsSync(displayPath)) {
+        const content = fs.readFileSync(displayPath, "utf8").trim();
+        if (content.startsWith("dev_") && content.length >= 36) {
+          return content;
+        }
+      }
+    } catch {
+      // Display file read failure is non-fatal
+    }
+    return null;
   }
 }
