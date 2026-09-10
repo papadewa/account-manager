@@ -4,7 +4,7 @@ import path from "path";
 import { getSettingsDir, getDataRoot } from "../portable.js";
 
 export interface AppSettings {
-  appearance: "dark" | "system";
+  appearance: "dark" | "light";
   startup: "dashboard" | "restoreTabs" | "restoreTabsNoLaunch";
   language?: "id" | "en" | "zh";
   confirmDeleteGroup: boolean;
@@ -65,7 +65,7 @@ export function loadSettings(): AppSettings {
 function validateSettings(s:any): AppSettings {
   if(typeof s !== "object" || s === null) throw new Error("Invalid settings");
   const out: AppSettings = { ...defaults };
-  if(s.appearance === "dark" || s.appearance === "system") out.appearance = s.appearance;
+  if(s.appearance === "dark" || s.appearance === "light") out.appearance = s.appearance;
   else if(s.appearance !== undefined) throw new Error("Invalid appearance");
   if(s.startup === "dashboard" || s.startup === "restoreTabs" || s.startup === "restoreTabsNoLaunch") out.startup = s.startup;
   else if(s.startup !== undefined) throw new Error("Invalid startup");

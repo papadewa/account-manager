@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain, session, shell, protocol, net, dialog, nativeImage, Menu } from "electron";
+import { app, BrowserWindow, ipcMain, session, shell, protocol, net, dialog, nativeImage, Menu, clipboard } from "electron";
 import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
@@ -954,6 +954,24 @@ function wireTabEvents(tabId: string, view: any, state: TabState, account: any, 
     if(activeTabId!==tabId || input.type!=="keyDown") return;
     const command=Boolean(input.control || input.meta);
     const key=String(input.key||"").toLowerCase();
+    // Phase O: standard navigation shortcuts (website-focused context).
+    // Alt+Left/Right reuse the toolbar Back/Forward path (history-guarded).
+    if(input.alt && !command && (key==="arrowleft" || key==="arrowright")){
+      event.preventDefault();
+      try{
+        const hist=wc.navigationHistory;
+        if(key==="arrowleft" && hist.canGoBack()) wc.goBack();
+        else if(key==="arrowright" && hist.canGoForward()) wc.goForward();
+      }catch{}
+      return;
+    }
+    // Phase O: Ctrl+Shift+R safe hard reload (cache bypass only — sessions,
+    // cookies, storage, and partitions are never touched).
+    if(command && input.shift && key==="r"){
+      event.preventDefault();
+      try{ wc.reloadIgnoringCache(); }catch{}
+      return;
+    }
     if(command && key==="f"){
       event.preventDefault();
       mainWindow?.webContents.send("browser:command",{command:"find",tabId});
@@ -986,6 +1004,13 @@ function wireTabEvents(tabId: string, view: any, state: TabState, account: any, 
       if(mainWindow && !mainWindow.isDestroyed() && mainWindow.isFullScreen()){
         event.preventDefault();
         toggleFullScreenMode(false);
+      } else if(state.isLoading && !wc.isDestroyed()){
+        // Phase O: Escape stops an in-flight page load (browser behavior).
+        // Fullscreen/focus exit above is untouched; exit-focus is preserved
+        // for the non-loading case (focusMode mirrors fullscreen state).
+        event.preventDefault();
+        try{ wc.stop(); }catch{}
+        if(mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('tabs:updated', getTabsForRenderer());
       } else {
         mainWindow?.webContents.send("browser:command",{command:"exit-focus",tabId});
       }
@@ -1237,6 +1262,62 @@ function wireTabEvents(tabId: string, view: any, state: TabState, account: any, 
       };
     })();`).catch(function(){});
   });
+
+  // Phase N: native browser context menu (productivity). Chromium-level event —
+  // works regardless of website contextmenu prevention; no DOM injection, no
+  // website cooperation needed. Exposes no cookies, tokens, paths, or secrets.
+  wc.on("context-menu", (_e:any, params:any)=>{
+    try{
+      if(!mainWindow || mainWindow.isDestroyed() || wc.isDestroyed()) return;
+      const entry = tabs.get(tabId);
+      if(!entry || !entry.view || entry.view.webContents?.isDestroyed()) return;
+      const targetWc = entry.view.webContents;
+      const onlyHttp = (u:any)=> typeof u === "string" && /^https?:/i.test(u);
+      const hasLink = onlyHttp(params.linkURL);
+      const hasImage = params.hasImageContents === true && onlyHttp(params.srcURL);
+      const hasSelection = typeof params.selectionText === "string" && params.selectionText.length > 0;
+      const flags = params.editFlags || {};
+      const items:any[] = [];
+      const safe = (fn:()=>void)=>()=>{ try{ fn(); }catch(e:any){ console.warn("[context-menu] action failed:", e?.message); } };
+      if(!hasLink && !hasImage && !hasSelection && !params.isEditable){
+        // Ordinary page background/content.
+        items.push({ label:"Back", enabled: Boolean(state.canGoBack), click: safe(()=> targetWc.goBack()) });
+        items.push({ label:"Forward", enabled: Boolean(state.canGoForward), click: safe(()=> targetWc.goForward()) });
+        items.push({ label:"Reload", click: safe(()=> targetWc.reload()) });
+        // Inspect follows existing product policy (DevTools only in dev).
+        if(isDev) items.push({ label:"Inspect", click: safe(()=> targetWc.inspectElement(params.x || 0, params.y || 0)) });
+      } else {
+        if(hasLink){
+          const linkUrl = String(params.linkURL);
+          items.push({ label:"Open Link in New Tab", click:()=>{ void openLinkInSameAccount(tabId, linkUrl); } });
+          items.push({ label:"Copy Link Address", click: safe(()=> clipboard.writeText(linkUrl)) });
+          items.push({ label:"Open Link Externally", click: safe(()=> shell.openExternal(validateUrl(linkUrl))) });
+        }
+        if(hasImage){
+          const srcUrl = String(params.srcURL);
+          items.push({ label:"Open Image in New Tab", click:()=>{ void openLinkInSameAccount(tabId, srcUrl); } });
+          // Reuses the established will-download Save As pipeline (native dialog, safe names).
+          items.push({ label:"Save Image As...", click: safe(()=> targetWc.downloadURL(srcUrl)) });
+          items.push({ label:"Copy Image Address", click: safe(()=> clipboard.writeText(srcUrl)) });
+          items.push({ label:"Copy Image", click: safe(()=> targetWc.copyImageAt(params.x || 0, params.y || 0)) });
+        }
+        if(hasSelection && !params.isEditable){
+          items.push({ label:"Copy", click: safe(()=> clipboard.writeText(String(params.selectionText))) });
+          items.push({ label:"Select All", click: safe(()=> targetWc.selectAll()) });
+        }
+        if(params.isEditable){
+          if(flags.canUndo) items.push({ label:"Undo", click: safe(()=> targetWc.undo()) });
+          if(flags.canRedo) items.push({ label:"Redo", click: safe(()=> targetWc.redo()) });
+          if(flags.canCut) items.push({ label:"Cut", click: safe(()=> targetWc.cut()) });
+          if(flags.canCopy) items.push({ label:"Copy", click: safe(()=> targetWc.copy()) });
+          if(flags.canPaste) items.push({ label:"Paste", click: safe(()=> targetWc.paste()) });
+          if(flags.canSelectAll) items.push({ label:"Select All", click: safe(()=> targetWc.selectAll()) });
+        }
+      }
+      if(items.length === 0) return;
+      Menu.buildFromTemplate(items).popup();
+    }catch{}
+  });
 }
 function closeTab(tabId:string){
   const entry=tabs.get(tabId);
@@ -1311,6 +1392,28 @@ function duplicateTab(tabId:string, bounds?:any){
   const grp=groups.find(g=>g.id===acc.groupId);
   if(!grp) throw new Error("Group not found");
   return createTab(acc, grp, bounds, entry.state.url);
+}
+
+// Phase N: context-menu "Open in New Tab" — same pipeline as normal tabs:
+// same account/group/partition, entitlement-enforced by createTab (FREE falls
+// back to the existing tab instead of bypassing limits). Unsafe protocols
+// never reach tab creation (validateUrl inside createTab rejects them).
+function openLinkInSameAccount(tabId:string, url:string){
+  const entry=tabs.get(tabId);
+  if(!entry) return;
+  let targetUrl:string;
+  try{ targetUrl=validateUrl(url); }catch(e:any){ console.warn("[context-menu] unsafe URL blocked"); return; }
+  const accounts=store.getAccounts();
+  const acc=accounts.find(a=>a.id===entry.state.accountId);
+  if(!acc) return;
+  const groups=store.getGroups();
+  const grp=groups.find(g=>g.id===entry.state.groupId);
+  if(!grp) return;
+  try{
+    createTab(acc, grp, undefined, targetUrl);
+  }catch(e:any){
+    console.warn("[context-menu] open in new tab failed:", e?.message);
+  }
 }
 
 // Legacy single-view helpers for backward compat (used by old App)
@@ -1654,6 +1757,18 @@ ipcMain.handle("extensions:cookies:getAllCookieStores", async (_event: any) => {
 ipcMain.handle("settings:get", ()=> loadSettings());
 ipcMain.handle("settings:save", (_e:any, s:any)=> saveSettings(s));
 ipcMain.handle("settings:path", ()=> getSettingsPath());
+// Phase N: keep the native titlebar overlay strip in sync with the Dark/Light
+// theme so it never strands a dark band inside Light Mode (gold symbols kept).
+ipcMain.handle("theme:updateOverlay", (_e:any, theme:any)=>{
+  try{
+    if(!mainWindow || mainWindow.isDestroyed()) return { success:false };
+    const light = theme === "light";
+    if(process.platform === "win32" && typeof (mainWindow as any).setTitleBarOverlay === "function"){
+      (mainWindow as any).setTitleBarOverlay({ color: light ? "#F3EDE2" : "#211A15", symbolColor: "#D4AF37", height: 36 });
+    }
+    return { success:true };
+  }catch{ return { success:false }; }
+});
 // Storage
 ipcMain.handle("storage:info", ()=> getStorageInfo());
 ipcMain.handle("storage:paths", ()=> getStoragePaths());
@@ -1891,6 +2006,9 @@ ipcMain.handle("browser:forward", ()=>{
   return entry ? { url: entry.state.url } : getLegacyState();
 });
 ipcMain.handle("browser:reload", ()=>{ const e=activeTabId?tabs.get(activeTabId):null; if(e) e.view.webContents.reload(); else legacyActiveView?.webContents.reload(); return {success:true}; });
+// Phase O: narrow stop/hard-reload actions for keyboard shortcuts (active website only).
+ipcMain.handle("browser:stop", ()=>{ const e=activeTabId?tabs.get(activeTabId):null; if(e && !e.view.webContents?.isDestroyed()) e.view.webContents.stop(); else legacyActiveView?.webContents.stop(); return {success:true}; });
+ipcMain.handle("browser:hardReload", ()=>{ const e=activeTabId?tabs.get(activeTabId):null; if(e && !e.view.webContents?.isDestroyed()) e.view.webContents.reloadIgnoringCache(); else legacyActiveView?.webContents.reloadIgnoringCache(); return {success:true}; });
 ipcMain.handle("browser:navigate", (_e:any, url:string)=>{
   // Phase 13D: PRO Omnibox Navigation Enforcement
   const entitlement = apiClient.getEffectiveEntitlement();

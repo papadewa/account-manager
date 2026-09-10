@@ -234,6 +234,8 @@ export default function App(){
   const autoRefreshedTabsRef = useRef<Set<string>>(new Set());
   const [focusMode,setFocusMode] = useState(false);
   const [zoomPercent,setZoomPercent] = useState(100);
+  const [zoomIndicator,setZoomIndicator] = useState<{ percent:number; seq:number } | null>(null);
+  const zoomIndicatorTimerRef = useRef<any>(null);
   const [findOpen,setFindOpen] = useState(false);
   const [findQuery,setFindQuery] = useState("");
   const [findResult,setFindResult] = useState({activeMatchOrdinal:0,matches:0});
@@ -460,7 +462,7 @@ export default function App(){
   }, [view]);
 
   const [appSettings,setAppSettings] = useState<any>({ 
-    appearance:"dark", 
+    appearance:(()=>{ try{ return localStorage.getItem("app_theme")==="light" ? "light" : "dark"; }catch{ return "dark"; } })(), 
     startup:"dashboard", 
     language:"id",
     confirmDeleteGroup:true, 
@@ -469,6 +471,19 @@ export default function App(){
     confirmClearCache:true,
     browserChromeCollapsed: false
   });
+  // Phase N: centralized Dark/Light theme. Applied via document dataset so
+  // Tailwind token variables switch; mirrored to localStorage for instant
+  // startup restore; persisted authoritatively through appSettings/Electron.
+  const appTheme = appSettings.appearance === "light" ? "light" : "dark";
+  useEffect(()=>{
+    try{
+      document.documentElement.dataset.theme = appTheme;
+      localStorage.setItem("app_theme", appTheme);
+    }catch{}
+    if(isElectron()){
+      (window as any).api?.themeUpdateOverlay?.(appTheme).catch(()=>{});
+    }
+  },[appTheme]);
   const [storageInfo,setStorageInfo] = useState<any>(null);
   const [portableInfo,setPortableInfo] = useState<any>(null);
 
@@ -745,7 +760,15 @@ export default function App(){
         }
       });
       (window as any).api.onBrowserZoomChanged?.((payload:any)=>{
-        if(payload?.zoomPercent) setZoomPercent(payload.zoomPercent);
+        if(payload?.zoomPercent){
+          setZoomPercent(payload.zoomPercent);
+          // Phase O: transient zoom indicator (auto-dismiss, non-blocking).
+          try{
+            if(zoomIndicatorTimerRef.current) clearTimeout(zoomIndicatorTimerRef.current);
+          }catch{}
+          setZoomIndicator({ percent: payload.zoomPercent, seq: Date.now() });
+          zoomIndicatorTimerRef.current = setTimeout(()=> setZoomIndicator(null), 1500);
+        }
       });
       (window as any).api.onBrowserFindResult?.((payload:any)=>{
         setFindResult({activeMatchOrdinal:Number(payload?.activeMatchOrdinal||0),matches:Number(payload?.matches||0)});
@@ -911,6 +934,7 @@ export default function App(){
   useEffect(()=>{
     if(view!=="browser" || !activeTabId){ setFocusMode(false); setFindOpen(false); return; }
     if(isElectron()) (window as any).api.browserGetZoom?.().then((result:any)=>setZoomPercent(result?.zoomPercent||100)).catch(()=>{});
+    setZoomIndicator(null);
     setFindOpen(false); setFindQuery(""); setFindResult({activeMatchOrdinal:0,matches:0});
   },[activeTabId,view]);
 
@@ -935,13 +959,20 @@ export default function App(){
     }
   },[view]);
 
-  // Global F5 & Ctrl+R & F11 & Escape keyboard shortcut listener
+  // Global browser navigation shortcuts (Phase O): F5 / Ctrl+R / Alt+Arrows /
+  // Ctrl+Shift+R / Escape-stop / F11 / zoom. Desktop-UI focus context only —
+  // website-focused keys are handled by main before-input-event (no duplicates).
   useEffect(()=>{
     const handleKeyDown = (e: KeyboardEvent) => {
       const isF5 = e.key === "F5";
-      const isCtrlR = (e.ctrlKey || e.metaKey) && (e.key === "r" || e.key === "R");
+      const isCtrlR = (e.ctrlKey || e.metaKey) && !e.shiftKey && (e.key === "r" || e.key === "R");
+      const isHardReload = (e.ctrlKey || e.metaKey) && e.shiftKey && (e.key === "r" || e.key === "R");
       const isF11 = e.key === "F11";
       const isEscape = e.key === "Escape";
+      const isAltLeft = e.altKey && !e.ctrlKey && !e.metaKey && e.key === "ArrowLeft";
+      const isAltRight = e.altKey && !e.ctrlKey && !e.metaKey && e.key === "ArrowRight";
+      const target = e.target as HTMLElement | null;
+      const inEditable = Boolean(target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT" || target.isContentEditable));
 
       const isZoomIn = (e.ctrlKey || e.metaKey) && (e.key === "=" || e.key === "+" || e.code === "NumpadAdd");
       const isZoomOut = (e.ctrlKey || e.metaKey) && (e.key === "-" || e.key === "_" || e.code === "NumpadSubtract");
@@ -951,6 +982,16 @@ export default function App(){
         e.preventDefault();
         e.stopPropagation();
         void navReload();
+      } else if (isHardReload && view === "browser" && activeTabId) {
+        // Safe hard reload: cache bypass only — sessions/cookies/storage untouched.
+        e.preventDefault();
+        e.stopPropagation();
+        if(isElectron()) (window as any).api?.browserHardReload?.().catch(()=>{});
+      } else if ((isAltLeft || isAltRight) && view === "browser" && activeTabId && !isAnyModalOpen && !inEditable) {
+        e.preventDefault();
+        e.stopPropagation();
+        if(isAltLeft) void navBack();
+        else void navForward();
       } else if (isF11 && view === "browser" && activeTabId) {
         e.preventDefault();
         e.stopPropagation();
@@ -961,6 +1002,14 @@ export default function App(){
         e.stopPropagation();
         if(isElectron()) (window as any).api?.toggleFullScreen?.(false);
         setFocusMode(false);
+      } else if (isEscape && !focusMode && view === "browser" && activeTabId && !isAnyModalOpen && !inEditable) {
+        // Stop only an in-flight page load; Desktop dialogs/modals/forms keep priority.
+        const loading = tabs.some(t=>t.id===activeTabId && t.isLoading);
+        if(loading){
+          e.preventDefault();
+          e.stopPropagation();
+          if(isElectron()) (window as any).api?.browserStop?.().catch(()=>{});
+        }
       } else if (isZoomIn && view === "browser" && activeTabId) {
         e.preventDefault();
         e.stopPropagation();
@@ -977,7 +1026,7 @@ export default function App(){
     };
     window.addEventListener("keydown", handleKeyDown, true);
     return () => window.removeEventListener("keydown", handleKeyDown, true);
-  },[view, activeTabId, focusMode, collapsedSidebar]);
+  },[view, activeTabId, focusMode, collapsedSidebar, tabs, isAnyModalOpen]);
 
   async function changeZoom(action:"in"|"out"|"reset"){
     if(!isElectron()) return;
@@ -1775,7 +1824,7 @@ export default function App(){
   return (
     <div className="h-screen flex flex-col bg-bg text-text-primary select-none" style={{fontFamily:"Poppins, sans-serif"}} onClick={()=>setContextMenu(null)}>
       {/* Window Titlebar */}
-      <div className="drag-window h-9 bg-sidebar border-b border-border flex items-center px-3 gap-2 shrink-0 pr-[140px]">
+      <div className="drag-window h-9 bg-chrome border-b border-border flex items-center px-3 gap-2 shrink-0 pr-[140px]">
         <div className="flex items-center gap-2 text-xs tracking-wide text-text-primary shrink-0">
           <img src={appIconImg} alt="Icon" className="w-4 h-4 rounded object-contain shadow-sm" />
           <span className="font-bold tracking-tight">ACCOUNT</span>
@@ -1824,12 +1873,186 @@ export default function App(){
         )}
 
         {!focusMode && (
-          <div className="ml-auto text-[10px] text-text-muted hidden md:flex items-center gap-2">
+          <div className="ml-auto text-[10px] text-text-muted hidden xl:flex items-center gap-2 shrink-0">
             <span className="font-semibold text-text-secondary">GROUP</span>
             <span>•</span>
             <span className="font-semibold text-text-secondary">ACCOUNT</span>
             <span>•</span>
             <span className="text-accent font-medium">ISOLATED SESSION</span>
+          </div>
+        )}
+
+        {/* Compact titlebar utilities (Phase N): tab count, updates, help, settings, profile */}
+        {!focusMode && (
+          <div className="no-drag flex items-center gap-1.5 ml-auto shrink-0">
+            <span className="text-[11px] text-text-muted hidden md:block whitespace-nowrap tabular-nums" title={`${tabs.length} tabs open`}>{tabs.length} tabs</span>
+
+            <div className="relative hidden sm:block">
+              <button
+                onClick={() => setShowUpdatePanel((prev) => !prev)}
+                title="Check for Updates"
+                className={`w-7 h-7 rounded-md border flex items-center justify-center transition-colors relative ${
+                  updateState.status === "AVAILABLE" || updateState.updateAvailable ? "bg-accent/10 border-accent/50 text-accent" :
+                  updateState.status === "CHECKING" ? "bg-surface border-accent/30 text-accent animate-pulse" :
+                  updateState.status === "READY" ? "bg-success/10 border-success/40 text-success" :
+                  updateState.status === "FAILED" ? "bg-danger/10 border-danger/40 text-danger" :
+                  "bg-surface border-border text-text-muted hover:text-text-primary hover:border-accent/30"
+                }`}
+              >
+                <Download size={13} />
+                {(updateState.updateAvailable || updateState.status === "AVAILABLE" || updateState.status === "READY") && (
+                  <span className="absolute -top-1 -right-1 h-2 w-2 rounded-full bg-accent border border-bg-2" />
+                )}
+              </button>
+
+              {showUpdatePanel && (
+                <div className="absolute right-0 top-9 w-72 rounded-dialog bg-surface border border-border shadow-card p-3 z-50 animate-slide-up text-left">
+                  <div className="flex items-center justify-between mb-2">
+                    <div className="text-xs font-semibold text-text-primary">Update</div>
+                    <button onClick={() => setShowUpdatePanel(false)} className="text-text-muted hover:text-text-primary"><X size={13} /></button>
+                  </div>
+                  <div className="text-[11px] text-text-muted mb-1">Installed: {updateState.currentVersion || "0.0.0"}</div>
+                  <div className="text-[11px] text-text-muted mb-2">Latest: {updateState.latestVersion || updateState.currentVersion || "0.0.0"}</div>
+                  {updateState.releaseNotes?.length ? (
+                    <ul className="list-disc pl-4 space-y-1 text-[11px] text-text-secondary mb-3">
+                      {updateState.releaseNotes.slice(0, 3).map((note: string, i: number) => <li key={i}>{note}</li>)}
+                    </ul>
+                  ) : (
+                    <div className="text-[11px] text-text-muted mb-3">No release notes available.</div>
+                  )}
+                  {updateState.status === "FAILED" && updateState.error && (
+                    <div className="text-[11px] text-danger mb-3 p-1.5 rounded bg-danger/10 border border-danger/20 font-mono text-[10px] break-words">{updateState.error}</div>
+                  )}
+                  {updateFeedback && (
+                    <div className={`text-[11px] mb-3 flex items-center gap-1.5 ${updateState.updateAvailable ? "text-accent" : "text-success"}`}>
+                      <CheckCircle2 size={13} className="shrink-0" />
+                      <span>{updateFeedback}</span>
+                    </div>
+                  )}
+                  {(updateState.status === "DOWNLOADING" || updateState.status === "VERIFYING") && (
+                    <div className="mb-3">
+                      <div className="flex items-center justify-between text-[11px] text-text-secondary mb-1">
+                        <span>{updateState.status === "VERIFYING" ? "Memverifikasi..." : "Mengunduh..."}</span>
+                        <span className="font-mono font-semibold">{updateState.progress || 0}%</span>
+                      </div>
+                      <div className="h-2 rounded-full bg-border/50 overflow-hidden">
+                        <div className="h-full bg-accent transition-all duration-200" style={{ width: `${Math.max(5, updateState.progress || 0)}%` }} />
+                      </div>
+                    </div>
+                  )}
+                  <div className="flex gap-2">
+                    <button
+                      onClick={handleManualCheckForUpdate}
+                      disabled={isCheckingUpdate || updateState.status === "DOWNLOADING" || updateState.status === "VERIFYING"}
+                      className="flex-1 h-8 rounded-input bg-surface border border-border text-[11px] font-medium text-text-primary hover:border-accent/30 disabled:opacity-50 disabled:cursor-not-allowed transition-colors flex items-center justify-center gap-1.5"
+                    >
+                      {isCheckingUpdate ? (
+                        <>
+                          <RefreshCw size={12} className="animate-spin text-accent" />
+                          <span>Memeriksa...</span>
+                        </>
+                      ) : (
+                        "Check"
+                      )}
+                    </button>
+                    {(updateState.updateAvailable || updateState.status === "AVAILABLE") && updateState.status !== "READY" && (
+                      <button
+                        onClick={handleDownloadUpdate}
+                        disabled={updateState.status === "DOWNLOADING" || updateState.status === "VERIFYING"}
+                        className="flex-1 h-8 rounded-input bg-accent text-sidebar text-[11px] font-semibold hover:brightness-110 disabled:opacity-50 disabled:cursor-not-allowed transition-colors flex items-center justify-center gap-1.5"
+                      >
+                        {updateState.status === "DOWNLOADING" || updateState.status === "VERIFYING" ? (
+                          <>
+                            <RefreshCw size={12} className="animate-spin text-sidebar" />
+                            <span>{updateState.status === "VERIFYING" ? "Verifikasi..." : `${updateState.progress || 0}%`}</span>
+                          </>
+                        ) : (
+                          "Download"
+                        )}
+                      </button>
+                    )}
+                    {updateState.status === "READY" && (
+                      <button onClick={handleApplyUpdate} className="flex-1 h-8 rounded-input bg-success text-sidebar text-[11px] font-semibold hover:brightness-110 transition-colors">Restart & Update</button>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <button
+              onClick={()=>setShowWelcome(true)}
+              title="Help / Guide"
+              className="w-7 h-7 rounded-md bg-surface border border-border hidden sm:flex items-center justify-center text-text-muted hover:text-text-primary hover:border-accent/30 transition-colors"
+            >
+              <HelpCircle size={14} />
+            </button>
+
+            <button
+              onClick={async()=>{
+                setShowSet(true);
+                if(isElectron() && (window as any).api?.getPortableInfo){
+                  try{ setPortableInfo(await (window as any).api.getPortableInfo()); }catch{}
+                  try{ setStorageInfo(await (window as any).api.getStorageInfo()); }catch{}
+                }
+              }}
+              title="Settings"
+              className="w-7 h-7 rounded-md bg-surface border border-border flex items-center justify-center text-text-muted hover:text-text-primary hover:border-accent/30 transition-colors"
+            >
+              <Settings size={14} />
+            </button>
+
+            {currentUser ? (
+              <div className="relative">
+                <button
+                  onClick={()=>setShowUserDropdown(!showUserDropdown)}
+                  title={currentUser.display_name || "Account"}
+                  className="h-7 pl-1 pr-1.5 rounded-md bg-surface border border-accent/40 hover:border-accent flex items-center gap-1.5 transition-all shadow-sm"
+                >
+                  {currentUser.avatar_url ? (
+                    <img src={currentUser.avatar_url} alt="Avatar" className="w-5 h-5 rounded-full object-cover" />
+                  ) : (
+                    <div className="w-5 h-5 rounded-full bg-accent text-sidebar font-bold text-[10px] flex items-center justify-center">
+                      {currentUser.display_name?.charAt(0)?.toUpperCase() || "U"}
+                    </div>
+                  )}
+                  <span className="text-[11px] font-medium text-text-primary max-w-[80px] truncate hidden lg:block">{currentUser.display_name}</span>
+                  {isPro ? (
+                    <span className="text-[9px] px-1 py-0.5 rounded bg-accent/20 border border-accent/40 text-accent font-mono uppercase font-semibold shadow-gold-glow hidden lg:block">
+                      {entitlement?.license?.plan && entitlement.license.plan !== "FREE" ? entitlement.license.plan : "PRO"}
+                    </span>
+                  ) : (
+                    <span className="text-[9px] px-1 py-0.5 rounded bg-surface border border-border text-text-muted font-mono uppercase font-semibold hidden lg:block">
+                      FREE
+                    </span>
+                  )}
+                  <ChevronDown size={12} className="text-text-muted" />
+                </button>
+
+                {showUserDropdown && (
+                  <div className="absolute right-0 top-9 w-60 rounded-dialog bg-surface border border-border shadow-card p-3 z-50 animate-slide-up text-left">
+                    <div className="text-xs font-semibold text-text-primary truncate">{currentUser.display_name}</div>
+                    <div className="text-[11px] text-text-muted truncate mb-2">{currentUser.email}</div>
+                    <div className="h-px bg-border my-2"></div>
+                    <button
+                      onClick={handleLogout}
+                      className="w-full py-1.5 px-2 rounded-input text-xs font-medium text-danger hover:bg-danger/10 flex items-center gap-2 transition-colors"
+                    >
+                      <LogOut size={13} /> {t.logout || "Log Out"}
+                    </button>
+                  </div>
+                )}
+              </div>
+            ) : (
+              <button
+                onClick={handleGoogleLogin}
+                disabled={isLoggingIn}
+                title="Continue with Google"
+                className="h-7 px-2.5 rounded-md bg-surface border border-accent/50 hover:border-accent text-text-primary font-medium text-[11px] flex items-center gap-1.5 transition-all hover:shadow-gold-glow whitespace-nowrap"
+              >
+                <User size={13} className="text-accent" />
+                <span className="hidden md:block">{isLoggingIn ? "Logging in..." : "Continue with Google"}</span>
+              </button>
+            )}
           </div>
         )}
 
@@ -1857,205 +2080,6 @@ export default function App(){
           </div>
         )}
       </div>
-
-      {/* Main App Header */}
-      {!focusMode && <div className="h-[56px] bg-bg-2 border-b border-border flex items-center gap-3 px-4 shrink-0 batik-header">
-        <button 
-          onClick={()=>setCollapsedSidebar(!collapsedSidebar)} 
-          title={collapsedSidebar ? "Expand sidebar" : "Collapse sidebar"}
-          className="w-9 h-9 rounded-input bg-surface border border-border flex items-center justify-center text-text-secondary hover:text-text-primary hover:border-accent/40 transition-colors duration-200 no-drag"
-        >
-          {collapsedSidebar ? <PanelLeftOpen size={16} /> : <PanelLeftClose size={16} />}
-        </button>
-
-        <div className="text-sm font-semibold text-text-primary hidden sm:flex items-center gap-2">
-          <span>Workspace</span>
-        </div>
-
-        <div className="h-6 w-px bg-border hidden sm:block"></div>
-
-        {/* Global Search */}
-        <div className="flex-1 max-w-[480px] relative">
-          <span className="absolute left-3 top-1/2 -translate-y-1/2 text-text-muted">
-            <Search size={14} />
-          </span>
-          <input 
-            value={search} 
-            onChange={e=>setSearch(e.target.value)} 
-            placeholder="Search Groups, Accounts..." 
-            className="w-full h-9 pl-9 pr-3 rounded-input bg-surface border border-border text-sm text-text-primary placeholder:text-text-muted focus:outline-none focus:border-accent focus:ring-1 focus:ring-accent/30 transition-all duration-200" 
-          />
-          {search && (
-            <button onClick={()=>setSearch("")} className="absolute right-2.5 top-1/2 -translate-y-1/2 text-text-muted hover:text-text-primary">
-              <X size={13} />
-            </button>
-          )}
-        </div>
-
-        {/* Header Right Actions */}
-        <div className="flex items-center gap-2 ml-auto no-drag">
-          <span className="text-xs text-text-muted hidden lg:block">{tabs.length} tabs open</span>
-          
-          <div className="relative">
-            <button
-              onClick={() => setShowUpdatePanel((prev) => !prev)}
-              title="Check for Updates"
-              className={`w-9 h-9 rounded-input border flex items-center justify-center transition-colors relative ${
-                updateState.status === "AVAILABLE" || updateState.updateAvailable ? "bg-accent/10 border-accent/50 text-accent" :
-                updateState.status === "CHECKING" ? "bg-surface border-accent/30 text-accent animate-pulse" :
-                updateState.status === "READY" ? "bg-success/10 border-success/40 text-success" :
-                updateState.status === "FAILED" ? "bg-danger/10 border-danger/40 text-danger" :
-                "bg-surface border-border text-text-muted hover:text-text-primary hover:border-accent/30"
-              }`}
-            >
-              <Download size={15} />
-              {(updateState.updateAvailable || updateState.status === "AVAILABLE" || updateState.status === "READY") && (
-                <span className="absolute -top-1 -right-1 h-2.5 w-2.5 rounded-full bg-accent border border-bg-2" />
-              )}
-            </button>
-
-            {showUpdatePanel && (
-              <div className="absolute right-0 top-11 w-72 rounded-dialog bg-surface border border-border shadow-card p-3 z-50 animate-slide-up text-left">
-                <div className="flex items-center justify-between mb-2">
-                  <div className="text-xs font-semibold text-text-primary">Update</div>
-                  <button onClick={() => setShowUpdatePanel(false)} className="text-text-muted hover:text-text-primary"><X size={13} /></button>
-                </div>
-                <div className="text-[11px] text-text-muted mb-1">Installed: {updateState.currentVersion || "0.0.0"}</div>
-                <div className="text-[11px] text-text-muted mb-2">Latest: {updateState.latestVersion || updateState.currentVersion || "0.0.0"}</div>
-                {updateState.releaseNotes?.length ? (
-                  <ul className="list-disc pl-4 space-y-1 text-[11px] text-text-secondary mb-3">
-                    {updateState.releaseNotes.slice(0, 3).map((note: string, i: number) => <li key={i}>{note}</li>)}
-                  </ul>
-                ) : (
-                  <div className="text-[11px] text-text-muted mb-3">No release notes available.</div>
-                )}
-                {updateState.status === "FAILED" && updateState.error && (
-                  <div className="text-[11px] text-danger mb-3 p-1.5 rounded bg-danger/10 border border-danger/20 font-mono text-[10px] break-words">{updateState.error}</div>
-                )}
-                {updateFeedback && (
-                  <div className={`text-[11px] mb-3 flex items-center gap-1.5 ${updateState.updateAvailable ? "text-accent" : "text-success"}`}>
-                    <CheckCircle2 size={13} className="shrink-0" />
-                    <span>{updateFeedback}</span>
-                  </div>
-                )}
-                {(updateState.status === "DOWNLOADING" || updateState.status === "VERIFYING") && (
-                  <div className="mb-3">
-                    <div className="flex items-center justify-between text-[11px] text-text-secondary mb-1">
-                      <span>{updateState.status === "VERIFYING" ? "Memverifikasi..." : "Mengunduh..."}</span>
-                      <span className="font-mono font-semibold">{updateState.progress || 0}%</span>
-                    </div>
-                    <div className="h-2 rounded-full bg-border/50 overflow-hidden">
-                      <div className="h-full bg-accent transition-all duration-200" style={{ width: `${Math.max(5, updateState.progress || 0)}%` }} />
-                    </div>
-                  </div>
-                )}
-                <div className="flex gap-2">
-                  <button
-                    onClick={handleManualCheckForUpdate}
-                    disabled={isCheckingUpdate || updateState.status === "DOWNLOADING" || updateState.status === "VERIFYING"}
-                    className="flex-1 h-8 rounded-input bg-surface border border-border text-[11px] font-medium text-text-primary hover:border-accent/30 disabled:opacity-50 disabled:cursor-not-allowed transition-colors flex items-center justify-center gap-1.5"
-                  >
-                    {isCheckingUpdate ? (
-                      <>
-                        <RefreshCw size={12} className="animate-spin text-accent" />
-                        <span>Memeriksa...</span>
-                      </>
-                    ) : (
-                      "Check"
-                    )}
-                  </button>
-                  {(updateState.updateAvailable || updateState.status === "AVAILABLE") && updateState.status !== "READY" && (
-                    <button
-                      onClick={handleDownloadUpdate}
-                      disabled={updateState.status === "DOWNLOADING" || updateState.status === "VERIFYING"}
-                      className="flex-1 h-8 rounded-input bg-accent text-sidebar text-[11px] font-semibold hover:brightness-110 disabled:opacity-50 disabled:cursor-not-allowed transition-colors flex items-center justify-center gap-1.5"
-                    >
-                      {updateState.status === "DOWNLOADING" || updateState.status === "VERIFYING" ? (
-                        <>
-                          <RefreshCw size={12} className="animate-spin text-sidebar" />
-                          <span>{updateState.status === "VERIFYING" ? "Verifikasi..." : `${updateState.progress || 0}%`}</span>
-                        </>
-                      ) : (
-                        "Download"
-                      )}
-                    </button>
-                  )}
-                  {updateState.status === "READY" && (
-                    <button onClick={handleApplyUpdate} className="flex-1 h-8 rounded-input bg-success text-sidebar text-[11px] font-semibold hover:brightness-110 transition-colors">Restart & Update</button>
-                  )}
-                </div>
-              </div>
-            )}
-          </div>
-
-          <button 
-            onClick={()=>setShowWelcome(true)} 
-            title="Help / Guide" 
-            className="w-9 h-9 rounded-input bg-surface border border-border flex items-center justify-center text-text-muted hover:text-text-primary hover:border-accent/30 transition-colors"
-          >
-            <HelpCircle size={16} />
-          </button>
-
-          <button 
-            onClick={async()=>{
-              setShowSet(true);
-              if(isElectron() && (window as any).api?.getPortableInfo){
-                try{ setPortableInfo(await (window as any).api.getPortableInfo()); }catch{}
-                try{ setStorageInfo(await (window as any).api.getStorageInfo()); }catch{}
-              }
-            }} 
-            title="Settings" 
-            className="w-9 h-9 rounded-input bg-surface border border-border flex items-center justify-center text-text-muted hover:text-text-primary hover:border-accent/30 transition-colors"
-          >
-            <Settings size={16} />
-          </button>
-
-          <div className="w-px h-6 bg-border mx-1"></div>
-
-          {currentUser ? (
-            <div className="relative">
-              <button 
-                onClick={()=>setShowUserDropdown(!showUserDropdown)} 
-                className="h-9 px-2.5 rounded-input bg-surface border border-accent/40 hover:border-accent flex items-center gap-2 transition-all shadow-sm"
-              >
-                {currentUser.avatar_url ? (
-                  <img src={currentUser.avatar_url} alt="Avatar" className="w-5 h-5 rounded-full object-cover" />
-                ) : (
-                  <div className="w-5 h-5 rounded-full bg-accent text-sidebar font-bold text-[10px] flex items-center justify-center">
-                    {currentUser.display_name?.charAt(0)?.toUpperCase() || "U"}
-                  </div>
-                )}
-                <span className="text-xs font-medium text-text-primary max-w-[110px] truncate">{currentUser.display_name}</span>
-                <span className="text-[9px] px-1 py-0.5 rounded bg-accent/20 text-accent font-mono uppercase font-semibold">{currentUser.role || "USER"}</span>
-                <ChevronDown size={12} className="text-text-muted" />
-              </button>
-
-              {showUserDropdown && (
-                <div className="absolute right-0 top-11 w-60 rounded-dialog bg-surface border border-border shadow-card p-3 z-50 animate-slide-up text-left">
-                  <div className="text-xs font-semibold text-text-primary truncate">{currentUser.display_name}</div>
-                  <div className="text-[11px] text-text-muted truncate mb-2">{currentUser.email}</div>
-                  <div className="h-px bg-border my-2"></div>
-                  <button 
-                    onClick={handleLogout} 
-                    className="w-full py-1.5 px-2 rounded-input text-xs font-medium text-danger hover:bg-danger/10 flex items-center gap-2 transition-colors"
-                  >
-                    <LogOut size={13} /> {t.logout || "Log Out"}
-                  </button>
-                </div>
-              )}
-            </div>
-          ) : (
-            <button 
-              onClick={handleGoogleLogin} 
-              disabled={isLoggingIn}
-              className="h-9 px-3 rounded-input bg-surface border border-accent/50 hover:border-accent text-text-primary font-medium text-xs flex items-center gap-2 transition-all hover:shadow-gold-glow"
-            >
-              <User size={14} className="text-accent" />
-              <span>{isLoggingIn ? "Logging in..." : "Continue with Google"}</span>
-            </button>
-          )}
-        </div>
-      </div>}
 
       {/* Welcome Dialog */}
       {showWelcome && (
@@ -2121,7 +2145,7 @@ export default function App(){
       {/* Main Body */}
       <div className="flex-1 flex min-h-0">
         {/* Left Sidebar */}
-        {!focusMode && <div className={`shrink-0 bg-sidebar border-r border-border flex flex-col transition-all duration-200 ${collapsedSidebar?"w-[72px]":"w-[280px]"}`} style={{borderRadius:"0 16px 16px 0"}}>
+        {!focusMode && <div className={`shrink-0 bg-chrome border-r border-border flex flex-col transition-all duration-200 ${collapsedSidebar?"w-[72px]":"w-[280px]"}`} style={{borderRadius:"0 16px 16px 0"}}>
           {/* Brand Identity Header in Sidebar */}
           <div className="p-3 border-b border-border/80 bg-bg-2/50 flex items-center gap-3">
             <img src={logoFolderImg} alt="Logo" className="w-9 h-8 object-contain shrink-0 drop-shadow-[0_0_10px_rgba(212,175,55,0.35)]" />
@@ -2136,6 +2160,22 @@ export default function App(){
             )}
           </div>
           <div className="px-3 py-3 flex-1 overflow-y-auto">
+            {/* Workspace control (Phase N): moved down from the top header bar */}
+            <button
+              onClick={()=>setCollapsedSidebar(!collapsedSidebar)}
+              title={collapsedSidebar ? "Expand sidebar" : "Collapse sidebar"}
+              className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl border border-transparent hover:bg-surface text-text-secondary hover:text-text-primary transition-all duration-200 mb-1"
+            >
+              <span className="w-8 h-8 rounded-lg bg-surface border border-border flex items-center justify-center shrink-0">
+                {collapsedSidebar ? <PanelLeftOpen size={16} /> : <PanelLeftClose size={16} />}
+              </span>
+              {!collapsedSidebar && (
+                <span className="flex-1 text-left">
+                  <div className="text-sm font-semibold text-text-primary">Workspace</div>
+                  <div className="text-[11px] text-text-muted">Groups & Accounts</div>
+                </span>
+              )}
+            </button>
             <div className="text-[10px] font-semibold tracking-[0.14em] text-text-muted mb-2 px-2">
               {collapsedSidebar ? "" : "WORKSPACE"}
             </div>
@@ -3271,6 +3311,14 @@ export default function App(){
 
               {/* WebContentsView Mount Placeholder with Rich Visuals & Interactive Refresh Guidance */}
               <div ref={browserRef} className="flex-1 bg-bg relative overflow-hidden select-none">
+                {/* Phase O: transient zoom indicator (auto-dismiss, theme-aware, non-blocking) */}
+                {zoomIndicator && (
+                  <div className="absolute bottom-4 left-1/2 -translate-x-1/2 z-30 pointer-events-none animate-fade-in">
+                    <div className="px-3.5 py-1.5 rounded-full bg-surface border border-border text-text-primary text-xs font-mono font-semibold tabular-nums shadow-card">
+                      {zoomIndicator.percent}%
+                    </div>
+                  </div>
+                )}
                 {/* Ambient glowing radial backdrop */}
                 <div className="absolute inset-0 bg-[radial-gradient(circle_at_50%_38%,rgba(217,119,6,0.14),rgba(15,14,13,0.96)_75%)] pointer-events-none" />
                 
@@ -4214,11 +4262,11 @@ export default function App(){
                       <div className="font-medium text-text-primary text-sm">{t.appearance}</div>
                       <div className="text-xs text-text-muted mt-1">{t.appearanceDesc}</div>
                       <div className="mt-3 flex gap-2">
-                        <button onClick={async()=>{ const s={...appSettings, appearance:"dark"}; setAppSettings(s); if(isElectron()) await (window as any).api.saveSettings(s); }} className={`flex-1 h-9 rounded-input border text-sm font-medium ${appSettings.appearance==="dark"?"bg-accent text-sidebar border-accent shadow-gold-glow":"bg-surface border-border text-text-secondary"}`}>
+                        <button onClick={async()=>{ const s={...appSettings, appearance:"dark"}; setAppSettings(s); if(isElectron()) await (window as any).api.saveSettings(s); }} className={`flex-1 h-9 rounded-input border text-sm font-medium ${appTheme==="dark"?"bg-accent text-sidebar border-accent shadow-gold-glow":"bg-surface border-border text-text-secondary"}`}>
                           {t.themeDark}
                         </button>
-                        <button onClick={async()=>{ const s={...appSettings, appearance:"system"}; setAppSettings(s); if(isElectron()) await (window as any).api.saveSettings(s); }} className={`flex-1 h-9 rounded-input border text-sm font-medium ${appSettings.appearance==="system"?"bg-accent text-sidebar border-accent shadow-gold-glow":"bg-surface border-border text-text-secondary"}`}>
-                          {t.themeSystem}
+                        <button onClick={async()=>{ const s={...appSettings, appearance:"light"}; setAppSettings(s); if(isElectron()) await (window as any).api.saveSettings(s); }} className={`flex-1 h-9 rounded-input border text-sm font-medium ${appTheme==="light"?"bg-accent text-sidebar border-accent shadow-gold-glow":"bg-surface border-border text-text-secondary"}`}>
+                          {t.themeLight}
                         </button>
                       </div>
                     </div>

@@ -9,23 +9,28 @@ export default {
   theme:{
     extend:{
       colors:{
-        bg:"#0F0E0D",
-        "bg-2":"#171412",
-        surface:"#211A15",
-        "surface-2":"#2A221C",
-        "surface-3":"#332A20",
+        // Phase N: theme-driven tokens. Triplets live in index.css
+        // (:root = dark baseline, [data-theme="light"] = light overrides).
+        // sidebar/border stay fixed so gold-ink text and gold-tinted
+        // borders render identically in both themes.
+        bg:"rgb(var(--t-bg) / <alpha-value>)",
+        "bg-2":"rgb(var(--t-bg-2) / <alpha-value>)",
+        surface:"rgb(var(--t-surface) / <alpha-value>)",
+        "surface-2":"rgb(var(--t-surface-2) / <alpha-value>)",
+        "surface-3":"rgb(var(--t-surface-3) / <alpha-value>)",
         sidebar:"#140F0C",
-        accent:"#D4AF37",
-        "accent-hover":"#E5C45A",
-        "accent-2":"#8B5E3C",
+        chrome:"rgb(var(--t-chrome) / <alpha-value>)",
+        accent:"rgb(var(--t-accent) / <alpha-value>)",
+        "accent-hover":"rgb(var(--t-accent-hover) / <alpha-value>)",
+        "accent-2":"rgb(var(--t-accent-2) / <alpha-value>)",
         border:"rgba(212,175,55,0.25)",
         "border-strong":"rgba(212,175,55,0.4)",
-        success:"#3FB950",
-        warning:"#E3B341",
-        danger:"#F85149",
-        "text-primary":"#F5F2EB",
-        "text-secondary":"#B7AEA2",
-        "text-muted":"#7D7368",
+        success:"rgb(var(--t-success) / <alpha-value>)",
+        warning:"rgb(var(--t-warning) / <alpha-value>)",
+        danger:"rgb(var(--t-danger) / <alpha-value>)",
+        "text-primary":"rgb(var(--t-text-primary) / <alpha-value>)",
+        "text-secondary":"rgb(var(--t-text-secondary) / <alpha-value>)",
+        "text-muted":"rgb(var(--t-text-muted) / <alpha-value>)",
       },
       fontFamily:{
         sans:["Poppins","system-ui","sans-serif"],
@@ -37,7 +42,7 @@ export default {
         "input":"12px",
       },
       boxShadow:{
-        card:"0 8px 32px rgba(0,0,0,0.5)",
+        card:"0 8px 32px var(--shadow-color, rgba(0,0,0,0.5))",
         "gold-glow":"0 0 24px rgba(212,175,55,0.15)",
         "gold-glow-hover":"0 0 32px rgba(212,175,55,0.25)",
       },

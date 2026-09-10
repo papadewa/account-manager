@@ -3,6 +3,46 @@
 @tailwind components;
 @tailwind utilities;
 
+/* Phase N: centralized theme tokens. :root carries the dark baseline
+   (identical to the pre-Phase-N palette); [data-theme="light"] carries the
+   warm-ivory overrides. Applied via document.documentElement dataset. */
+:root {
+  --t-bg: 15 14 13;
+  --t-bg-2: 23 20 18;
+  --t-surface: 33 26 21;
+  --t-surface-2: 42 34 28;
+  --t-surface-3: 51 42 32;
+  --t-chrome: 20 15 12;
+  --t-accent: 212 175 55;
+  --t-accent-hover: 229 196 90;
+  --t-accent-2: 139 94 60;
+  --t-success: 63 185 80;
+  --t-warning: 227 179 65;
+  --t-danger: 248 81 73;
+  --t-text-primary: 245 242 235;
+  --t-text-secondary: 183 174 162;
+  --t-text-muted: 125 115 104;
+  --shadow-color: rgba(0,0,0,0.5);
+}
+:root[data-theme="light"] {
+  --t-bg: 250 247 240;
+  --t-bg-2: 241 236 227;
+  --t-surface: 255 255 255;
+  --t-surface-2: 246 241 232;
+  --t-surface-3: 236 228 212;
+  --t-chrome: 243 237 226;
+  --t-accent: 140 109 28;
+  --t-accent-hover: 117 91 22;
+  --t-accent-2: 139 94 60;
+  --t-success: 35 122 53;
+  --t-warning: 143 106 18;
+  --t-danger: 198 47 43;
+  --t-text-primary: 36 26 18;
+  --t-text-secondary: 107 95 78;
+  --t-text-muted: 126 114 97;
+  --shadow-color: rgba(93,64,28,0.18);
+}
+
 * { scrollbar-width: thin; scrollbar-color: rgba(212,175,55,0.25) transparent; }
 ::-webkit-scrollbar { width:6px; height:6px; }
 ::-webkit-scrollbar-thumb { background: rgba(212,175,55,0.25); border-radius:999px; }

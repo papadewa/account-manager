@@ -206,7 +206,7 @@ describe.skipIf(!shouldRun)("Phase 13.5D.2 — Pre-Switch Read Parity & Invarian
     expect(res.status).toBe(200);
     expect(res.body.success).toBe(true);
     expect(res.body.data.status).toBe("healthy");
-    expect(res.body.data.version).toBe("1.1.0");
+    expect(res.body.data.version).toBe("1.2.0");
   });
 
   it("GET /api/v1/public/plans returns bootstrapped public plans", async () => {

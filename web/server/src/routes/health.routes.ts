@@ -14,7 +14,7 @@ export function createHealthRoutes(): Router {
       success: true,
       data: {
         status: "healthy",
-        version: "1.1.0",
+        version: "1.2.0",
         timestamp: Date.now(),
         uptime: process.uptime(),
       },
