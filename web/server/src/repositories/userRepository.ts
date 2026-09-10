@@ -1,6 +1,23 @@
 import Database from "better-sqlite3";
 import { UserEntity, UserRole, UserStatus } from "../../../../shared/api-types.js";
 
+// Phase D (R5): shared bounds for user list pagination (mirrored in the
+// PostgreSQL repository so both engines behave identically).
+export const USER_LIST_DEFAULT_LIMIT = 50;
+export const USER_LIST_MAX_LIMIT = 100;
+
+export function clampUserListLimit(value: unknown): number {
+  const parsed = typeof value === "number" ? value : parseInt(String(value ?? ""), 10);
+  if (!Number.isFinite(parsed) || parsed < 1) return USER_LIST_DEFAULT_LIMIT;
+  return Math.min(Math.floor(parsed), USER_LIST_MAX_LIMIT);
+}
+
+export function clampUserListOffset(value: unknown): number {
+  const parsed = typeof value === "number" ? value : parseInt(String(value ?? ""), 10);
+  if (!Number.isFinite(parsed) || parsed < 0) return 0;
+  return Math.floor(parsed);
+}
+
 export class UserRepository {
   constructor(private db: Database.Database) {}
 
@@ -151,8 +168,10 @@ export class UserRepository {
       params.push(filters.role);
     }
     if (filters.search) {
-      whereClauses.push("(email LIKE ? OR display_name LIKE ? OR id LIKE ?)");
-      const term = `%${filters.search.trim()}%`;
+      // Phase D (R5): literal search — cap length, escape LIKE wildcards.
+      const raw = filters.search.trim().slice(0, 200).replace(/[\\%_]/g, ch => `\\${ch}`);
+      whereClauses.push("(email LIKE ? ESCAPE '\\' OR display_name LIKE ? ESCAPE '\\' OR id LIKE ? ESCAPE '\\')");
+      const term = `%${raw}%`;
       params.push(term, term, term);
     }
 
@@ -162,8 +181,8 @@ export class UserRepository {
     const countResult = countStmt.get(...params) as { total: number };
     const total = countResult ? countResult.total : 0;
 
-    const limit = filters.limit ?? 50;
-    const offset = filters.offset ?? 0;
+    const limit = clampUserListLimit(filters.limit);
+    const offset = clampUserListOffset(filters.offset);
 
     const listStmt = this.db.prepare(`
       SELECT * FROM users

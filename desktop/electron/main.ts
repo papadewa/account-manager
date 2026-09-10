@@ -90,13 +90,28 @@ import { extensionService } from "./services/extensionService.js";
 import { extensionRegistry } from "./extensions/registry.js";
 import { extensionPopupHost } from "./extensions/popupHost.js";
 import { getDesktopEndpoints } from "./config/desktopEndpoints.js";
+import {
+  buildDiagnosticsSnapshot,
+  mapPlatform,
+  recordMainDiagnosticError,
+  safeOsInfo,
+  validateBugSubmitFields,
+} from "./bugReport.js";
+import { assertPresetColor, assertPresetId, buildPresetSnapshot, matchPresetTabIds, type PresetSnapshot } from "./presetTabs.js";
+import type { PresetColorToken } from "../../shared/presetColor.js";
 
 protocol.registerSchemesAsPrivileged([
   { scheme: 'app', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, allowServiceWorkers: true } }
 ]);
 
-process.on('uncaughtException', (e)=> console.error('[main] uncaughtException', e?.stack || e));
-process.on('unhandledRejection', (r:any)=> console.error('[main] unhandledRejection', r?.stack || r));
+process.on('uncaughtException', (e)=> {
+  console.error('[main] uncaughtException', e?.stack || e);
+  try { recordMainDiagnosticError({ code: "INTERNAL_SERVER_ERROR", processContext: "main", featureContext: "startup", error: e }); } catch {}
+});
+process.on('unhandledRejection', (r:any)=> {
+  console.error('[main] unhandledRejection', r?.stack || r);
+  try { recordMainDiagnosticError({ code: "UNKNOWN", processContext: "main", featureContext: "other", error: r }); } catch {}
+});
 process.on('exit', (code:number)=> console.log('[main] process exit', code));
 process.on('SIGINT', ()=> console.log('[main] SIGINT'));
 process.on('SIGTERM', ()=> console.log('[main] SIGTERM'));
@@ -175,6 +190,10 @@ interface TabState {
   zoomPercent: number;
   lastActiveAt?: number;
   isSleeping?: boolean;
+  /** Phase H: preset-origin snapshot (set only for tabs created via preset:open). */
+  presetId?: string;
+  presetName?: string;
+  presetColor?: PresetColorToken;
 }
 const tabs = new Map<string, { view: any | null, state: TabState }>();
 let activeTabId: string | null = null;
@@ -485,6 +504,9 @@ function hideAllTabs(){
       mainWindow.contentView.removeChildView(t.view);
     }catch{}
   }
+  try {
+    mainWindow.webContents.focus();
+  } catch {}
 }
 
 function wakeTab(entry: { view: any | null; state: TabState }, bounds?: any) {
@@ -768,7 +790,7 @@ function setupProfileSession(partition: string) {
   return ses;
 }
 
-function createTab(account:any, group:any, bounds?:any, initialUrl?:string, activate:boolean = true){
+function createTab(account:any, group:any, bounds?:any, initialUrl?:string, activate:boolean = true, presetOrigin?: PresetSnapshot | null){
   if(!mainWindow) throw new Error("Main window not ready");
   validateProfileId(account.profileId);
 
@@ -889,6 +911,12 @@ function createTab(account:any, group:any, bounds?:any, initialUrl?:string, acti
     zoomPercent: 100,
     lastActiveAt: Date.now(),
     isSleeping: false,
+    // Phase H: snapshot copied at creation; never updated afterwards.
+    ...(presetOrigin ? {
+      presetId: presetOrigin.presetId,
+      presetName: presetOrigin.presetName,
+      presetColor: presetOrigin.presetColor,
+    } : {}),
   };
   tabs.set(tabId, { view, state });
 
@@ -1034,6 +1062,7 @@ function wireTabEvents(tabId: string, view: any, state: TabState, account: any, 
     // Mark tab as crashed so renderer can show a reload prompt
     (state as any).isCrashed = true;
     state.isLoading = false;
+    try { recordMainDiagnosticError({ code: "CRASH", processContext: "renderer", featureContext: "browser", error: `render-process-gone ${details?.reason || "unknown"}` }); } catch {}
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.webContents.send('tabs:crashed', { tabId, reason: details?.reason, exitCode: details?.exitCode });
       mainWindow.webContents.send('tabs:updated', getTabsForRenderer());
@@ -1712,6 +1741,14 @@ ipcMain.handle("tabs:closeOthers", (_e:any, keepId:string)=> {
   if(typeof keepId !== "string" || !keepId.startsWith("tab_")) throw new Error("Invalid tabId");
   return closeOthers(keepId);
 });
+function closeTabsByPreset(presetId:string){
+  // Phase H18: identity is presetId equality only — never name/color/URL/account.
+  const states = Array.from(tabs.entries()).map(([tid, t]) => ({ id: tid, presetId: t.state.presetId }));
+  const toClose = matchPresetTabIds(states, presetId);
+  for (const tid of toClose) closeTab(tid);
+  return { success:true, closedCount: toClose.length };
+}
+ipcMain.handle("tabs:closeByPreset", (_e:any, presetId:string)=> closeTabsByPreset(presetId));
 ipcMain.handle("tabs:sleep", (_e:any, tabId:string)=> {
   if(typeof tabId !== "string" || !tabId.startsWith("tab_")) throw new Error("Invalid tabId");
   return hibernateTab(tabId);
@@ -2121,6 +2158,82 @@ ipcMain.handle("feedback:submit", async (_e: any, payload: any) => {
   return apiClient.submitFeedback(payload);
 });
 
+// Bug Reporter (Phase J) — user-initiated diagnostics only, never telemetry.
+function getBugDiagnosticsPreview() {
+  // Preview contract: same safe fields the report would carry (counts are
+  // metadata the user already sees in their own workspace).
+  let groupCount = 0, accountCount = 0, presetCount = 0;
+  try {
+    groupCount = store.getGroups().length;
+    accountCount = store.getAccounts().length;
+    presetCount = store.getPresets().length;
+  } catch {}
+  const snapshot = buildDiagnosticsSnapshot({
+    tabCount: tabs.size,
+    groupCount,
+    accountCount,
+    presetCount,
+  });
+  return {
+    app_version: app.getVersion(),
+    platform: mapPlatform(process.platform),
+    os_info: safeOsInfo(),
+    architecture: snapshot.architecture,
+    memoryTotalGB: snapshot.memoryTotalGB,
+    memoryFreeGB: snapshot.memoryFreeGB,
+    tabCount: snapshot.tabCount,
+    groupCount: snapshot.groupCount,
+    accountCount: snapshot.accountCount,
+    presetCount: snapshot.presetCount,
+    lastErrorCode: snapshot.lastErrorCode,
+    processContext: snapshot.processContext,
+    featureContext: snapshot.featureContext,
+    timestamp: snapshot.timestamp,
+    sanitizedStack: snapshot.sanitizedStack || null,
+  };
+}
+
+async function submitBugReportFromRenderer(fields: any) {
+  const authed = apiClient.hasAuthenticatedSession();
+  const validated = validateBugSubmitFields(fields, authed);
+  const { category, title, description, contact_email, anonymous_reason, includeDiagnostics } = validated;
+  const diagnostics = includeDiagnostics ? buildDiagnosticsSnapshot({
+    tabCount: tabs.size,
+    groupCount: (() => { try { return store.getGroups().length; } catch { return 0; } })(),
+    accountCount: (() => { try { return store.getAccounts().length; } catch { return 0; } })(),
+    presetCount: (() => { try { return store.getPresets().length; } catch { return 0; } })(),
+  }) : undefined;
+  const result = await apiClient.submitBugReport({
+    category: category as any,
+    title,
+    description,
+    ...(contact_email ? { contact_email } : {}),
+    app_version: app.getVersion(),
+    platform: mapPlatform(process.platform),
+    os_info: safeOsInfo(),
+    ...(diagnostics ? { diagnostics: diagnostics as unknown as Record<string, unknown> } : {}),
+    ...(anonymous_reason ? { anonymous_reason: anonymous_reason as any } : {}),
+  }, { anonymous: !authed });
+  // Minimal safe response: id + status + created time only.
+  return { id: (result as any)?.id, status: (result as any)?.status, created_at: (result as any)?.created_at };
+}
+ipcMain.handle("bug:getDiagnostics", async () => {
+  return getBugDiagnosticsPreview();
+});
+ipcMain.handle("bug:recordError", async (_e: any, evt: any) => {
+  if (!evt || typeof evt !== "object") throw new Error("Invalid diagnostic event");
+  return recordMainDiagnosticError({
+    code: evt.code,
+    processContext: evt.processContext || "renderer",
+    featureContext: evt.featureContext,
+    error: evt.stack,
+    timestamp: evt.timestamp,
+  });
+});
+ipcMain.handle("bug:submitReport", async (_e: any, fields: any) => {
+  return submitBugReportFromRenderer(fields);
+});
+
 // Authentication IPC Handlers
 ipcMain.handle("auth:getUser", async () => {
   return authService.getCurrentUser();
@@ -2149,7 +2262,7 @@ ipcMain.handle("preset:get", async (_e: any, id: string) => {
   if (typeof id !== "string") throw new Error("Invalid preset id");
   return store.getPreset(id);
 });
-ipcMain.handle("preset:create", async (_e: any, name: string, items?: any[]) => {
+ipcMain.handle("preset:create", async (_e: any, name: string, items?: any[], color?: unknown) => {
   // Phase 10 Entitlement Check
   const entitlement = apiClient.getEffectiveEntitlement();
   if (entitlement.limits?.presets !== null && entitlement.limits?.presets !== undefined) {
@@ -2159,10 +2272,14 @@ ipcMain.handle("preset:create", async (_e: any, name: string, items?: any[]) => 
     }
   }
 
-  return store.createPreset(name, items);
+  return store.createPreset(name, items, color === undefined ? undefined : { color });
 });
 ipcMain.handle("preset:update", async (_e: any, id: string, patch: any) => {
   if (typeof id !== "string") throw new Error("Invalid preset id");
+  if (patch && typeof patch === "object" && patch.color !== undefined) {
+    // Phase H8: strict allowlist at the IPC boundary; store re-validates.
+    assertPresetColor(patch.color);
+  }
   return store.updatePreset(id, patch);
 });
 ipcMain.handle("preset:delete", async (_e: any, id: string) => {
@@ -2218,6 +2335,9 @@ ipcMain.handle("preset:open", async (_e: any, presetId: string, bounds?: any) =>
     return { x: 280, y: 144, width: Math.max(200, b.width - 280), height: Math.max(200, b.height - 144) };
   })();
 
+  // Phase H: snapshot copied once per open; later preset edits do not touch open tabs.
+  const presetSnapshot = buildPresetSnapshot(preset);
+
   let openedCount = 0;
   let firstTabId: string | null = null;
   let firstAccount: any = null;
@@ -2228,7 +2348,7 @@ ipcMain.handle("preset:open", async (_e: any, presetId: string, bounds?: any) =>
       // Stagger background tab creation slightly (150ms) to allow Chromium process host and Mojo to settle cleanly
       await new Promise(resolve => setTimeout(resolve, 150));
     }
-    const res = createTab(account, group, effectiveBounds, url || undefined, isFirst);
+    const res = createTab(account, group, effectiveBounds, url || undefined, isFirst, presetSnapshot);
     if (isFirst && res?.tabId) {
       firstTabId = res.tabId;
       firstAccount = account;
@@ -2396,7 +2516,12 @@ app.whenReady().then(()=>{
     console.error("[app] Device identity persistence failed:", err?.message);
   }
   // Load authenticated session now that app is ready
-  try { authService.loadSessionFromDisk(); } catch {}
+  try {
+    authService.loadSessionFromDisk();
+    if (authService.getCurrentUser()) {
+      void authService.syncWebCookie();
+    }
+  } catch {}
   // Writable check at ready time (second defence)
   const wc = checkWritable();
   if (!wc.writable) {

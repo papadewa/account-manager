@@ -17,6 +17,12 @@ export function HomePage() {
   usePageMeta("Home", copy.hero.description);
   const [testimonials, setTestimonials] = useState<PublicTestimonialDto[]>([]);
 
+  const isEmbedded = typeof window !== "undefined" && (
+    window.location.search.includes("embedded=desktop") ||
+    sessionStorage.getItem("am_embedded") === "desktop" ||
+    window.parent !== window
+  );
+
   useEffect(() => {
     let active = true;
     if (typeof api.testimonials === "function") {
@@ -41,7 +47,14 @@ export function HomePage() {
         
         <h1>{copy.hero.heading}<br /><span>{copy.hero.emphasis}</span></h1>
         <p className="hero-description">{copy.hero.description}</p><p className="hero-support">{copy.hero.support}</p>
-        <div className="hero-actions"><Link to="/download" className="button"><Download size={18} aria-hidden="true" />{copy.hero.primaryCta}</Link><a href="#cara-kerja" className="button button-secondary">{copy.hero.secondaryCta}<ArrowRight size={18} aria-hidden="true" /></a></div>
+        <div className="hero-actions">
+          {isEmbedded ? (
+            <Link to="/features" className="button">{resources.common.nav.features}</Link>
+          ) : (
+            <Link to="/download" className="button"><Download size={18} aria-hidden="true" />{copy.hero.primaryCta}</Link>
+          )}
+          <a href="#cara-kerja" className="button button-secondary">{copy.hero.secondaryCta}<ArrowRight size={18} aria-hidden="true" /></a>
+        </div>
         <p className="hero-microcopy">{copy.hero.microcopy}</p>
       </div>
       <MarketingVisual id="PRODUCT_HERO" />

@@ -300,9 +300,12 @@ describe("Phase 7 — Account Manager Online Platform Foundation", () => {
       expect(health.status).toBe(200);
       expect((await health.json() as any).success).toBe(true);
 
-      const admin = await fetch(`http://localhost:${port}/admin`);
+      const admin = await fetch(`http://localhost:${port}/atur`);
       expect(admin.status).toBe(200);
       expect(await admin.text()).toContain("Account Manager");
+
+      const retired = await fetch(`http://localhost:${port}/admin`);
+      expect(retired.status).toBe(404);
     } finally {
       server.close();
     }

@@ -102,7 +102,7 @@ describe("Phase 12.5E — production integration and closure", () => {
     const response = await fetch(`${origin}/robots.txt`);
     const text = await response.text();
     expect(text).toContain("Disallow: /account/");
-    expect(text).toContain("Disallow: /admin/");
+    expect(text).toContain("Disallow: /atur/");
     expect(text).toContain("Disallow: /api/");
     expect(text).toContain(`Sitemap: ${canonicalOrigin}/sitemap.xml`);
   });
@@ -113,6 +113,7 @@ describe("Phase 12.5E — production integration and closure", () => {
     expect(text).not.toContain("/login");
     expect(text).not.toMatch(/<loc>[^<]+\/account(?:\/|<)/);
     expect(text).not.toMatch(/<loc>[^<]+\/admin(?:\/|<)/);
+    expect(text).not.toMatch(/<loc>[^<]+\/atur(?:\/|<)/);
   });
 
   it("emits complete Open Graph and Twitter metadata", async () => {
@@ -246,12 +247,21 @@ describe("Phase 12.5E — production integration and closure", () => {
   });
 
   it("does not catch admin routes with the public SPA and marks admin noindex", async () => {
-    const response = await fetch(`${origin}/admin`);
+    const response = await fetch(`${origin}/atur`);
     const html = await response.text();
     expect(response.status).toBe(200);
     expect(response.headers.get("x-robots-tag")).toBe("noindex, nofollow");
     expect(html).toContain("Account Manager");
     expect(html).not.toContain('<div id="root"></div>');
+  });
+
+  it.each(["/admin", "/admin/", "/admin/users"])("retires legacy admin path %s with 404 JSON and no redirect to /atur", async route => {
+    const response = await fetch(`${origin}${route}`, { redirect: "manual" });
+    expect(response.status).toBe(404);
+    expect(response.headers.get("location")).toBeNull();
+    expect(response.headers.get("content-type")).toContain("application/json");
+    const body = await response.text();
+    expect(body).not.toContain("/atur");
   });
 
   it("normalizes trailing slashes without redirect loops", async () => {

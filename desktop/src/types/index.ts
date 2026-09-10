@@ -33,12 +33,16 @@ export interface PresetItem {
   url?: string;
 }
 
+export type { PresetColorToken } from "../../../shared/presetColor";
+import type { PresetColorToken } from "../../../shared/presetColor";
+
 export interface Preset {
   id: string;
   name: string;
   items: PresetItem[];
   createdAt: number;
   updatedAt: number;
+  color?: PresetColorToken;
 }
 
 export interface UserProfile {
@@ -110,8 +114,8 @@ declare global {
       // Presets (Phase 8.5)
       presetList?: () => Promise<Preset[]>;
       presetGet?: (id:string) => Promise<Preset | null>;
-      presetCreate?: (name:string, items?: { id?: string; groupId: string; accountId: string; url?: string }[]) => Promise<Preset>;
-      presetUpdate?: (id:string, patch:{ name?: string; items?: { id?: string; groupId: string; accountId: string; url?: string }[] }) => Promise<Preset>;
+      presetCreate?: (name:string, items?: { id?: string; groupId: string; accountId: string; url?: string }[], color?: PresetColorToken) => Promise<Preset>;
+      presetUpdate?: (id:string, patch:{ name?: string; items?: { id?: string; groupId: string; accountId: string; url?: string }[]; color?: PresetColorToken }) => Promise<Preset>;
       presetDelete?: (id:string) => Promise<boolean>;
       presetAddItems?: (presetId:string, items: { id?: string; groupId: string; accountId: string; url?: string }[]) => Promise<Preset>;
       presetRemoveItem?: (presetId:string, itemIdOrAccountId:string) => Promise<Preset>;

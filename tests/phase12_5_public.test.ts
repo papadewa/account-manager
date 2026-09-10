@@ -38,6 +38,6 @@ describe("Phase 12.5 public website foundation", () => {
   it("serves public SPA routes without intercepting API or admin routes", () => {
     const server = read("web/server/src/app.ts");
     expect(server).toContain("web/public/dist");
-    expect(server).toContain("api(?:\\/|$)|admin(?:\\/|$)");
+    expect(server).toContain("api(?:\\/|$)|atur(?:\\/|$)");
   });
 });

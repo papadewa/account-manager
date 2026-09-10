@@ -98,7 +98,7 @@ describe.skip("Phase 13.5D.2 — Post-Switch Server Startup & Synthetic Write Sm
       const json = await res.json() as any;
       expect(json.success).toBe(true);
       expect(json.data.status).toBe("healthy");
-      expect(json.data.version).toBe("1.0.0");
+      expect(json.data.version).toBe("1.1.0");
     } finally {
       if (serverProcess) {
         (serverProcess as ChildProcess).kill("SIGTERM");

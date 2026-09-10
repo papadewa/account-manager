@@ -22,6 +22,7 @@ import {
   PinOff,
   Copy,
   ChevronDown,
+  ChevronUp,
   ChevronRight,
   ShieldCheck,
   Shield,
@@ -53,13 +54,17 @@ import {
   MoreVertical,
   Puzzle,
   Star,
-  WifiOff
+  WifiOff,
+  Bug
 } from "lucide-react";
 import appIconImg from "./assets/app_icon.png";
 import logoFolderImg from "./assets/logo_folder_transparent.png";
 import logoBadgeImg from "./assets/logo_badge.png";
 import { translations, type Language } from "./lib/translations";
+import { BugReportModal, type AnonymousReason, type BugCategory } from "./components/BugReportModal";
+import { getLastRendererDiagnostic, installRendererErrorHooks } from "./lib/diagnostics";
 import { evaluateResourceEntitlement } from "../../shared/api-types";
+import { PRESET_COLOR_TOKENS, PRESET_COLOR_STYLES, defaultPresetColorFor, isPresetColorToken, resolvePresetColor, type PresetColorToken } from "../../shared/presetColor";
 import { ManageExtensionsModal } from "./components/extensions/ManageExtensionsModal";
 import { FeedbackCard } from "./components/FeedbackCard";
 import type { ExtensionRecord } from "./types";
@@ -85,7 +90,7 @@ const store = {
   // Presets & Bulk (Phase 8.5)
   getPresets: () => (isElectron() && (window as any).api?.presetList ? (window as any).api.presetList() : fallbackStore.presetList()),
   getPreset: (id: string) => (isElectron() && (window as any).api?.presetGet ? (window as any).api.presetGet(id) : fallbackStore.presetGet(id)),
-  createPreset: (name: string, items?: any[]) => (isElectron() && (window as any).api?.presetCreate ? (window as any).api.presetCreate(name, items) : fallbackStore.presetCreate(name, items)),
+  createPreset: (name: string, items?: any[], color?: PresetColorToken) => (isElectron() && (window as any).api?.presetCreate ? (window as any).api.presetCreate(name, items, color) : fallbackStore.presetCreate(name, items, color)),
   updatePreset: (id: string, patch: any) => (isElectron() && (window as any).api?.presetUpdate ? (window as any).api.presetUpdate(id, patch) : fallbackStore.presetUpdate(id, patch)),
   deletePreset: (id: string) => (isElectron() && (window as any).api?.presetDelete ? (window as any).api.presetDelete(id) : fallbackStore.presetDelete(id)),
   addPresetItems: (presetId: string, items: any[]) => (isElectron() && (window as any).api?.presetAddItems ? (window as any).api.presetAddItems(presetId, items) : fallbackStore.presetAddItems(presetId, items)),
@@ -151,7 +156,17 @@ type Tab = {
   canGoForward: boolean;
   pinned?: boolean;
   isSleeping?: boolean;
+  // Phase H: preset-origin snapshot (present only for tabs opened via preset:open)
+  presetId?: string;
+  presetName?: string;
+  presetColor?: PresetColorToken;
 };
+
+function presetAccent(tab: { presetColor?: unknown; presetId?: string }, presetIdHint = ""): { dot: string } | null {
+  if (!tab.presetId) return null;
+  const style = PRESET_COLOR_STYLES[resolvePresetColor(tab.presetColor, tab.presetId || presetIdHint)];
+  return { dot: style.dot };
+}
 
 export default function App(){
   const [groups,setGroups] = useState<Group[]>([]);
@@ -169,7 +184,18 @@ export default function App(){
   const [showCreatePreset, setShowCreatePreset] = useState(false);
   const [editingPreset, setEditingPreset] = useState<Preset | null>(null);
   const [presetNameInput, setPresetNameInput] = useState("");
+  const [presetColorInput, setPresetColorInput] = useState<PresetColorToken>("emerald");
   const [presetSelectedAccounts, setPresetSelectedAccounts] = useState<{ id?: string; tabId?: string; groupId: string; accountId: string; url?: string }[]>([]);
+
+  // Phase H5: deterministic defaults — new presets cycle by count (stable for
+  // the same workspace state); legacy records derive from their stable id.
+  function defaultColorForNewPreset(): PresetColorToken {
+    return PRESET_COLOR_TOKENS[presets.length % PRESET_COLOR_TOKENS.length];
+  }
+  function effectivePresetColor(p: Preset | null | undefined): PresetColorToken {
+    if (!p) return defaultColorForNewPreset();
+    return resolvePresetColor(p.color, p.id);
+  }
   const [showProUpgradeModal, setShowProUpgradeModal] = useState(false);
   const [showBulkDeletePreview, setShowBulkDeletePreview] = useState(false);
   const [showBulkClearSessionPreview, setShowBulkClearSessionPreview] = useState(false);
@@ -275,6 +301,24 @@ export default function App(){
 
   // In-App Rating & Feedback (Phase 15)
   const [showFeedbackCard, setShowFeedbackCard] = useState(false);
+  // Bug Reporter (Phase J)
+  const [showBugReporter, setShowBugReporter] = useState(false);
+  const [bugInitialCategory, setBugInitialCategory] = useState<BugCategory>("BUG");
+  const [bugAnonReason, setBugAnonReason] = useState<AnonymousReason | null>(null);
+
+  function openBugReporter(opts?: { category?: BugCategory; anonymousReason?: AnonymousReason | null }) {
+    setBugInitialCategory(opts?.category || "BUG");
+    setBugAnonReason(opts?.anonymousReason ?? null);
+    // Forward the latest sanitized renderer event so main-side diagnostics
+    // include renderer context (fire-and-forget; main re-validates).
+    try {
+      const latest = getLastRendererDiagnostic();
+      if (latest && isElectron() && (window as any).api?.bugRecordError) {
+        (window as any).api.bugRecordError(latest).catch(() => {});
+      }
+    } catch {}
+    setShowBugReporter(true);
+  }
   const FEEDBACK_STORAGE_KEY = "account_manager_feedback_state";
   interface FeedbackLocalState {
     hasSubmitted: boolean;
@@ -422,7 +466,8 @@ export default function App(){
     confirmDeleteGroup:true, 
     confirmDeleteAccount:true, 
     confirmDeleteProfile:true, 
-    confirmClearCache:true 
+    confirmClearCache:true,
+    browserChromeCollapsed: false
   });
   const [storageInfo,setStorageInfo] = useState<any>(null);
   const [portableInfo,setPortableInfo] = useState<any>(null);
@@ -601,6 +646,8 @@ export default function App(){
 
   useEffect(() => {
     refreshExtensions();
+    // Phase J: narrow renderer error hooks (sanitized, bounded, memory-only).
+    installRendererErrorHooks();
   }, []);
 
   const isAnyModalOpen = Boolean(
@@ -611,6 +658,7 @@ export default function App(){
     selectedAccountDetails || 
     showWelcome ||
     showCreatePreset ||
+    showBugReporter ||
     showBulkDeletePreview ||
     showBulkClearSessionPreview ||
     showBulkAddToPreset ||
@@ -858,7 +906,7 @@ export default function App(){
       window.removeEventListener('focus', syncBounds); 
       if(ro) try{ro.disconnect();}catch{} 
     };
-  },[view, isAnyModalOpen, activeTabId, collapsedSidebar, tabs.length, focusMode, findOpen]);
+  },[view, isAnyModalOpen, activeTabId, collapsedSidebar, tabs.length, focusMode, findOpen, appSettings.browserChromeCollapsed]);
 
   useEffect(()=>{
     if(view!=="browser" || !activeTabId){ setFocusMode(false); setFindOpen(false); return; }
@@ -1083,6 +1131,7 @@ export default function App(){
     if (isElectron()) { try { await (window as any).api?.tabsSetVisible?.(false); } catch {} }
     setEditingPreset(null);
     setPresetNameInput("");
+    setPresetColorInput(defaultColorForNewPreset());
     const initialItems = accounts
       .filter(a => initialAccountIds.includes(a.id))
       .map((a, idx) => ({ id: `psi_${a.id}_${Date.now()}_${idx}`, groupId: a.groupId, accountId: a.id }));
@@ -1094,6 +1143,7 @@ export default function App(){
     if (isElectron()) { try { await (window as any).api?.tabsSetVisible?.(false); } catch {} }
     setEditingPreset(p);
     setPresetNameInput(p.name);
+    setPresetColorInput(isPresetColorToken(p.color) ? p.color : defaultPresetColorFor(p.id));
     const openTabsByAccount = new Map<string, Tab[]>();
     for (const t of tabs) {
       const list = openTabsByAccount.get(t.accountId) || [];
@@ -1129,15 +1179,16 @@ export default function App(){
   async function savePreset() {
     if (!presetNameInput.trim()) return alert("Nama preset wajib diisi");
     if (presetSelectedAccounts.length === 0) return alert("Pilih minimal satu akun untuk preset");
+    const color = isPresetColorToken(presetColorInput) ? presetColorInput : defaultColorForNewPreset();
     try {
       if (editingPreset) {
-        await store.updatePreset(editingPreset.id, { name: presetNameInput.trim(), items: presetSelectedAccounts });
+        await store.updatePreset(editingPreset.id, { name: presetNameInput.trim(), items: presetSelectedAccounts, color });
       } else {
         const maxPresets = (entitlement || DEFAULT_FREE_ENTITLEMENT)?.limits?.presets;
         if (!isPro && maxPresets !== null && maxPresets !== undefined && presets.length >= maxPresets) {
           return alert(`Batas Preset Tercapai: Paket FREE dibatasi hingga ${maxPresets} preset. Upgrade ke PRO untuk membuat preset tanpa batas.`);
         }
-        await store.createPreset(presetNameInput.trim(), presetSelectedAccounts);
+        await store.createPreset(presetNameInput.trim(), presetSelectedAccounts, color);
       }
       setShowCreatePreset(false);
       refresh();
@@ -2345,6 +2396,23 @@ export default function App(){
                 </div>
               </div>
             )}
+            {/* Bug Reporter entry (Phase J) */}
+            {!collapsedSidebar ? (
+              <button
+                onClick={() => openBugReporter()}
+                className="w-full h-9 rounded-input bg-surface border border-border text-xs text-text-secondary hover:text-text-primary hover:border-accent/30 flex items-center justify-center gap-1.5 transition-colors"
+              >
+                <Bug size={14} /> Bantuan &amp; Lapor Bug
+              </button>
+            ) : (
+              <button
+                onClick={() => openBugReporter()}
+                title="Bantuan & Lapor Bug"
+                className="w-full h-9 rounded-input bg-surface border border-border flex items-center justify-center text-text-secondary hover:text-text-primary hover:border-accent/30 transition-colors"
+              >
+                <Bug size={16} />
+              </button>
+            )}
           </div>
         </div>}
 
@@ -2702,6 +2770,11 @@ export default function App(){
                           <div className="flex items-start justify-between gap-3">
                             <div className="min-w-0 flex-1">
                               <div className="font-bold text-text-primary text-base flex items-center gap-2 truncate">
+                                <span
+                                  className="w-2.5 h-2.5 rounded-full shrink-0"
+                                  title={`Preset color: ${PRESET_COLOR_STYLES[effectivePresetColor(preset)].label}`}
+                                  style={{ backgroundColor: PRESET_COLOR_STYLES[effectivePresetColor(preset)].dot }}
+                                />
                                 <span className="truncate">{preset.name}</span>
                                 {resourceState.lockedPresetIds.has(preset.id) && (
                                   <span className="text-[10px] font-semibold text-warning bg-warning/15 border border-warning/30 px-1.5 py-0.5 rounded flex items-center gap-1 shrink-0">
@@ -2802,23 +2875,31 @@ export default function App(){
             <>
               {/* Top Tabs Bar */}
               {!focusMode && tabs.length > 0 && (
-            <div className="h-10 bg-bg-2 border-b border-border flex items-center gap-1 px-2 shrink-0 overflow-x-auto">
+            <div className="h-10 bg-bg-2 border-b border-border flex items-center gap-1 px-2 shrink-0">
+              <div className="flex-1 flex items-center gap-1 min-w-0 overflow-x-auto">
               {sortedTabs.map(tab=>{
                 const acc = accounts.find(a=>a.id===tab.accountId);
                 const grp = groups.find(g=>g.id===tab.groupId);
                 const fav = tab.favicon || faviconFor(grp?.url||"");
                 const isActive = tab.id===activeTabId && view==="browser";
+                // Phase H: subtle preset identity — dot only for preset-origin tabs.
+                const accent = presetAccent(tab);
+                const presetTip = tab.presetId ? `Preset: ${tab.presetName || presets.find(p=>p.id===tab.presetId)?.name || tab.presetId}` : undefined;
 
                 return (
                   <div 
                     key={tab.id} 
                     onClick={()=>switchTab(tab.id)} 
                     onContextMenu={(e)=>{ e.preventDefault(); setContextMenu({tabId:tab.id, x:e.clientX, y:e.clientY}); }} 
+                    title={presetTip}
                     className={`group/tab flex items-center gap-2 h-8 px-3 rounded-full border text-xs whitespace-nowrap cursor-pointer transition-all duration-150 ${isActive ? "bg-surface border-accent/40 text-text-primary shadow-gold-glow" : tab.isSleeping ? "bg-surface/35 border-border/70 text-text-muted/80 hover:border-accent/25 hover:text-text-primary" : "bg-surface/60 border-border text-text-muted hover:border-accent/20 hover:text-text-primary"}`} 
                     style={isActive ? { boxShadow:"0 0 12px rgba(212,175,55,0.2)" } : {}}
                   >
                     {tab.pinned && (
                       <Pin size={11} className="text-accent fill-current" />
+                    )}
+                    {accent && (
+                      <span title={presetTip} className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: accent.dot }} />
                     )}
                     <img src={fav} alt="" className={`w-4 h-4 rounded object-contain ${tab.isSleeping ? "grayscale opacity-70" : ""}`} onError={(e)=>{(e.target as HTMLImageElement).style.display="none"}} />
                     <span className="font-medium max-w-[120px] truncate">{acc?.name || tab.title}</span>
@@ -2840,13 +2921,35 @@ export default function App(){
                   </div>
                 );
               })}
+              </div>
 
-              <div className="ml-auto flex items-center gap-2 pl-2">
+              {/* Right utility zone: fixed outside the tab scroller — Close Tab, then chevron (right-most). */}
+              <div className="flex items-center gap-1 pl-2 shrink-0">
                 <button 
                   onClick={()=>{ if(tabs.length>0 && activeTabId) closeTab(activeTabId); }} 
-                  className="text-xs text-text-muted hover:text-danger px-2 flex items-center gap-1"
+                  className="text-xs text-text-muted hover:text-danger px-2 flex items-center gap-1 shrink-0 whitespace-nowrap"
+                  title="Tutup tab aktif"
                 >
                   <X size={12} /> Close Tab
+                </button>
+                <button
+                  onClick={() => {
+                    const next = !appSettings.browserChromeCollapsed;
+                    const s = { ...appSettings, browserChromeCollapsed: next };
+                    setAppSettings(s);
+                    if (isElectron()) {
+                      (window as any).api.saveSettings(s).catch(() => {});
+                    }
+                  }}
+                  className="w-7 h-7 rounded-input bg-surface border border-border flex items-center justify-center text-text-secondary hover:text-text-primary hover:border-accent/30 transition-colors shrink-0"
+                  title={appSettings.browserChromeCollapsed ? "Tampilkan toolbar" : "Sembunyikan toolbar"}
+                  aria-label={appSettings.browserChromeCollapsed ? "Tampilkan toolbar" : "Sembunyikan toolbar"}
+                >
+                  {appSettings.browserChromeCollapsed ? (
+                    <ChevronDown size={14} className="text-text-secondary" />
+                  ) : (
+                    <ChevronUp size={14} className="text-text-secondary" />
+                  )}
                 </button>
               </div>
             </div>
@@ -2906,6 +3009,21 @@ export default function App(){
               >
                 <ExternalLink size={13} /> Open externally
               </button>
+              {tabs.find(t=>t.id===contextMenu.tabId)?.presetId && (
+                <button 
+                  onClick={async()=>{ 
+                    const id=contextMenu.tabId; 
+                    setContextMenu(null); 
+                    if(isElectron() && (window as any).api?.tabsCloseByPreset){
+                      const tab = tabs.find(x=>x.id===id);
+                      if(tab?.presetId) await (window as any).api.tabsCloseByPreset(tab.presetId);
+                    }
+                  }} 
+                  className="w-full text-left px-3 py-1.5 text-xs hover:bg-bg text-text-primary flex items-center gap-2"
+                >
+                  <Layers size={13} /> {t.closePresetTabs || "Tutup Semua Tab dari Preset Ini"}
+                </button>
+              )}
               <button 
                 onClick={()=>{ const id=contextMenu.tabId; setContextMenu(null); closeTab(id); }} 
                 className="w-full text-left px-3 py-1.5 text-xs hover:bg-bg text-danger flex items-center gap-2"
@@ -2925,7 +3043,7 @@ export default function App(){
           {view==="browser" && active ? (
             <>
               {/* Browser Navigation Bar */}
-              {!focusMode && <div className="h-11 bg-bg-2 border-b border-border flex items-center gap-2 px-3 shrink-0">
+              {!focusMode && !appSettings.browserChromeCollapsed && <div className="h-11 bg-bg-2 border-b border-border flex items-center gap-2 px-3 shrink-0">
                 <div className="flex gap-1">
                   <button 
                     onClick={navBack} 
@@ -3121,7 +3239,7 @@ export default function App(){
               </div>}
 
               {/* Status Ribbon */}
-              {!focusMode && <div className="h-6 bg-surface/60 border-b border-border flex items-center gap-2 px-3 text-[11px] text-text-muted font-mono">
+              {!focusMode && !appSettings.browserChromeCollapsed && <div className="h-6 bg-surface/60 border-b border-border flex items-center gap-2 px-3 text-[11px] text-text-muted font-mono">
                 <ShieldCheck size={12} className="text-success" />
                 <span>persist:account_{active.profileId}</span>
                 <span className="hidden sm:inline">•</span>
@@ -3188,6 +3306,17 @@ export default function App(){
                           }}
                         >
                           Kembali ke Beranda
+                        </button>
+                        <button
+                          className="w-full sm:w-auto px-4 py-2.5 rounded-xl bg-surface-2 border border-border text-xs text-text-secondary hover:text-text-primary transition-all cursor-pointer flex items-center justify-center gap-1.5"
+                          onClick={()=>{
+                            openBugReporter({
+                              category: "CRASH",
+                              anonymousReason: currentUser ? null : "CRASH_BEFORE_AUTH",
+                            });
+                          }}
+                        >
+                          <Bug size={14} /> Laporkan Masalah Ini
                         </button>
                       </div>
                     </div>
@@ -4729,6 +4858,34 @@ export default function App(){
                 />
               </div>
 
+              {/* Preset Color (Phase H) */}
+              <div>
+                <label className="text-xs font-medium text-text-secondary">Warna Preset</label>
+                <div className="mt-1.5 flex items-center gap-2 flex-wrap" role="radiogroup" aria-label="Warna preset">
+                  {PRESET_COLOR_TOKENS.map(token => {
+                    const style = PRESET_COLOR_STYLES[token];
+                    const selected = presetColorInput === token;
+                    return (
+                      <button
+                        key={token}
+                        type="button"
+                        role="radio"
+                        aria-checked={selected}
+                        title={style.label}
+                        onClick={() => setPresetColorInput(token)}
+                        onKeyDown={e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setPresetColorInput(token); } }}
+                        className={`w-7 h-7 rounded-full flex items-center justify-center transition-all focus:outline-none ${
+                          selected ? "ring-2 ring-accent ring-offset-2 ring-offset-bg scale-110" : "hover:scale-110 opacity-80 hover:opacity-100"
+                        }`}
+                        style={{ backgroundColor: style.dot }}
+                      >
+                        {selected && <CheckCircle2 size={13} className="text-black/70" />}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
               {/* Tab yang Sedang Terbuka (PRO Feature) */}
               {tabs.length > 0 && (
                 <div className="space-y-2">
@@ -5259,6 +5416,16 @@ export default function App(){
         onExtensionsChanged={refreshExtensions}
         isPro={isPro}
       />
+
+      {/* 7b. Bug Reporter Modal (Phase J) */}
+      {showBugReporter && (
+        <BugReportModal
+          onClose={() => setShowBugReporter(false)}
+          currentUser={currentUser}
+          initialCategory={bugInitialCategory}
+          defaultAnonymousReason={bugAnonReason}
+        />
+      )}
 
       {/* 8. Floating Feedback & Rating Toast / Mini Card on Dashboard (Phase 15) */}
       {view === "dashboard" && showFeedbackCard && (

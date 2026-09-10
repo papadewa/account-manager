@@ -67,6 +67,9 @@ import { PostgresPortalService } from "./db/services/postgresPortalService.js";
 import { PostgresWebSessionService } from "./db/services/postgresWebSessionService.js";
 import { createPostgresApiV1Routes } from "./db/routes/postgresRoutes.js";
 import { resolvePublicLanguage, trustedCountryFromRequest } from "./localization/publicLanguage.js";
+import { bugBodyParser, bugBodyError, createBugRoutes } from "./routes/bugs.routes.js";
+import { BugReportRepository } from "./repositories/bugReportRepository.js";
+import { BugReportService } from "./services/bugReportService.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -278,12 +281,12 @@ export function createApp(options: CreateAppOptions): Express {
     if (process.env.NODE_ENV === "production") {
       res.setHeader("Strict-Transport-Security", "max-age=31536000");
     }
-    if (/^\/(?:account(?:\/|$)|admin(?:\/|$)|api(?:\/|$))/.test(req.path)) {
+    if (/^\/(?:account(?:\/|$)|atur(?:\/|$)|api(?:\/|$))/.test(req.path)) {
       res.setHeader("X-Robots-Tag", "noindex, nofollow");
     } else if (req.path === "/login") {
       res.setHeader("X-Robots-Tag", "noindex, follow");
     }
-    if (/^\/admin(?:\/|$)/.test(req.path)) {
+    if (/^\/atur(?:\/|$)/.test(req.path)) {
       const nonce = randomBytes(18).toString("base64url");
       res.locals.adminCspNonce = nonce;
       res.setHeader("Content-Security-Policy", [
@@ -332,6 +335,7 @@ export function createApp(options: CreateAppOptions): Express {
     allowedHeaders: ["Content-Type", "Authorization", "X-Device-Id", "X-App-Version", "X-CSRF-Token"],
   }));
 
+  app.use(["/api/v1/bugs", "/api/v1/admin/bugs"], bugBodyParser, bugBodyError);
   app.use(express.json({ limit: "1mb" }));
 
   // General rate limiter
@@ -353,7 +357,7 @@ export function createApp(options: CreateAppOptions): Express {
   app.get("/robots.txt", (req: Request, res: Response) => {
     const origin = requestPublicOrigin(req);
     res.type("text/plain").setHeader("Cache-Control", "public, max-age=3600");
-    res.send(["User-agent: *", "Allow: /", "Disallow: /account/", "Disallow: /admin/", "Disallow: /api/", `Sitemap: ${origin}/sitemap.xml`, ""].join("\n"));
+    res.send(["User-agent: *", "Allow: /", "Disallow: /account/", "Disallow: /atur/", "Disallow: /api/", `Sitemap: ${origin}/sitemap.xml`, ""].join("\n"));
   });
 
   app.get("/sitemap.xml", (req: Request, res: Response) => {
@@ -363,7 +367,9 @@ export function createApp(options: CreateAppOptions): Express {
     res.send(`<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${urls}</urlset>`);
   });
 
-  // Browser-based Web Admin Dashboard Static Hosting (/admin)
+  // Browser-based Web Admin Dashboard Static Hosting (/atur).
+  // The legacy public path /admin is retired and returns 404 (no redirect,
+  // so the replacement route is never disclosed through the old path).
   const adminCandidates = [
     path.resolve(__dirname, "../../admin"),
     path.resolve(process.cwd(), "web/admin"),
@@ -372,9 +378,9 @@ export function createApp(options: CreateAppOptions): Express {
   const adminStaticDir = adminCandidates.find(d => fs.existsSync(d)) || path.resolve(process.cwd(), "web/admin");
   const adminIndexPath = path.join(adminStaticDir, "index.html");
   const adminIndexTemplate = fs.existsSync(adminIndexPath) ? fs.readFileSync(adminIndexPath, "utf8") : null;
-  app.get("/admin/index.html", (_req: Request, res: Response) => res.redirect(308, "/admin/"));
-  app.use("/admin", express.static(adminStaticDir, { index: false }));
-  app.get(/^\/admin(?:\/.*)?$/, (req: Request, res: Response, next: NextFunction) => {
+  app.get("/atur/index.html", (_req: Request, res: Response) => res.redirect(308, "/atur/"));
+  app.use("/atur", express.static(adminStaticDir, { index: false }));
+  app.get(/^\/atur(?:\/.*)?$/, (req: Request, res: Response, next: NextFunction) => {
     if (adminIndexTemplate) {
       const nonce = String(res.locals.adminCspNonce || "");
       res.type("html").setHeader("Cache-Control", "no-store");
@@ -382,6 +388,10 @@ export function createApp(options: CreateAppOptions): Express {
     } else {
       next();
     }
+  });
+  // Retired public admin path: 404 without revealing the replacement route.
+  app.get(/^\/admin(?:\/.*)?$/, (req: Request, _res: Response, next: NextFunction) => {
+    next(new AppError(404, "ROUTE_NOT_FOUND", `Endpoint ${req.method} ${req.originalUrl} not found.`));
   });
 
   // API v1 Routes
@@ -391,9 +401,10 @@ export function createApp(options: CreateAppOptions): Express {
   } else {
     const { db, userRepo, planRepo, licenseRepo, deviceRepo, versionRepo, auditRepo, commerceRepo, notificationRepo, webSessionRepo, webOAuthStateRepo, deviceService, portalService, licenseClaimService, feedbackRepo } = app.locals._sqliteServices;
     const apiV1 = express.Router();
+    apiV1.use("/bugs", createBugRoutes(new BugReportService(new BugReportRepository(db), deviceRepo)));
     apiV1.use("/health", createHealthRoutes());
     apiV1.use("/auth", createAuthRoutes(userRepo));
-    apiV1.use("/web-auth", createWebAuthRoutes(db, userRepo, webSessionRepo, webOAuthStateRepo, options.googleWebAuthProvider));
+    apiV1.use("/web-auth", createWebAuthRoutes(db, userRepo, webSessionRepo, webOAuthStateRepo, options.googleWebAuthProvider, auditRepo));
     apiV1.use("/portal", createPortalRoutes(userRepo, webSessionRepo, portalService, deviceService, licenseClaimService));
     apiV1.use("/public", createPublicRoutes(portalService, new CommercePricingService(db), feedbackRepo));
     apiV1.use("/feedback", createFeedbackRoutes(feedbackRepo));
@@ -430,7 +441,7 @@ export function createApp(options: CreateAppOptions): Express {
         }
       },
     }));
-    app.get(/^\/(?!api(?:\/|$)|admin(?:\/|$)).*/, (req: Request, res: Response) => {
+    app.get(/^\/(?!api(?:\/|$)|atur(?:\/|$)).*/, (req: Request, res: Response) => {
       const normalized = normalizePublicPath(req.path);
       if (req.path !== normalized && PUBLIC_SEO[normalized]) {
         const queryIndex = req.originalUrl.indexOf("?");

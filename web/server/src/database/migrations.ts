@@ -1,4 +1,5 @@
 import Database from "better-sqlite3";
+import { bugReportsMigrationSql } from "./013_bug_reports.js";
 import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
@@ -582,6 +583,14 @@ export function runMigrations(db: Database.Database): { applied: string[]; total
     applied.push(migration012Name);
   }
 
+  const migration013Name = "013_bug_reports";
+  if (!appliedSet.has(migration013Name)) {
+    db.transaction(() => {
+      db.exec(bugReportsMigrationSql);
+      db.prepare("INSERT INTO migrations (name, applied_at) VALUES (?, ?)").run(migration013Name, Date.now());
+    }).immediate();
+    applied.push(migration013Name);
+  }
   return { applied, total: appliedSet.size + applied.length };
 }
 
@@ -628,6 +637,7 @@ export function seedDefaultPlans(db: Database.Database): void {
 
 export function rollbackAll(db: Database.Database): void {
   const tables = [
+    "bug_reports",
     "feedbacks",
     "commerce_product_prices",
     "license_allocations",

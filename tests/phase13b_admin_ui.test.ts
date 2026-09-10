@@ -29,13 +29,32 @@ describe("Phase 13B — admin inventory UI security contract", () => {
     expect(source).toContain("external storefront removal may still be required");
   });
 
+  it("Phase D separates Admin and User accounts into two sections with global search/filter", () => {
+    expect(source).toContain('id="admin-accounts-section"');
+    expect(source).toContain('id="user-accounts-section"');
+    expect(source).toContain('id="admin-table-body"');
+    expect(source).toContain('id="users-table-body"');
+    expect(source).toContain('id="admin-accounts-count"');
+    expect(source).toContain('id="user-accounts-count"');
+    // one global search + one global status filter (no per-section duplicates)
+    expect(source.match(/id="user-search"/g)).toHaveLength(1);
+    expect(source.match(/id="user-status-filter"/g)).toHaveLength(1);
+    // single list request grouped client-side by role
+    expect(source).toContain("u.role === \"ADMIN\"");
+    // admin rows render protected state only; user rows keep Suspend/Restore/promote
+    expect(source).toContain("Admin dilindungi");
+    expect(source).toContain("No admin accounts match");
+    expect(source).toContain("No user accounts match");
+  });
+
   it("keeps both served admin copies synchronized", () => {
     const served = fs.readFileSync(path.join(process.cwd(), "web", "server", "src", "public", "admin", "index.html"), "utf8");
     expect(served).toBe(source);
   });
 
   it("uses the server-owned Google OAuth flow for admin login", () => {
-    expect(source).toContain('/api/v1/web-auth/google/start?return_to=%2Fadmin%2F');
+    expect(source).toContain('/api/v1/web-auth/google/start?return_to=%2Fatur%2F');
+    expect(source).not.toContain('%2Fadmin%2F');
     expect(source).toContain('/api/v1/web-auth/admin-token');
     expect(source).not.toContain('window.location.origin + "/callback"');
   });

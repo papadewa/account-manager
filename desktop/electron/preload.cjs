@@ -50,6 +50,7 @@ contextBridge.exposeInMainWorld("api", {
   tabsSwitch: (tabId, bounds) => ipcRenderer.invoke("tabs:switch", tabId, bounds),
   tabsClose: (tabId) => ipcRenderer.invoke("tabs:close", tabId),
   tabsCloseOthers: (keepId) => ipcRenderer.invoke("tabs:closeOthers", keepId),
+  tabsCloseByPreset: (presetId) => ipcRenderer.invoke("tabs:closeByPreset", presetId),
   tabsDuplicate: (tabId, bounds) => ipcRenderer.invoke("tabs:duplicate", tabId, bounds),
   tabsReload: (tabId, bounds) => ipcRenderer.invoke("tabs:reload", tabId, bounds),
   tabsNavigate: (tabId, url) => ipcRenderer.invoke("tabs:navigate", tabId, url),
@@ -105,7 +106,7 @@ contextBridge.exposeInMainWorld("api", {
   // Presets (Phase 8.5)
   presetList: () => ipcRenderer.invoke("preset:list"),
   presetGet: (id) => ipcRenderer.invoke("preset:get", id),
-  presetCreate: (name, items) => ipcRenderer.invoke("preset:create", name, items),
+  presetCreate: (name, items, color) => ipcRenderer.invoke("preset:create", name, items, color),
   presetUpdate: (id, patch) => ipcRenderer.invoke("preset:update", id, patch),
   presetDelete: (id) => ipcRenderer.invoke("preset:delete", id),
   presetAddItems: (presetId, items) => ipcRenderer.invoke("preset:addItems", presetId, items),
@@ -130,5 +131,9 @@ contextBridge.exposeInMainWorld("api", {
   extensionsSelectFolder: () => ipcRenderer.invoke("extensions:selectFolder"),
   // Feedback & In-App Rating (Phase 15)
   feedbackSubmit: (payload) => ipcRenderer.invoke("feedback:submit", payload),
+  // Bug Reporter (Phase J) — minimal surface: preview, submit, sanitized error forward
+  bugGetDiagnostics: () => ipcRenderer.invoke("bug:getDiagnostics"),
+  bugSubmitReport: (fields) => ipcRenderer.invoke("bug:submitReport", fields),
+  bugRecordError: (evt) => ipcRenderer.invoke("bug:recordError", evt),
 });
 console.log("[preload.cjs] api exposed, groupPreview exists:", typeof require("electron").ipcRenderer !== "undefined");

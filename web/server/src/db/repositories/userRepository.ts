@@ -1,6 +1,23 @@
 import type { UserEntity, UserRole, UserStatus } from "../../../../../shared/api-types.js";
 import { type SqlClient, toTimestamp, fromTimestamp } from "../postgres.js";
 
+// Phase D (R5): shared bounds for user list pagination (mirrors the
+// SQLite repository so both engines behave identically).
+export const USER_LIST_DEFAULT_LIMIT = 50;
+export const USER_LIST_MAX_LIMIT = 100;
+
+export function clampUserListLimit(value: unknown): number {
+  const parsed = typeof value === "number" ? value : parseInt(String(value ?? ""), 10);
+  if (!Number.isFinite(parsed) || parsed < 1) return USER_LIST_DEFAULT_LIMIT;
+  return Math.min(Math.floor(parsed), USER_LIST_MAX_LIMIT);
+}
+
+export function clampUserListOffset(value: unknown): number {
+  const parsed = typeof value === "number" ? value : parseInt(String(value ?? ""), 10);
+  if (!Number.isFinite(parsed) || parsed < 0) return 0;
+  return Math.floor(parsed);
+}
+
 function toUserEntity(row: Record<string, any>): UserEntity {
   return {
     id: row.id,
@@ -154,9 +171,12 @@ export class PostgresUserRepository {
       params.push(filters.role);
     }
     if (filters.search) {
-      whereClauses.push(`(email ILIKE $${paramIndex} OR display_name ILIKE $${paramIndex} OR id ILIKE $${paramIndex})`);
+      // Phase D (R5): literal search — cap length, escape LIKE wildcards.
+      // Mirrors the SQLite repository so both engines behave identically.
+      const raw = filters.search.trim().slice(0, 200).replace(/[\\%_]/g, ch => `\\${ch}`);
+      whereClauses.push(`(email ILIKE $${paramIndex} ESCAPE '\\' OR display_name ILIKE $${paramIndex} ESCAPE '\\' OR id ILIKE $${paramIndex} ESCAPE '\\')`);
       paramIndex++;
-      params.push(`%${filters.search.trim()}%`);
+      params.push(`%${raw}%`);
     }
 
     const whereSql = whereClauses.length > 0 ? "WHERE " + whereClauses.join(" AND ") : "";
@@ -164,8 +184,8 @@ export class PostgresUserRepository {
     const countRes = await client.query(`SELECT COUNT(*)::integer as total FROM users ${whereSql}`, params);
     const total = countRes.rows[0]?.total || 0;
 
-    const limit = filters.limit ?? 50;
-    const offset = filters.offset ?? 0;
+    const limit = clampUserListLimit(filters.limit);
+    const offset = clampUserListOffset(filters.offset);
 
     const listParams = [...params, limit, offset];
     const limitOffsetSql = `LIMIT $${paramIndex++} OFFSET $${paramIndex++}`;

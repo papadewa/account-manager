@@ -125,7 +125,7 @@ describe("Phase 14B production network and authentication boundary", () => {
     const db = new Database(":memory:");
     const { server, origin } = await listen(createApp({ db }));
     try {
-      const response = await fetch(`${origin}/admin`);
+      const response = await fetch(`${origin}/atur`);
       const html = await response.text();
       const csp = response.headers.get("content-security-policy") || "";
       const nonce = csp.match(/script-src 'self' 'nonce-([^']+)'/)?.[1];

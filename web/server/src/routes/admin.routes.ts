@@ -17,7 +17,11 @@ import { createRateLimiter } from "../middleware/rateLimiter.js";
 import { authenticateToken, requireAdmin } from "../middleware/auth.js";
 import { AppError } from "../middleware/errorHandler.js";
 import { safeAdminLicenseDto } from "../security/licenseCredentialDto.js";
+import { safeAdminUserListDto } from "../security/adminUserDto.js";
 import { revealLicenseCredential } from "../services/licenseCredentialRecoveryService.js";
+import { createAdminBugRoutes } from "./bugs.routes.js";
+import { BugReportService } from "../services/bugReportService.js";
+import { BugReportRepository } from "../repositories/bugReportRepository.js";
 import { 
   ApiSuccessResponse, 
   AdminOverviewStats, 
@@ -53,10 +57,20 @@ export function createAdminRoutes(
     message: "Too many license reveal requests. Please wait before trying again.",
     keyGenerator: req => req.user?.id || req.ip || "unknown_admin",
   });
+  // Phase D (R4): dedicated limiter for sensitive user mutations (promote /
+  // suspend / restore). 30/min per admin matches the inventory-mutation budget
+  // and never gates normal GET/list/search traffic.
+  const userMutationLimiter = createRateLimiter({
+    windowMs: 60 * 1000,
+    maxRequests: 30,
+    message: "Too many user changes. Please wait before trying again.",
+    keyGenerator: req => req.user?.id || req.ip || "unknown_admin",
+  });
 
   // All admin routes require valid authentication token and ADMIN role
   router.use(authenticateToken);
   router.use(requireAdmin);
+  router.use("/bugs", createAdminBugRoutes(new BugReportService(new BugReportRepository(db, auditRepo), deviceRepo), inventoryMutationLimiter));
 
   const pricing = new CommercePricingService(db);
   router.get("/commerce/pricing", (_req, res) => {
@@ -182,9 +196,10 @@ export function createAdminRoutes(
         offset: offset ? parseInt(String(offset), 10) : 0,
       });
 
-      const response: ApiSuccessResponse<typeof result> = {
+      // Phase D (R3): minimized list DTO — no provider identifiers.
+      const response: ApiSuccessResponse<{ users: ReturnType<typeof safeAdminUserListDto>[]; total: number }> = {
         success: true,
-        data: result,
+        data: { users: result.users.map(safeAdminUserListDto), total: result.total },
       };
       res.json(response);
     } catch (err) {
@@ -229,7 +244,7 @@ export function createAdminRoutes(
     }
   });
 
-  router.patch("/users/:id/role", (req: Request, res: Response, next: NextFunction) => {
+  router.patch("/users/:id/role", userMutationLimiter, (req: Request, res: Response, next: NextFunction) => {
     try {
       const user = userRepo.findById(String(req.params.id));
       if (!user) {
@@ -256,11 +271,17 @@ export function createAdminRoutes(
     }
   });
 
-  router.post("/users/:id/suspend", (req: Request, res: Response, next: NextFunction) => {
+  router.post("/users/:id/suspend", userMutationLimiter, (req: Request, res: Response, next: NextFunction) => {
     try {
       const user = userRepo.findById(String(req.params.id));
       if (!user) {
         throw new AppError(404, "USER_NOT_FOUND", "User not found.");
+      }
+      // Phase D (R1): HARD BLOCK — no admin (self or fellow) can be suspended
+      // through User Management. Restore-to-ACTIVE stays available so a
+      // historical suspended admin record remains recoverable.
+      if (user.role === "ADMIN") {
+        throw new AppError(403, "ADMIN_SUSPEND_PROTECTED", "Admin accounts cannot be suspended through User Management.");
       }
 
       db.transaction(() => {
@@ -291,7 +312,7 @@ export function createAdminRoutes(
     }
   });
 
-  router.post("/users/:id/restore", (req: Request, res: Response, next: NextFunction) => {
+  router.post("/users/:id/restore", userMutationLimiter, (req: Request, res: Response, next: NextFunction) => {
     try {
       const user = userRepo.findById(String(req.params.id));
       if (!user) {

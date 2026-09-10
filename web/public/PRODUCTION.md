@@ -6,9 +6,9 @@ The public website, user portal, and API are designed for one HTTPS origin:
 Reverse proxy / TLS termination
   -> Express
      /                 public React application
-     /account/*        authenticated portal shell
-     /api/v1/*         API
-     /admin/*          independent admin application
+      /account/*        authenticated portal shell
+      /api/v1/*         API
+      /atur/*           independent admin application (legacy /admin/* returns 404)
 ```
 
 ## Required production configuration
@@ -44,9 +44,9 @@ catalog.
 - Admin JavaScript is authorized with a per-response CSP nonce; inline event
   handlers are prohibited. Inline style attributes remain temporarily allowed.
 - Public plan/release metadata uses short revalidation windows.
-- `/account/*`, `/admin/*`, `/api/*`, and `/login` are excluded from indexing
+- `/account/*`, `/atur/*`, `/api/*`, and `/login` are excluded from indexing
   through response headers and page metadata. Authentication remains the real
-  access-control boundary.
+  access-control boundary. The retired `/admin/*` path returns 404.
 
 HSTS is intentionally limited to the configured host. Subdomain and preload
 directives should be considered only after ownership of every subdomain is

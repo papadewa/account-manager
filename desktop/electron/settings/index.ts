@@ -15,6 +15,7 @@ export interface AppSettings {
   lastDownloadLocation?: string;
   sleepingTabsEnabled?: boolean;
   sleepingTabTimeoutMinutes?: number;
+  browserChromeCollapsed?: boolean;
 }
 
 const defaults: AppSettings = {
@@ -29,6 +30,7 @@ const defaults: AppSettings = {
   lastDownloadLocation: "",
   sleepingTabsEnabled: true,
   sleepingTabTimeoutMinutes: 30,
+  browserChromeCollapsed: false,
 };
 
 function settingsPath(){
@@ -92,6 +94,10 @@ function validateSettings(s:any): AppSettings {
       throw new Error("Invalid settings: sleepingTabTimeoutMinutes must be a positive number");
     }
     out.sleepingTabTimeoutMinutes = Math.max(5, Math.min(1440, Math.round(s.sleepingTabTimeoutMinutes)));
+  }
+  if(s.browserChromeCollapsed !== undefined){
+    if(typeof s.browserChromeCollapsed !== "boolean") throw new Error("Invalid settings: browserChromeCollapsed must be boolean");
+    out.browserChromeCollapsed = s.browserChromeCollapsed;
   }
   // whitelist only — strip unknown keys prevents prototype pollution
   return out;

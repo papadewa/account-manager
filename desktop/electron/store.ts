@@ -5,6 +5,20 @@ import { createRequire } from "node:module";
 const require = createRequire(import.meta.url);
 import { getDatabaseDir, getDataRoot, getProfilesDir, getIconsDir, getBackupsDir } from "./portable.js";
 import { evaluateResourceEntitlement, EntitlementLimits } from "../../shared/api-types.js";
+import { isPresetColorToken, resolvePresetColor, type PresetColorToken } from "../../shared/presetColor.js";
+export type { PresetColorToken };
+export { resolvePresetColor };
+
+function assertPresetColor(color: unknown): PresetColorToken {
+  if (!isPresetColorToken(color)) throw new Error("Invalid preset color");
+  return color;
+}
+
+/** Effective display color for a preset (stored token or deterministic default). Never throws. */
+export function getPresetEffectiveColor(preset: { id: string; color?: unknown } | null | undefined): PresetColorToken {
+  if (!preset || typeof preset.id !== "string") return resolvePresetColor(undefined, "");
+  return resolvePresetColor(preset.color, preset.id);
+}
 
 let db: any = null;
 let useSqlite = false;
@@ -47,6 +61,8 @@ export interface Preset {
   items: PresetItem[];
   createdAt: number;
   updatedAt: number;
+  /** Optional palette token (Phase H). Absent on legacy records — resolved via effective color. */
+  color?: PresetColorToken;
 }
 
 export interface ProfileIdConflict {
@@ -525,10 +541,13 @@ export const store = {
     return j.presets.find(p => p.id === id) || null;
   },
 
-  createPreset(name: string, items: { id?: string; groupId: string; accountId: string; url?: string }[] = [], options?: { maxPresets?: number | null }): Preset {
+  createPreset(name: string, items: { id?: string; groupId: string; accountId: string; url?: string }[] = [], options?: { maxPresets?: number | null; color?: unknown }): Preset {
     ensureDb();
     const trimmedName = (name || "").trim();
     if (!trimmedName) throw new Error("Preset name cannot be empty");
+    // Phase H8: allowlist validation — invalid colors are rejected, never persisted.
+    let color: PresetColorToken | undefined;
+    if (options?.color !== undefined) color = assertPresetColor(options.color);
 
     const j = ensureJsonDb();
     if (options?.maxPresets !== undefined && options?.maxPresets !== null) {
@@ -577,6 +596,7 @@ export const store = {
       items: validItems,
       createdAt: now,
       updatedAt: now,
+      ...(color ? { color } : {}),
     };
 
     if (!j.presets) j.presets = [];
@@ -585,7 +605,7 @@ export const store = {
     return preset;
   },
 
-  updatePreset(id: string, patch: { name?: string; items?: { id?: string; groupId: string; accountId: string; url?: string }[] }): Preset {
+  updatePreset(id: string, patch: { name?: string; items?: { id?: string; groupId: string; accountId: string; url?: string }[]; color?: unknown }): Preset {
     ensureDb();
     const j = ensureJsonDb();
     const i = j.presets.findIndex(p => p.id === id);
@@ -598,6 +618,10 @@ export const store = {
       const trimmed = patch.name.trim();
       if (!trimmed) throw new Error("Preset name cannot be empty");
       preset.name = trimmed;
+    }
+
+    if (patch.color !== undefined) {
+      preset.color = assertPresetColor(patch.color);
     }
 
     if (patch.items !== undefined) {

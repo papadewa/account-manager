@@ -11,6 +11,7 @@ export interface StoredSession {
   token: string;
   user: UserEntity;
   saved_at: number;
+  web_token?: string;
 }
 
 export class AuthService {
@@ -59,12 +60,62 @@ export class AuthService {
     return null;
   }
 
-  saveSessionToDisk(token: string, user: UserEntity): StoredSession {
+  async syncWebCookie(webToken?: string): Promise<boolean> {
+    const tokenToUse = webToken || this.currentSession?.web_token;
+    if (!tokenToUse) {
+      if (this.currentSession?.token) {
+        try {
+          const res = await apiClient.requestDesktopSSO();
+          if (res?.webToken) {
+            return this.syncWebCookie(res.webToken);
+          }
+        } catch (err: any) {
+          console.warn("[authService] desktop-sso exchange failed:", err?.message);
+        }
+      }
+      return false;
+    }
+
+    try {
+      const { session } = await import("electron");
+      await session.defaultSession.cookies.set({
+        url: "https://accountmanager.my.id",
+        name: "__Host-am_session",
+        value: tokenToUse,
+        secure: true,
+        httpOnly: true,
+        sameSite: "lax",
+        path: "/",
+      });
+      if (this.currentSession && !this.currentSession.web_token) {
+        this.currentSession.web_token = tokenToUse;
+        this.saveSessionToDisk(this.currentSession.token, this.currentSession.user, tokenToUse);
+      }
+      console.log("[authService] synced __Host-am_session cookie for embedded web portal");
+      return true;
+    } catch (e: any) {
+      console.warn("[authService] failed to sync web cookie:", e?.message);
+      return false;
+    }
+  }
+
+  async clearWebCookie(): Promise<void> {
+    try {
+      const { session } = await import("electron");
+      await session.defaultSession.cookies.remove("https://accountmanager.my.id", "__Host-am_session");
+      console.log("[authService] cleared __Host-am_session cookie");
+    } catch (e: any) {
+      console.warn("[authService] failed to clear web cookie:", e?.message);
+    }
+  }
+
+  saveSessionToDisk(token: string, user: UserEntity, webToken?: string): StoredSession {
     this.hasLoadedFromDisk = true;
     const session: StoredSession = {
       token,
       user,
       saved_at: Date.now(),
+      web_token: webToken || this.currentSession?.web_token,
     };
 
     try {
@@ -79,6 +130,7 @@ export class AuthService {
 
     this.currentSession = session;
     apiClient.setAuthenticatedSession(token, user.id);
+    void this.syncWebCookie(session.web_token);
     return session;
   }
 
@@ -105,13 +157,15 @@ export class AuthService {
       // Validate session with online platform
       const user = await apiClient.fetchCurrentUser();
       if (user) {
-        this.saveSessionToDisk(saved.token, user);
+        this.saveSessionToDisk(saved.token, user, saved.web_token);
+        void this.syncWebCookie(saved.web_token);
         return user;
       }
     } catch (err) {
       // A genuine transport outage may retain the saved local session. Any
       // server response (especially 401/403) is authoritative and logs out.
       if (err instanceof ApiClientError && err.kind === "transport" && saved.user) {
+        void this.syncWebCookie(saved.web_token);
         return saved.user;
       }
       this.logout();
@@ -123,6 +177,7 @@ export class AuthService {
     this.currentSession = null;
     apiClient.clearCachedEntitlement();
     apiClient.clearAuthenticatedSession();
+    void this.clearWebCookie();
     try {
       const p = this.getSessionPath();
       if (fs.existsSync(p)) {
@@ -181,6 +236,8 @@ export class AuthService {
             return;
           }
 
+          const returnedWebToken = urlObj.searchParams.get("web_token");
+
           if (!returnedToken && !returnedCode) {
             res.writeHead(400, { "Content-Type": "text/html" });
             res.end(this.renderAuthResultHtml("Missing Authentication Data", "Neither session token nor authorization code returned.", false));
@@ -208,7 +265,7 @@ export class AuthService {
             sessionToken = authResult.token;
           }
 
-          this.saveSessionToDisk(sessionToken, authenticatedUser);
+          this.saveSessionToDisk(sessionToken, authenticatedUser, returnedWebToken || undefined);
 
           res.writeHead(200, { "Content-Type": "text/html" });
           res.end(this.renderAuthResultHtml("Login Successful!", `Welcome, ${authenticatedUser.display_name}. You can close this tab and return to Account Manager.`, true));

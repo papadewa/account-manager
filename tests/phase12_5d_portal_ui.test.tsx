@@ -70,8 +70,12 @@ afterEach(async () => {
 });
 
 describe("Phase 12.5D — public routes", () => {
-  it("renders the home route", async () => expect((await renderAt("/", unauth)).textContent).toContain("Terlalu banyak akun."));
-  it("renders the features route", async () => expect((await renderAt("/features", unauth)).textContent).toContain("Banyak akun, tetap rapi"));
+  it("renders the home route", async () => {
+    const text = (await renderAt("/", unauth)).textContent;
+    expect(text).toContain("Banyak akun.");
+    expect(text).toContain("Tak perlu bolak-balik login.");
+  });
+  it("renders the features route", async () => expect((await renderAt("/features", unauth)).textContent).toContain("Dari cari akun, menjadi siap bekerja."));
   it("renders the login route", async () => expect((await renderAt("/login", unauth)).textContent).toContain("Continue with Google"));
   it("renders a controlled login error", async () => expect((await renderAt("/login?auth_error=oauth_state_invalid", unauth)).textContent).toContain("Permintaan login tidak valid"));
   it("renders FREE and PRO plans from the public API", async () => {
@@ -109,7 +113,15 @@ describe("Phase 12.5D — auth and route protection", () => {
     const authSource = [read("web/public/src/api/client.ts"), read("web/public/src/app/AuthContext.tsx")].join("\n");
     expect(authSource).not.toMatch(/localStorage\.(?:setItem|getItem)/);
   });
-  it("never stores auth in sessionStorage", () => expect(source()).not.toMatch(/sessionStorage\.(?:setItem|getItem)/));
+  it("never stores auth in sessionStorage", () => {
+    const authSource = [read("web/public/src/api/client.ts"), read("web/public/src/app/AuthContext.tsx")].join("\n");
+    expect(authSource).not.toMatch(/sessionStorage\.(?:setItem|getItem)/);
+  });
+  it("uses sessionStorage only for the non-auth desktop-embed flag", () => {
+    const usages = [...source().matchAll(/sessionStorage\.(?:setItem|getItem)\(([^)]*)\)/g)].map(match => match[1]);
+    expect(usages.length).toBeGreaterThan(0);
+    for (const argument of usages) expect(argument).toContain("am_embedded");
+  });
   it("never uses Bearer auth for the portal", () => expect(source()).not.toMatch(/Authorization["']?\s*:\s*[`"']Bearer/i));
   it("keeps CSRF only in React memory", () => { const text = read("web/public/src/app/AuthContext.tsx"); expect(text).toContain("useState<string | null>"); expect(text).not.toContain("document.cookie"); });
   it("adds noindex metadata to portal screens", () => ["OverviewPage", "LicensePage", "DevicesPage", "DownloadsPage", "SuspendedPage"].forEach(file => expect(read(`web/public/src/pages/portal/${file}.tsx`)).toMatch(/usePageMeta\([^;]+true\)/s)));

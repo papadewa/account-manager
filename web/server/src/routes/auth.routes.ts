@@ -47,6 +47,7 @@ export function createAuthRoutes(userRepo: UserRepository): Router {
       auth_endpoint: string;
       scopes: string[];
       is_configured: boolean;
+      dev_login_enabled: boolean;
     }> = {
       success: true,
       data: {
@@ -54,6 +55,7 @@ export function createAuthRoutes(userRepo: UserRepository): Router {
         auth_endpoint: "https://accounts.google.com/o/oauth2/v2/auth",
         scopes: ["openid", "email", "profile"],
         is_configured: Boolean(clientId && clientId !== "your_google_client_id_here"),
+        dev_login_enabled: process.env.NODE_ENV !== "production",
       },
     };
     res.json(response);

@@ -406,6 +406,136 @@ describe("Phase 12.5B — Web Auth + Portal Security Gate", () => {
     }
   });
 
+  describe("Phase C — Admin authentication audit events", () => {
+    function auditRows(action: string): any[] {
+      return db.prepare("SELECT * FROM audit_logs WHERE action = ?").all(action) as any[];
+    }
+
+    function auditMetadata(row: any): any {
+      return row.metadata ? JSON.parse(row.metadata) : null;
+    }
+
+    function expectSecretFree(row: any): void {
+      const raw = `${row.metadata || ""}`;
+      for (const token of ["access_token", "id_token", "authorization_code", "code_verifier", "oauth_state", "cookie", "session_token", "jwt", "client_secret"]) {
+        expect(raw.toLowerCase()).not.toContain(token);
+      }
+    }
+
+    async function callbackLogin(appBaseUrl: string): Promise<{ location: string | null; cookie: string }> {
+      const start = await fetch(`${appBaseUrl}/web-auth/google/start`, { redirect: "manual" });
+      const state = new URL(start.headers.get("location")!).searchParams.get("state")!;
+      const callback = await fetch(`${appBaseUrl}/web-auth/google/callback?code=valid-code&state=${encodeURIComponent(state)}`, { redirect: "manual" });
+      const setCookie = callback.headers.get("set-cookie");
+      return { location: callback.headers.get("location"), cookie: setCookie ? cookiePair(setCookie) : "" };
+    }
+
+    function seedGoogleUser(id: string, role: "USER" | "ADMIN", status: "ACTIVE" | "SUSPENDED" = "ACTIVE") {
+      return users.create({
+        id,
+        provider: "google",
+        provider_user_id: "google-web-subject",
+        email: `${id}@test.invalid`,
+        display_name: "Seeded OAuth User",
+        avatar_url: null,
+        role,
+        status,
+        last_login_at: Date.now(),
+      });
+    }
+
+    it("records ADMIN_LOGIN_SUCCESS once for an admin OAuth login without secret material", async () => {
+      seedGoogleUser("usr_audit_admin", "ADMIN");
+      const { server, baseUrl } = await listen(createApp({ db, googleWebAuthProvider: fakeGoogleProvider }));
+      try {
+        const { location } = await callbackLogin(baseUrl);
+        expect(location).toBe("/account");
+        const rows = auditRows("ADMIN_LOGIN_SUCCESS");
+        expect(rows).toHaveLength(1);
+        expect(rows[0].admin_user_id).toBe("usr_audit_admin");
+        expect(rows[0].target_id).toBe("usr_audit_admin");
+        expect(auditMetadata(rows[0]).method).toBe("google_oauth");
+        expectSecretFree(rows[0]);
+        expect(users.findById("usr_audit_admin")!.role).toBe("ADMIN");
+      } finally {
+        server.close();
+      }
+    });
+
+    it("does not record ADMIN_LOGIN_SUCCESS for ordinary user logins", async () => {
+      seedGoogleUser("usr_audit_user", "USER");
+      const { server, baseUrl } = await listen(createApp({ db, googleWebAuthProvider: fakeGoogleProvider }));
+      try {
+        const { location } = await callbackLogin(baseUrl);
+        expect(location).toBe("/account");
+        expect(auditRows("ADMIN_LOGIN_SUCCESS")).toHaveLength(0);
+        expect(auditRows("ADMIN_LOGIN_DENIED")).toHaveLength(0);
+      } finally {
+        server.close();
+      }
+    });
+
+    it("records ADMIN_LOGIN_DENIED for a suspended admin login", async () => {
+      seedGoogleUser("usr_audit_suspended", "ADMIN", "SUSPENDED");
+      const { server, baseUrl } = await listen(createApp({ db, googleWebAuthProvider: fakeGoogleProvider }));
+      try {
+        const { location } = await callbackLogin(baseUrl);
+        expect(location).toContain("auth_error=user_suspended");
+        const rows = auditRows("ADMIN_LOGIN_DENIED");
+        expect(rows).toHaveLength(1);
+        expect(auditMetadata(rows[0]).reason).toBe("USER_SUSPENDED");
+        expectSecretFree(rows[0]);
+      } finally {
+        server.close();
+      }
+    });
+
+    it("records ADMIN_LOGIN_DENIED when a non-admin requests the admin-token bootstrap", async () => {
+      const regular = createUser(users, "usr_audit_bridge_user", "USER");
+      const service = new WebSessionService(sessions, users);
+      const regularSession = service.issue(regular.id);
+      const { server, baseUrl } = await listen(createApp({ db }));
+      try {
+        const forbidden = await fetch(`${baseUrl}/web-auth/admin-token`, {
+          headers: { Cookie: `__Host-am_session=${regularSession.token}` },
+        });
+        expect(forbidden.status).toBe(403);
+        const rows = auditRows("ADMIN_LOGIN_DENIED");
+        expect(rows).toHaveLength(1);
+        expect(rows[0].admin_user_id).toBe(regular.id);
+        expect(auditMetadata(rows[0]).reason).toBe("NON_ADMIN_ROLE");
+      } finally {
+        server.close();
+      }
+    });
+
+    it("records ADMIN_LOGOUT on session revocation and skips anonymous probes", async () => {
+      const admin = createUser(users, "usr_audit_logout", "ADMIN");
+      const service = new WebSessionService(sessions, users);
+      const issued = service.issue(admin.id);
+      const csrf = service.rotateCsrf(issued.session.id);
+      const { server, baseUrl } = await listen(createApp({ db }));
+      try {
+        const anonymous = await fetch(`${baseUrl}/web-auth/logout`, { method: "POST" });
+        expect(anonymous.status).toBe(200);
+        expect(auditRows("ADMIN_LOGOUT")).toHaveLength(0);
+
+        const logout = await fetch(`${baseUrl}/web-auth/logout`, {
+          method: "POST",
+          headers: { Cookie: `__Host-am_session=${issued.token}`, "X-CSRF-Token": csrf },
+        });
+        expect(logout.status).toBe(200);
+        const rows = auditRows("ADMIN_LOGOUT");
+        expect(rows).toHaveLength(1);
+        expect(rows[0].admin_user_id).toBe(admin.id);
+        expect(rows[0].target_type).toBe("WEB_SESSION");
+        expectSecretFree(rows[0]);
+      } finally {
+        server.close();
+      }
+    });
+  });
+
   it("upgrades an older database without losing rows and is idempotent", () => {
     const legacy = new Database(":memory:");
     try {

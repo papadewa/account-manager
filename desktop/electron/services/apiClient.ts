@@ -364,25 +364,26 @@ export class ApiClient {
 
   private defaultAppVersion: string = "0.0.0";
 
-  private async fetchWithTimeout<T>(endpoint: string, options: RequestInit = {}): Promise<T> {
+  private async fetchWithTimeout<T>(endpoint: string, options: RequestInit & { skipAuth?: boolean } = {}): Promise<T> {
     const url = `${this.baseUrl}${endpoint.startsWith("/") ? endpoint : `/${endpoint}`}`;
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), this.timeoutMs);
+    const { skipAuth, ...fetchOptions } = options;
 
     const headers: Record<string, string> = {
       "Content-Type": "application/json",
       "X-Device-Id": this.getDeviceId(),
       "X-App-Version": this.defaultAppVersion,
-      ...(options.headers as Record<string, string> || {}),
+      ...((fetchOptions.headers as Record<string, string>) || {}),
     };
 
-    if (this.token) {
+    if (this.token && !skipAuth) {
       headers["Authorization"] = `Bearer ${this.token}`;
     }
 
     try {
       const res = await fetch(url, {
-        ...options,
+        ...fetchOptions,
         headers,
         signal: controller.signal,
       });
@@ -436,6 +437,16 @@ export class ApiClient {
   async fetchCurrentUser(): Promise<UserEntity | null> {
     if (!this.token) return null;
     return this.fetchWithTimeout<UserEntity>("/auth/me");
+  }
+
+  /**
+   * Exchange desktop token for a web session token (for embedded web hub SSO)
+   */
+  async requestDesktopSSO(): Promise<{ success: boolean; webToken: string } | null> {
+    if (!this.token) return null;
+    return this.fetchWithTimeout<{ success: boolean; webToken: string }>("/web-auth/desktop-sso", {
+      method: "POST",
+    });
   }
 
   /**
@@ -720,6 +731,26 @@ export class ApiClient {
   }
 
   /**
+   * Submits a user-initiated bug report (Phase J).
+   * Auth identity comes from this client's Bearer token (server-derived);
+   * user_id is never sent. Anonymous mode omits Authorization entirely
+   * (per-call skipAuth — no token swap, safe under concurrency).
+   * Logs only operational metadata, never payload/headers/contact details.
+   */
+  async submitBugReport(payload: BugReportSubmitPayload, options?: { anonymous?: boolean }): Promise<BugReportSubmitResult> {
+    try {
+      return await this.fetchWithTimeout<BugReportSubmitResult>("/bugs", {
+        method: "POST",
+        body: JSON.stringify(buildBugReportBody(payload, options)),
+        ...(options?.anonymous ? { skipAuth: true } : {}),
+      });
+    } catch (err: any) {
+      console.warn("[apiClient] bug report submit failed:", err?.code || err?.status || "transport");
+      throw err;
+    }
+  }
+
+  /**
    * Submits user rating and feedback to the server.
    */
   async submitFeedback(payload: { rating: number; comment?: string; display_name?: string }): Promise<{ id: string; message: string }> {
@@ -734,6 +765,47 @@ export class ApiClient {
       }),
     });
   }
+}
+
+export interface BugReportSubmitPayload {
+  category: "BUG" | "CRASH" | "AUTH" | "PERFORMANCE" | "OTHER";
+  title: string;
+  description: string;
+  contact_email?: string | null;
+  app_version?: string | null;
+  platform?: string | null;
+  os_info?: string | null;
+  diagnostics?: Record<string, unknown> | null;
+  anonymous_reason?: "LOGIN_FAILURE" | "OAUTH_FAILURE" | "STARTUP_FAILURE" | "CRASH_BEFORE_AUTH";
+}
+
+export interface BugReportSubmitResult {
+  id: string;
+  status: string;
+  created_at: number;
+}
+
+/**
+ * Build the exact POST /api/v1/bugs body (pure, unit-testable).
+ * user_id/status/admin_notes are never emitted; diagnostics omitted (not {})
+ * when the user opts out; anonymous_reason only on the explicit anonymous path.
+ */
+export function buildBugReportBody(
+  payload: BugReportSubmitPayload,
+  options?: { anonymous?: boolean },
+): Record<string, unknown> {
+  const body: Record<string, unknown> = {
+    category: payload.category,
+    title: payload.title,
+    description: payload.description,
+  };
+  if (payload.contact_email) body.contact_email = payload.contact_email;
+  if (payload.app_version) body.app_version = payload.app_version;
+  if (payload.platform) body.platform = payload.platform;
+  if (payload.os_info) body.os_info = payload.os_info;
+  if (payload.diagnostics !== undefined && payload.diagnostics !== null) body.diagnostics = payload.diagnostics;
+  if (options?.anonymous && payload.anonymous_reason) body.anonymous_reason = payload.anonymous_reason;
+  return body;
 }
 
 export const apiClient = new ApiClient();

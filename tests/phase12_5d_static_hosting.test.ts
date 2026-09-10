@@ -43,8 +43,17 @@ describe("Phase 12.5D — production/static route smoke", () => {
   });
 
   it("keeps the admin shell independent", async () => {
-    const response = await fetch(`${origin}/admin`);
+    const response = await fetch(`${origin}/atur`);
     expect(response.status).toBe(200);
     expect(await response.text()).toContain("Account Manager");
+  });
+
+  it.each(["/admin", "/admin/", "/admin/random"])("retires the legacy admin path %s with 404 and no redirect", async route => {
+    const response = await fetch(`${origin}${route}`, { redirect: "manual" });
+    expect(response.status).toBe(404);
+    expect(response.headers.get("location")).toBeNull();
+    const body = await response.text();
+    expect(body).not.toContain("/atur");
+    expect(body).not.toContain("Account Manager — Admin");
   });
 });

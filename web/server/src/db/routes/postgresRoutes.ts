@@ -24,6 +24,7 @@ import { AppError } from "../../middleware/errorHandler.js";
 import { authenticateToken, requireAdmin, requireRole, generateToken } from "../../middleware/auth.js";
 import { createRateLimiter } from "../../middleware/rateLimiter.js";
 import { safeAdminLicenseDto } from "../../security/licenseCredentialDto.js";
+import { safeAdminUserListDto } from "../../security/adminUserDto.js";
 import { revealLicenseCredential } from "../../services/licenseCredentialRecoveryService.js";
 import {
   clearWebSessionCookie,
@@ -68,6 +69,9 @@ import { PostgresLicenseInventoryService } from "../services/postgresLicenseInve
 import { PostgresPortalService } from "../services/postgresPortalService.js";
 import { PostgresWebSessionService } from "../services/postgresWebSessionService.js";
 import { EntitlementService } from "../../services/entitlementService.js";
+import { createBugRoutes, createAdminBugRoutes } from "../../routes/bugs.routes.js";
+import { BugReportService } from "../../services/bugReportService.js";
+import { PostgresBugReportRepository } from "../repositories/bugReportRepository.js";
 
 export interface PostgresRouteDependencies {
   postgres: PostgresDatabase;
@@ -156,6 +160,15 @@ export function createPostgresApiV1Routes(deps: PostgresRouteDependencies): Rout
     maxRequests: 30,
     message: "Too many mutation requests. Please wait before trying again.",
   });
+  // Phase D (R4): dedicated limiter for sensitive user mutations (promote /
+  // suspend / restore / status). 30/min per admin mirrors the sqlite engine
+  // and never gates GET/list/search traffic.
+  const userMutationLimiter = createRateLimiter({
+    windowMs: 60 * 1000,
+    maxRequests: 30,
+    message: "Too many user changes. Please wait before trying again.",
+    keyGenerator: req => req.user?.id || req.ip || "unknown_admin",
+  });
   const claimLimiter = createRateLimiter({
     windowMs: 15 * 60 * 1000,
     maxRequests: 20,
@@ -236,6 +249,7 @@ export function createPostgresApiV1Routes(deps: PostgresRouteDependencies): Rout
         auth_endpoint: "https://accounts.google.com/o/oauth2/v2/auth",
         scopes: ["openid", "email", "profile"],
         is_configured: Boolean(clientId && clientId !== "your_google_client_id_here"),
+        dev_login_enabled: process.env.NODE_ENV !== "production",
       },
     });
   });
@@ -377,24 +391,56 @@ export function createPostgresApiV1Routes(deps: PostgresRouteDependencies): Rout
         redirectUri: config.redirectUri,
       });
 
-      const { user: currentUser, session: issued, isNewUser } = await deps.postgres.transaction(async (tx) => {
+      type LoginOutcome =
+        | { blockedCode: "USER_SUSPENDED" | "USER_DISABLED"; blockedUserId: string }
+        | { user: UserEntity; session: { token: string }; isNewUser: boolean };
+      const loginResult: LoginOutcome = await deps.postgres.transaction(async (tx): Promise<LoginOutcome> => {
         const existing = (typeof deps.userRepo.findByProvider === "function" ? await deps.userRepo.findByProvider("google", identity.sub, tx) : null)
           || (typeof deps.userRepo.findByEmail === "function" ? await deps.userRepo.findByEmail(identity.email, tx) : null);
         const isNew = !existing;
 
         const user = await deps.userRepo.upsertGoogleUser(identity.sub, identity.email, identity.displayName, identity.avatarUrl, tx);
         const current = (await deps.userRepo.findById(user.id, tx))!;
-        if (current.status === "SUSPENDED") {
-          await deps.webSessionRepo.revokeAllForUser(current.id, Date.now());
-          throw new AppError(403, "USER_SUSPENDED", "User account is suspended.");
-        }
-        if (current.status === "DISABLED") {
-          await deps.webSessionRepo.revokeAllForUser(current.id, Date.now());
-          throw new AppError(403, "USER_DISABLED", "User account is disabled.");
+        if (current.status === "SUSPENDED" || current.status === "DISABLED") {
+          await deps.webSessionRepo.revokeAllForUser(current.id, Date.now(), tx);
+          return { blockedCode: current.status === "SUSPENDED" ? "USER_SUSPENDED" : "USER_DISABLED", blockedUserId: current.id };
         }
         const session = await deps.sessionService.issue(current.id, Date.now(), tx);
         return { user: current, session, isNewUser: isNew };
       });
+
+      if ("blockedCode" in loginResult) {
+        // Denied login with an identifiable actor (no secrets in metadata, best-effort).
+        try {
+          await deps.auditRepo.log({
+            admin_user_id: loginResult.blockedUserId,
+            action: "ADMIN_LOGIN_DENIED",
+            target_type: "USER",
+            target_id: loginResult.blockedUserId,
+            metadata: { method: "google_oauth", reason: loginResult.blockedCode },
+          });
+        } catch (auditErr) {
+          console.error("[web-auth] admin login audit failed (login-denied):", auditErr);
+        }
+        throw new AppError(403, loginResult.blockedCode, loginResult.blockedCode === "USER_SUSPENDED" ? "User account is suspended." : "User account is disabled.");
+      }
+
+      const { user: currentUser, session: issued, isNewUser } = loginResult;
+
+      // Semantic login boundary: one OAuth callback session issuance = one login (ADMIN role only).
+      if (currentUser.role === "ADMIN") {
+        try {
+          await deps.auditRepo.log({
+            admin_user_id: currentUser.id,
+            action: "ADMIN_LOGIN_SUCCESS",
+            target_type: "USER",
+            target_id: currentUser.id,
+            metadata: { method: "google_oauth", is_new_user: isNewUser, desktop_bridge: Boolean(desktopBridge) },
+          });
+        } catch (auditErr) {
+          console.error("[web-auth] admin login audit failed (login-success):", auditErr);
+        }
+      }
 
       setWebSessionCookie(res, issued.token);
 
@@ -415,7 +461,7 @@ export function createPostgresApiV1Routes(deps: PostgresRouteDependencies): Rout
           role: currentUser.role,
           status: currentUser.status,
         });
-        return res.redirect(303, `http://127.0.0.1:${desktopBridge.port}/callback?token=${encodeURIComponent(desktopToken)}&state=${encodeURIComponent(desktopBridge.state)}`);
+        return res.redirect(303, `http://127.0.0.1:${desktopBridge.port}/callback?token=${encodeURIComponent(desktopToken)}&web_token=${encodeURIComponent(issued.token)}&state=${encodeURIComponent(desktopBridge.state)}`);
       }
 
       res.redirect(303, consumed.returnTo);
@@ -451,10 +497,41 @@ export function createPostgresApiV1Routes(deps: PostgresRouteDependencies): Rout
     });
   });
 
+  webAuth.post("/desktop-sso", authenticateToken, async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const user = req.user!;
+      const issued = await deps.sessionService.issue(user.id, Date.now());
+      setWebSessionCookie(res, issued.token);
+      res.json({
+        success: true,
+        webToken: issued.token,
+        user: {
+          id: user.id,
+          email: user.email,
+          displayName: (user as any).displayName || (user as any).display_name,
+          role: user.role,
+        }
+      });
+    } catch (e) {
+      next(e);
+    }
+  });
+
   webAuth.get("/admin-token", authenticateWebSession, async (req: Request, res: Response, next: NextFunction) => {
     try {
       const user = req.webAuth!.user;
       if (user.role !== "ADMIN") {
+        try {
+          await deps.auditRepo.log({
+            admin_user_id: user.id,
+            action: "ADMIN_LOGIN_DENIED",
+            target_type: "USER",
+            target_id: user.id,
+            metadata: { method: "admin_token_bootstrap", reason: "NON_ADMIN_ROLE" },
+          });
+        } catch (auditErr) {
+          console.error("[web-auth] admin login audit failed (admin-token-denied):", auditErr);
+        }
         throw new AppError(403, "FORBIDDEN", "Admin access required.");
       }
       const token = generateToken({ id: user.id, email: user.email, role: user.role, status: user.status });
@@ -476,6 +553,17 @@ export function createPostgresApiV1Routes(deps: PostgresRouteDependencies): Rout
       const authContext = await deps.sessionService.authenticate(rawToken);
       deps.sessionService.validateCsrf(authContext.session, req.get("X-CSRF-Token"));
       await deps.sessionService.revoke(rawToken);
+      try {
+        await deps.auditRepo.log({
+          admin_user_id: authContext.user.id,
+          action: "ADMIN_LOGOUT",
+          target_type: "WEB_SESSION",
+          target_id: authContext.session.id,
+          metadata: { method: "web_session_logout", role: authContext.user.role },
+        });
+      } catch (auditErr) {
+        console.error("[web-auth] admin logout audit failed:", auditErr);
+      }
     } catch (error) {
       if (!(error instanceof AppError) || ![401, 403].includes(error.statusCode) || error.code === "CSRF_TOKEN_INVALID") {
         return next(error);
@@ -1240,8 +1328,11 @@ export function createPostgresApiV1Routes(deps: PostgresRouteDependencies): Rout
   // 12. ADMIN
   // ==========================================
   const admin = Router();
+  const bugs = new BugReportService(new PostgresBugReportRepository(deps.postgres, deps.auditRepo), deps.deviceRepo);
+  router.use("/bugs", createBugRoutes(bugs));
   admin.use(authenticateToken);
   admin.use(requireAdmin);
+  admin.use("/bugs", createAdminBugRoutes(bugs, mutationLimiter));
 
   admin.get("/commerce/pricing", async (_req: Request, res: Response, next: NextFunction) => {
     try {
@@ -1518,7 +1609,8 @@ export function createPostgresApiV1Routes(deps: PostgresRouteDependencies): Rout
         limit: req.query.limit ? parseInt(String(req.query.limit), 10) : 50,
         offset: req.query.offset ? parseInt(String(req.query.offset), 10) : 0,
       });
-      res.json({ success: true, data: result });
+      // Phase D (R3): minimized list DTO — no provider identifiers.
+      res.json({ success: true, data: { users: result.users.map(safeAdminUserListDto), total: result.total } });
     } catch (err) { next(err); }
   });
 
@@ -1532,12 +1624,19 @@ export function createPostgresApiV1Routes(deps: PostgresRouteDependencies): Rout
     } catch (err) { next(err); }
   });
 
-  admin.patch("/users/:id/status", async (req: Request, res: Response, next: NextFunction) => {
+  admin.patch("/users/:id/status", userMutationLimiter, async (req: Request, res: Response, next: NextFunction) => {
     try {
       const { status } = req.body;
       const validStatuses = ["ACTIVE", "SUSPENDED", "DISABLED"];
       if (!status || !validStatuses.includes(status)) {
         throw new AppError(400, "INVALID_STATUS", `Status must be one of: ${validStatuses.join(", ")}`);
+      }
+      const target = await deps.userRepo.findById(String(req.params.id));
+      if (!target) throw new AppError(404, "USER_NOT_FOUND", "User not found.");
+      // Phase D (R1): HARD BLOCK — admin targets cannot be suspended/disabled.
+      // ACTIVE stays available so a historical suspended admin remains recoverable.
+      if (target.role === "ADMIN" && (status === "SUSPENDED" || status === "DISABLED")) {
+        throw new AppError(403, "ADMIN_SUSPEND_PROTECTED", "Admin accounts cannot be suspended through User Management.");
       }
       await deps.userRepo.updateStatus(String(req.params.id), status);
       const updated = await deps.userRepo.findById(String(req.params.id));
@@ -1546,14 +1645,30 @@ export function createPostgresApiV1Routes(deps: PostgresRouteDependencies): Rout
       if (status === "SUSPENDED" || status === "DISABLED") {
         await deps.webSessionRepo.revokeAllForUser(updated.id, Date.now());
       }
+      // Phase D (R2): status changes are auditable (previously missing here).
+      try {
+        await deps.auditRepo.log({
+          admin_user_id: req.user!.id,
+          action: status === "ACTIVE" ? "RESTORE_USER" : "SUSPEND_USER",
+          target_type: "USER",
+          target_id: updated.id,
+          metadata: { user_email: updated.email, previous_status: target.status, new_status: status },
+        });
+      } catch (auditErr) {
+        console.error("[admin] user status audit failed:", auditErr);
+      }
       res.json({ success: true, data: updated });
     } catch (err) { next(err); }
   });
 
-  admin.post("/users/:id/suspend", async (req: Request, res: Response, next: NextFunction) => {
+  admin.post("/users/:id/suspend", userMutationLimiter, async (req: Request, res: Response, next: NextFunction) => {
     try {
       const user = await deps.userRepo.findById(String(req.params.id));
       if (!user) throw new AppError(404, "USER_NOT_FOUND", "User not found.");
+      // Phase D (R1): HARD BLOCK — no admin (self or fellow) can be suspended.
+      if (user.role === "ADMIN") {
+        throw new AppError(403, "ADMIN_SUSPEND_PROTECTED", "Admin accounts cannot be suspended through User Management.");
+      }
 
       await deps.postgres.transaction(async (tx) => {
         await deps.userRepo.updateStatus(user.id, "SUSPENDED", tx);
@@ -1580,7 +1695,7 @@ export function createPostgresApiV1Routes(deps: PostgresRouteDependencies): Rout
     } catch (err) { next(err); }
   });
 
-  admin.post("/users/:id/restore", async (req: Request, res: Response, next: NextFunction) => {
+  admin.post("/users/:id/restore", userMutationLimiter, async (req: Request, res: Response, next: NextFunction) => {
     try {
       const user = await deps.userRepo.findById(String(req.params.id));
       if (!user) throw new AppError(404, "USER_NOT_FOUND", "User not found.");
@@ -1609,7 +1724,7 @@ export function createPostgresApiV1Routes(deps: PostgresRouteDependencies): Rout
     } catch (err) { next(err); }
   });
 
-  admin.patch("/users/:id/role", async (req: Request, res: Response, next: NextFunction) => {
+  admin.patch("/users/:id/role", userMutationLimiter, async (req: Request, res: Response, next: NextFunction) => {
     try {
       const { role } = req.body;
       const user = await deps.userRepo.findById(String(req.params.id));
@@ -1617,7 +1732,21 @@ export function createPostgresApiV1Routes(deps: PostgresRouteDependencies): Rout
       if (role !== "ADMIN") {
         throw new AppError(403, "ADMIN_ROLE_PROTECTED", "Admin access can only be removed directly in the database.");
       }
-      if (user.role !== "ADMIN") await deps.userRepo.updateRole(user.id, "ADMIN");
+      if (user.role !== "ADMIN") {
+        await deps.userRepo.updateRole(user.id, "ADMIN");
+        // Phase D (R2): promote audit (previously missing on this engine).
+        try {
+          await deps.auditRepo.log({
+            admin_user_id: req.user!.id,
+            action: "PROMOTE_USER_TO_ADMIN",
+            target_type: "USER",
+            target_id: user.id,
+            metadata: { user_email: user.email, previous_role: user.role, new_role: "ADMIN" },
+          });
+        } catch (auditErr) {
+          console.error("[admin] user promote audit failed:", auditErr);
+        }
+      }
       const updated = await deps.userRepo.findById(user.id);
       res.json({ success: true, data: updated });
     } catch (err) { next(err); }

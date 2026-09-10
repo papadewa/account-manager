@@ -44,7 +44,7 @@ export const fallbackStore={
   // Presets (Phase 8.5)
   async presetList(): Promise<Preset[]> { return load().presets || []; },
   async presetGet(id: string): Promise<Preset | null> { return (load().presets || []).find(p=>p.id===id) || null; },
-  async presetCreate(name: string, items: { id?: string; groupId: string; accountId: string; url?: string }[] = []): Promise<Preset> {
+  async presetCreate(name: string, items: { id?: string; groupId: string; accountId: string; url?: string }[] = [], color?: string): Promise<Preset> {
     const d = load();
     const pid = "pst_" + Math.random().toString(36).slice(2, 10);
     const validItems: PresetItem[] = [];
@@ -60,18 +60,19 @@ export const fallbackStore={
       const itemId = it.id || `psi_${it.accountId}_${Date.now()}_${idx++}`;
       validItems.push({ id: itemId, preset_id: pid, group_id: it.groupId, account_id: it.accountId, url: it.url });
     }
-    const preset: Preset = { id: pid, name: name.trim(), items: validItems, createdAt: Date.now(), updatedAt: Date.now() };
+    const preset: Preset = { id: pid, name: name.trim(), items: validItems, createdAt: Date.now(), updatedAt: Date.now(), ...(color ? { color: color as Preset["color"] } : {}) };
     d.presets = d.presets || [];
     d.presets.push(preset);
     save(d);
     return preset;
   },
-  async presetUpdate(id: string, patch: { name?: string; items?: { id?: string; groupId: string; accountId: string; url?: string }[] }): Promise<Preset> {
+  async presetUpdate(id: string, patch: { name?: string; items?: { id?: string; groupId: string; accountId: string; url?: string }[]; color?: string }): Promise<Preset> {
     const d = load();
     const idx = (d.presets || []).findIndex(p => p.id === id);
     if (idx === -1) throw new Error("Preset not found");
     const p = d.presets[idx];
     if (patch.name !== undefined) p.name = patch.name.trim();
+    if (patch.color !== undefined) p.color = patch.color as Preset["color"];
     if (patch.items !== undefined) {
       const validItems: PresetItem[] = [];
       const seen = new Set<string>();

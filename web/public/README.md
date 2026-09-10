@@ -22,7 +22,7 @@ npm run public:dev:connected
 npm run public:build
 ```
 
-The production bundle is written to `web/public/dist`. When present, the Express platform server serves it at `/` while preserving `/api` and `/admin`.
+The production bundle is written to `web/public/dist`. When present, the Express platform server serves it at `/` while preserving `/api` and `/atur` (legacy `/admin` returns 404).
 
 ## Delivery slices
 

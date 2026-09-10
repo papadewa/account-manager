@@ -230,6 +230,7 @@
     .badge-danger { background: var(--danger-bg); color: var(--danger); border: 1px solid rgba(239,68,68,0.3); }
     .badge-warning { background: var(--warning-bg); color: var(--warning); border: 1px solid rgba(245,158,11,0.3); }
     .badge-muted { background: rgba(100,116,139,0.15); color: var(--text-muted); border: 1px solid rgba(100,116,139,0.3); }
+    .badge-info { background: rgba(56,189,248,0.12); color: #38bdf8; border: 1px solid rgba(56,189,248,0.3); }
 
     .btn-primary {
       background: linear-gradient(135deg, var(--accent), var(--accent-hover));
@@ -380,6 +381,12 @@
     .feedback-meta { display: flex; flex-direction: column; gap: 3px; color: var(--text-muted); font-size: 11px; white-space: nowrap; }
     .feedback-actions { display: flex; flex-wrap: wrap; gap: 6px; min-width: 132px; }
     .user-actions { display:flex; flex-wrap:wrap; align-items:center; gap:6px; min-width:190px; }
+    .bug-title-cell { min-width: 200px; max-width: 340px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .bug-prewrap { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.6; }
+    .bug-kv { display: grid; grid-template-columns: 150px 1fr; gap: 6px 12px; font-size: 12px; }
+    .bug-kv dt { color: var(--text-dim); }
+    .bug-kv dd { margin: 0; color: var(--text); overflow-wrap: anywhere; }
+    .bug-stack { background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius); padding: 12px 14px; font: 11px 'JetBrains Mono', monospace; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 220px; overflow-y: auto; color: var(--text-muted); }
     .admin-protected-label { display:inline-flex; align-items:center; min-height:28px; padding:4px 9px; border:1px solid rgba(245,158,11,.3); border-radius:6px; background:rgba(245,158,11,.08); color:var(--warning); font-size:11px; font-weight:700; white-space:nowrap; }
 
     @media (max-width: 1100px) {
@@ -483,11 +490,12 @@
       <a href="#commerce" class="nav-item" data-view="commerce"><span class="nav-icon">🏷️</span> Commerce</a>
       <a href="#audit" class="nav-item" data-view="audit"><span class="nav-icon">📜</span> Audit Log</a>
       <a href="#feedbacks" class="nav-item" data-view="feedbacks"><span class="nav-icon">⭐</span> Ulasan & Rating</a>
+      <a href="#bugs" class="nav-item" data-view="bugs"><span class="nav-icon">🐞</span> Laporan Bug</a>
       <a href="#releases" class="nav-item" data-view="releases"><span class="nav-icon">🚀</span> Rilis Aplikasi</a>
       <a href="#settings" class="nav-item" data-view="settings"><span class="nav-icon">⚙️</span> Settings</a>
     </nav>
     <div style="padding: 16px 20px; font-size: 11px; color: var(--text-dim); border-top: 1px solid var(--border);">
-      Phase 11 Administration v1.0.0
+      Phase 11 Administration v1.1.0
     </div>
   </aside>
 
@@ -557,7 +565,7 @@
         </div>
       </section>
 
-      <!-- VIEW: USERS -->
+      <!-- VIEW: USERS (Phase D: two sections, one global search + one global status filter) -->
       <section id="view-users" style="display: none;">
         <div class="table-container">
           <div class="table-toolbar">
@@ -567,6 +575,34 @@
               <option value="ACTIVE">ACTIVE</option>
               <option value="SUSPENDED">SUSPENDED</option>
             </select>
+            <button id="user-refresh" class="btn-action-muted btn-sm" type="button">Refresh</button>
+          </div>
+        </div>
+        <div class="table-container" id="admin-accounts-section">
+          <div class="table-toolbar">
+            <strong>Admin Accounts <span class="badge badge-warning" id="admin-accounts-count">0</span></strong>
+            <small style="color: var(--text-dim);">Privileged accounts · protected from suspend/demote via User Management</small>
+          </div>
+          <table>
+            <thead>
+              <tr>
+                <th>Admin</th>
+                <th>Role</th>
+                <th>Status</th>
+                <th>Registered</th>
+                <th>Last Login</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody id="admin-table-body">
+              <tr><td colspan="6" style="text-align: center; color: var(--text-dim); padding: 40px;">Loading admins...</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="table-container" id="user-accounts-section">
+          <div class="table-toolbar">
+            <strong>User Accounts <span class="badge badge-muted" id="user-accounts-count">0</span></strong>
+            <small style="color: var(--text-dim);">Ordinary accounts · Suspend / Restore / Jadikan Admin</small>
           </div>
           <table>
             <thead>
@@ -778,8 +814,14 @@
           <div class="table-toolbar">
             <select id="audit-action-filter" class="select-input">
               <option value="">All Actions</option>
+              <option value="ADMIN_LOGIN_SUCCESS">ADMIN_LOGIN_SUCCESS</option>
+              <option value="ADMIN_LOGIN_DENIED">ADMIN_LOGIN_DENIED</option>
+              <option value="ADMIN_LOGOUT">ADMIN_LOGOUT</option>
               <option value="SUSPEND_USER">SUSPEND_USER</option>
               <option value="RESTORE_USER">RESTORE_USER</option>
+              <option value="PROMOTE_USER_TO_ADMIN">PROMOTE_USER_TO_ADMIN</option>
+              <option value="BUG_REPORT_STATUS_CHANGED">BUG_REPORT_STATUS_CHANGED</option>
+              <option value="BUG_REPORT_ADMIN_NOTES_UPDATED">BUG_REPORT_ADMIN_NOTES_UPDATED</option>
               <option value="CREATE_LICENSE">CREATE_LICENSE</option>
               <option value="LICENSE_BATCH_CREATED">LICENSE_BATCH_CREATED</option>
               <option value="LICENSE_ALLOCATED_TO_CHANNEL">LICENSE_ALLOCATED_TO_CHANNEL</option>
@@ -913,6 +955,51 @@
               <tr><td colspan="8" style="text-align: center; color: var(--text-dim); padding: 40px;">Memuat data ulasan...</td></tr>
             </tbody>
           </table>
+        </div>
+      </section>
+
+      <!-- VIEW: BUG REPORTS -->
+      <section id="view-bugs" style="display: none;">
+        <div class="stats-grid" style="grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); margin-bottom: 18px;">
+          <div class="stat-card">
+            <span class="stat-label">Laporan Baru (NEW)</span>
+            <span class="stat-val" id="stat-bugs-new">-</span>
+            <span class="stat-desc">Menunggu peninjauan admin</span>
+          </div>
+        </div>
+        <div class="table-container">
+          <div class="table-toolbar">
+            <select id="bug-status-filter" class="select-input" aria-label="Filter status laporan">
+              <option value="">Semua Status</option>
+              <option value="NEW">NEW</option>
+              <option value="IN_PROGRESS">IN_PROGRESS</option>
+              <option value="RESOLVED">RESOLVED</option>
+              <option value="CLOSED">CLOSED</option>
+            </select>
+            <button id="btn-refresh-bugs" class="btn-action-muted btn-sm" type="button">🔄 Refresh</button>
+          </div>
+          <table>
+            <thead>
+              <tr>
+                <th>Tanggal</th>
+                <th>Kategori</th>
+                <th>Judul</th>
+                <th>Status</th>
+                <th>Versi Aplikasi</th>
+                <th>Aksi</th>
+              </tr>
+            </thead>
+            <tbody id="bugs-table-body">
+              <tr><td colspan="6" style="text-align: center; color: var(--text-dim); padding: 40px;">Memuat laporan bug...</td></tr>
+            </tbody>
+          </table>
+          <div class="table-toolbar" style="border-top: 1px solid var(--border); border-bottom: 0;">
+            <span id="bugs-page-info" style="font-size: 12px; color: var(--text-muted);">-</span>
+            <span style="display:flex; gap:8px;">
+              <button id="btn-bugs-prev" class="btn-action-muted btn-sm" type="button">← Sebelumnya</button>
+              <button id="btn-bugs-next" class="btn-action-muted btn-sm" type="button">Berikutnya →</button>
+            </span>
+          </div>
         </div>
       </section>
 
@@ -1096,6 +1183,43 @@
       </div>
       <div id="reveal-license-feedback" class="reveal-feedback" role="status" aria-live="polite"></div>
       <button class="btn-action-muted" type="button" style="width:100%;padding:10px;border-radius:var(--radius);margin-top:16px;" data-admin-action="hide-license-key">Sembunyikan</button>
+    </div>
+  </div>
+
+  <div id="modal-bug-detail" class="modal-overlay" style="display:none;" role="dialog" aria-modal="true" aria-labelledby="bug-detail-title">
+    <div class="modal-card" style="max-width:720px; max-height: calc(100vh - 40px); overflow-y: auto;">
+      <div class="modal-header">
+        <h3 id="bug-detail-title" class="modal-title">Detail Laporan Bug</h3>
+        <button class="modal-close" type="button" aria-label="Tutup detail laporan" data-admin-action="close-bug-detail">&times;</button>
+      </div>
+      <div id="bug-detail-loading" style="text-align:center;color:var(--text-dim);padding:24px;">Memuat detail laporan...</div>
+      <div id="bug-detail-content" style="display:none;">
+        <div class="form-group"><label class="form-label">Judul</label><div id="bug-detail-subject" class="bug-prewrap" style="font-weight:700;"></div></div>
+        <div class="form-group"><label class="form-label">Deskripsi</label><div id="bug-detail-description" class="bug-prewrap"></div></div>
+        <div class="form-group"><label class="form-label">Kontak</label><div id="bug-detail-contact" style="font-size:13px;"></div></div>
+        <div class="form-group"><label class="form-label">Lingkungan aplikasi</label><dl class="bug-kv" id="bug-detail-env"></dl></div>
+        <div class="form-group"><label class="form-label">Diagnostik</label><div id="bug-detail-diagnostics"></div></div>
+        <div class="form-group"><label class="form-label">Stack tersanitasi</label><div id="bug-detail-stack" class="bug-stack"></div></div>
+        <div class="form-group"><label class="form-label">Data teknis</label><dl class="bug-kv" id="bug-detail-tech"></dl></div>
+        <div class="form-group">
+          <label class="form-label" for="bug-detail-status">Status</label>
+          <select id="bug-detail-status" class="form-control">
+            <option value="NEW">NEW — belum ditinjau</option>
+            <option value="IN_PROGRESS">IN_PROGRESS — sedang ditangani</option>
+            <option value="RESOLVED">RESOLVED — dianggap selesai</option>
+            <option value="CLOSED">CLOSED — ditutup</option>
+          </select>
+        </div>
+        <div class="form-group">
+          <label class="form-label" for="bug-detail-notes">Catatan admin (maks 2000 karakter, teks biasa)</label>
+          <textarea id="bug-detail-notes" class="form-control" maxlength="2000" rows="3"></textarea>
+        </div>
+        <div id="bug-detail-feedback" class="reveal-feedback" role="status" aria-live="polite"></div>
+        <div style="display:flex;gap:10px;margin-top:18px;">
+          <button id="btn-save-bug" class="btn-primary" type="button" style="flex:1;padding:10px;">Simpan Perubahan</button>
+          <button class="btn-action-muted" type="button" style="flex:1;padding:10px;" data-admin-action="close-bug-detail">Tutup</button>
+        </div>
+      </div>
     </div>
   </div>
 
@@ -1351,8 +1475,11 @@
       try {
         const res = await fetch("/api/v1/auth/google/config");
         const json = await res.json();
-        // Show dev login section when in local non-production environment
-        document.getElementById("dev-auth-section").style.display = "block";
+        // Show dev login section only when the server explicitly allows it
+        // (non-production). Production never presents this control.
+        if (json?.data?.dev_login_enabled === true) {
+          document.getElementById("dev-auth-section").style.display = "block";
+        }
       } catch {}
     }
 
@@ -1380,6 +1507,7 @@
         commerce: "Commerce & Promotions",
         audit: "Audit Logs",
         feedbacks: "Ulasan & Rating Pengguna",
+        bugs: "Laporan Bug",
         releases: "Publikasi Rilis Aplikasi",
         settings: "Settings & Notifications"
       };
@@ -1400,6 +1528,7 @@
       else if (activeView === "commerce") loadCommerce();
       else if (activeView === "audit") loadAudit();
       else if (activeView === "feedbacks") loadFeedbacks();
+      else if (activeView === "bugs") loadBugs();
       else if (activeView === "releases") loadReleases();
       else if (activeView === "settings") loadSettings();
     }
@@ -1423,43 +1552,62 @@
       document.getElementById("stat-devices").textContent = s.registered_devices;
     }
 
-    // 2. Users
+    // 2. Users (Phase D: one list request, frontend grouping by role)
+    function buildUserRow(u, isAdmin) {
+      const row = document.createElement("tr");
+      const identity = document.createElement("td");
+      const name = document.createElement("div"); name.textContent = String(u.display_name ?? "");
+      const email = document.createElement("div"); email.textContent = String(u.email ?? "");
+      identity.append(name, email); row.appendChild(identity);
+      appendTextCell(row, u.role);
+      appendTextCell(row, u.status);
+      appendTextCell(row, new Date(u.created_at).toLocaleDateString());
+      appendTextCell(row, u.last_login_at ? new Date(u.last_login_at).toLocaleDateString() : "-");
+      const actions = document.createElement("td");
+      actions.className = "user-actions";
+      if (isAdmin) {
+        // Backend forbids suspend/demote for admins; show protected state only.
+        const protectedLabel = document.createElement("span");
+        protectedLabel.className = "admin-protected-label";
+        protectedLabel.textContent = "Admin dilindungi";
+        protectedLabel.title = "Admin accounts cannot be suspended or demoted through User Management.";
+        actions.appendChild(protectedLabel);
+      } else {
+        if (u.status === "ACTIVE") appendActionButton(actions, "Suspend", "btn-sm btn-action-danger", () => confirmSuspendUser(String(u.id), String(u.email)));
+        else appendActionButton(actions, "Restore", "btn-sm btn-action-success", () => confirmRestoreUser(String(u.id), String(u.email)));
+        appendActionButton(actions, "Jadikan Admin", "btn-sm btn-action-success", () => confirmPromoteUser(String(u.id), String(u.email)));
+      }
+      row.appendChild(actions);
+      return row;
+    }
+
+    function renderUserSection(tbodyId, countId, list, isAdmin, emptyText) {
+      const tbody = document.getElementById(tbodyId);
+      document.getElementById(countId).textContent = String(list.length);
+      tbody.replaceChildren();
+      if (list.length === 0) {
+        const row = document.createElement("tr");
+        const cell = document.createElement("td");
+        cell.colSpan = 6;
+        cell.style.cssText = "text-align: center; color: var(--text-dim); padding: 40px;";
+        cell.textContent = emptyText;
+        row.appendChild(cell);
+        tbody.appendChild(row);
+        return;
+      }
+      for (const u of list) tbody.appendChild(buildUserRow(u, isAdmin));
+    }
+
     async function loadUsers() {
       const q = document.getElementById("user-search").value;
       const st = document.getElementById("user-status-filter").value;
       const res = await apiFetch(`/admin/users?search=${encodeURIComponent(q)}&status=${encodeURIComponent(st)}`);
       if (!res.ok) return;
       const json = await res.json();
-      const tbody = document.getElementById("users-table-body");
-      if (json.data.users.length === 0) {
-        tbody.innerHTML = `<tr><td colspan="6" style="text-align: center; color: var(--text-dim); padding: 40px;">No users found.</td></tr>`;
-        return;
-      }
-      tbody.replaceChildren();
-      for (const u of json.data.users) {
-        const row = document.createElement("tr");
-        const identity = document.createElement("td");
-        const name = document.createElement("div"); name.textContent = String(u.display_name ?? "");
-        const email = document.createElement("div"); email.textContent = String(u.email ?? "");
-        identity.append(name, email); row.appendChild(identity);
-        appendTextCell(row, u.role);
-        appendTextCell(row, u.status);
-        appendTextCell(row, new Date(u.created_at).toLocaleDateString());
-        appendTextCell(row, u.last_login_at ? new Date(u.last_login_at).toLocaleDateString() : "-");
-        const actions = document.createElement("td");
-        actions.className = "user-actions";
-        if (u.status === "ACTIVE") appendActionButton(actions, "Suspend", "btn-sm btn-action-danger", () => confirmSuspendUser(String(u.id), String(u.email)));
-        else appendActionButton(actions, "Restore", "btn-sm btn-action-success", () => confirmRestoreUser(String(u.id), String(u.email)));
-        if (u.role === "USER") appendActionButton(actions, "Jadikan Admin", "btn-sm btn-action-success", () => confirmPromoteUser(String(u.id), String(u.email)));
-        else {
-          const protectedLabel = document.createElement("span");
-          protectedLabel.className = "admin-protected-label";
-          protectedLabel.textContent = "Admin dilindungi";
-          protectedLabel.title = "Status admin hanya dapat dicabut langsung melalui database.";
-          actions.appendChild(protectedLabel);
-        }
-        row.appendChild(actions); tbody.appendChild(row);
-      }
+      const admins = json.data.users.filter(u => u.role === "ADMIN");
+      const regulars = json.data.users.filter(u => u.role !== "ADMIN");
+      renderUserSection("admin-table-body", "admin-accounts-count", admins, true, "No admin accounts match the current search/filter.");
+      renderUserSection("users-table-body", "user-accounts-count", regulars, false, "No user accounts match the current search/filter.");
     }
 
     async function confirmPromoteUser(id, email) {
@@ -2102,6 +2250,290 @@
       else alert("Gagal memperbarui status ulasan.");
     }
 
+    // 9. Bug Reports (Phase K) — all report-controlled values via textContent only.
+    const BUG_PAGE_SIZE = 25;
+    const BUG_KNOWN_STATUSES = ["NEW", "IN_PROGRESS", "RESOLVED", "CLOSED"];
+    const BUG_KNOWN_CATEGORIES = ["BUG", "CRASH", "AUTH", "PERFORMANCE", "OTHER"];
+    const BUG_CATEGORY_LABELS = { BUG: "Bug", CRASH: "Crash", AUTH: "Akun / Login", PERFORMANCE: "Performa", OTHER: "Lainnya" };
+    let bugOffset = 0;
+    let bugCurrentId = null;
+    let bugCurrentStatus = null;
+    let bugCurrentNotes = null;
+    let bugSaving = false;
+
+    function bugStatusBadge(status) {
+      const map = { NEW: "badge-warning", IN_PROGRESS: "badge-info", RESOLVED: "badge-success", CLOSED: "badge-muted" };
+      const badge = document.createElement("span");
+      badge.className = "badge " + (map[status] || "badge-muted");
+      badge.textContent = BUG_KNOWN_STATUSES.includes(status) ? status : "UNKNOWN";
+      return badge;
+    }
+
+    function bugCategoryBadge(category) {
+      const badge = document.createElement("span");
+      badge.className = "badge " + (category === "CRASH" ? "badge-danger" : "badge-muted");
+      badge.textContent = BUG_KNOWN_CATEGORIES.includes(category)
+        ? (BUG_CATEGORY_LABELS[category] + " (" + category + ")")
+        : "UNKNOWN";
+      return badge;
+    }
+
+    function bugValidId(id) {
+      return typeof id === "string" && /^bug_[a-f0-9]{16}$/.test(id);
+    }
+
+    function bugEmptyRow(tbody, cols, text) {
+      tbody.replaceChildren();
+      const row = document.createElement("tr");
+      const cell = document.createElement("td");
+      cell.colSpan = cols;
+      cell.style.cssText = "text-align: center; color: var(--text-dim); padding: 40px;";
+      cell.textContent = text;
+      row.appendChild(cell);
+      tbody.appendChild(row);
+    }
+
+    function bugDate(value) {
+      try {
+        const d = new Date(value);
+        if (Number.isNaN(d.getTime())) return "-";
+        return d.toLocaleDateString("id-ID", { day: "numeric", month: "short", year: "numeric" });
+      } catch { return "-"; }
+    }
+
+    async function loadBugNewCount() {
+      try {
+        const res = await apiFetch("/admin/bugs?status=NEW&limit=1");
+        if (!res.ok) return;
+        const json = await res.json();
+        const el = document.getElementById("stat-bugs-new");
+        if (el) el.textContent = String(json.data.total);
+      } catch {}
+    }
+
+    async function loadBugs() {
+      const status = document.getElementById("bug-status-filter")?.value || "";
+      if (status && !BUG_KNOWN_STATUSES.includes(status)) return;
+      const params = new URLSearchParams({ limit: String(BUG_PAGE_SIZE), offset: String(bugOffset) });
+      if (status) params.set("status", status);
+      const tbody = document.getElementById("bugs-table-body");
+      if (!tbody) return;
+      bugEmptyRow(tbody, 6, "Memuat laporan bug...");
+      let json;
+      try {
+        const res = await apiFetch(`/admin/bugs?${params.toString()}`);
+        if (!res.ok) {
+          if (res.status === 401 || res.status === 403) { bugEmptyRow(tbody, 6, "Akses ditolak. Silakan login ulang sebagai admin."); return; }
+          bugEmptyRow(tbody, 6, "Gagal memuat laporan. Coba tekan Refresh.");
+          return;
+        }
+        json = await res.json();
+      } catch {
+        bugEmptyRow(tbody, 6, "Gangguan koneksi. Coba tekan Refresh.");
+        return;
+      }
+      const reports = json.data.reports || [];
+      const total = json.data.total || 0;
+      const info = document.getElementById("bugs-page-info");
+      if (info) {
+        const from = total === 0 ? 0 : bugOffset + 1;
+        const to = Math.min(bugOffset + reports.length, total);
+        info.textContent = `Menampilkan ${from}–${to} dari ${total} laporan`;
+      }
+      const prev = document.getElementById("btn-bugs-prev");
+      const next = document.getElementById("btn-bugs-next");
+      if (prev) prev.disabled = bugOffset <= 0;
+      if (next) next.disabled = bugOffset + reports.length >= total;
+      if (reports.length === 0) {
+        bugEmptyRow(tbody, 6, status ? `Tidak ada laporan berstatus ${status}.` : "Belum ada laporan bug.");
+        return;
+      }
+      tbody.replaceChildren();
+      for (const r of reports) {
+        const row = document.createElement("tr");
+        appendTextCell(row, bugDate(r.created_at));
+        const catCell = document.createElement("td");
+        catCell.appendChild(bugCategoryBadge(r.category));
+        row.appendChild(catCell);
+        const titleCell = document.createElement("td");
+        titleCell.className = "bug-title-cell";
+        titleCell.textContent = String(r.title ?? "-");
+        titleCell.title = String(r.title ?? "");
+        row.appendChild(titleCell);
+        const statusCell = document.createElement("td");
+        statusCell.appendChild(bugStatusBadge(r.status));
+        row.appendChild(statusCell);
+        appendTextCell(row, r.app_version ? `${r.app_version} / ${r.platform || "-"}` : "-");
+        const actions = document.createElement("td");
+        const detailBtn = document.createElement("button");
+        detailBtn.type = "button";
+        detailBtn.className = "btn-sm btn-action-muted";
+        detailBtn.textContent = "Detail";
+        detailBtn.addEventListener("click", () => openBugDetail(r.id));
+        actions.appendChild(detailBtn);
+        row.appendChild(actions);
+        tbody.appendChild(row);
+      }
+      loadBugNewCount();
+    }
+
+    function bugKvList(el, entries) {
+      el.replaceChildren();
+      for (const [label, value] of entries) {
+        const dt = document.createElement("dt");
+        dt.textContent = label;
+        const dd = document.createElement("dd");
+        dd.textContent = value;
+        el.append(dt, dd);
+      }
+    }
+
+    function closeBugDetail() {
+      bugCurrentId = null;
+      bugCurrentStatus = null;
+      bugCurrentNotes = null;
+      bugSaving = false;
+      const modal = document.getElementById("modal-bug-detail");
+      if (modal) modal.style.display = "none";
+      const feedback = document.getElementById("bug-detail-feedback");
+      if (feedback) feedback.textContent = "";
+    }
+
+    async function openBugDetail(id) {
+      if (!bugValidId(id)) return;
+      bugCurrentId = id;
+      bugSaving = false;
+      document.getElementById("bug-detail-loading").style.display = "block";
+      document.getElementById("bug-detail-content").style.display = "none";
+      document.getElementById("bug-detail-feedback").textContent = "";
+      openModal("modal-bug-detail");
+      let detail;
+      try {
+        const res = await apiFetch(`/admin/bugs/${encodeURIComponent(id)}`);
+        if (!res.ok) {
+          document.getElementById("bug-detail-loading").textContent =
+            res.status === 404 ? "Laporan tidak ditemukan. Mungkin sudah ditutup arsip." :
+            res.status === 401 || res.status === 403 ? "Akses ditolak. Silakan login ulang sebagai admin." :
+            "Gagal memuat detail. Coba lagi.";
+          return;
+        }
+        detail = (await res.json()).data;
+      } catch {
+        document.getElementById("bug-detail-loading").textContent = "Gangguan koneksi. Coba lagi.";
+        return;
+      }
+      document.getElementById("bug-detail-loading").style.display = "none";
+      document.getElementById("bug-detail-content").style.display = "block";
+      document.getElementById("bug-detail-subject").textContent = detail.title || "-";
+      const desc = document.getElementById("bug-detail-description");
+      desc.textContent = detail.description || "-";
+      document.getElementById("bug-detail-contact").textContent = detail.contact_email || "(tidak ada)";
+      bugKvList(document.getElementById("bug-detail-env"), [
+        ["Versi aplikasi", detail.app_version || "-"],
+        ["Platform", detail.platform || "-"],
+        ["OS", detail.os_info || "-"],
+        ["Dibuat", bugDate(detail.created_at)],
+        ["Diperbarui", bugDate(detail.updated_at)],
+      ]);
+      const diagBox = document.getElementById("bug-detail-diagnostics");
+      diagBox.replaceChildren();
+      if (detail.diagnostics && typeof detail.diagnostics === "object") {
+        const dl = document.createElement("dl");
+        dl.className = "bug-kv";
+        const order = ["architecture", "memoryTotalGB", "memoryFreeGB", "tabCount", "groupCount", "accountCount", "presetCount", "lastErrorCode", "processContext", "featureContext", "timestamp"];
+        for (const key of order) {
+          if (detail.diagnostics[key] === undefined) continue;
+          const dt = document.createElement("dt");
+          dt.textContent = key;
+          const dd = document.createElement("dd");
+          dd.textContent = String(detail.diagnostics[key]);
+          dl.append(dt, dd);
+        }
+        if (!dl.children.length) {
+          const empty = document.createElement("div");
+          empty.style.cssText = "font-size:12px;color:var(--text-dim);";
+          empty.textContent = "Data diagnostik tidak disertakan.";
+          diagBox.appendChild(empty);
+        } else {
+          diagBox.appendChild(dl);
+        }
+      } else {
+        const empty = document.createElement("div");
+        empty.style.cssText = "font-size:12px;color:var(--text-dim);";
+        empty.textContent = "Data diagnostik tidak disertakan.";
+        diagBox.appendChild(empty);
+      }
+      const stackBox = document.getElementById("bug-detail-stack");
+      const stack = detail.diagnostics && typeof detail.diagnostics.sanitizedStack === "string"
+        ? detail.diagnostics.sanitizedStack
+        : "";
+      stackBox.textContent = stack || "(tidak ada stack tersanitasi)";
+      bugKvList(document.getElementById("bug-detail-tech"), [
+        ["ID Laporan", detail.id || "-"],
+        ["Kategori", BUG_KNOWN_CATEGORIES.includes(detail.category) ? detail.category : "UNKNOWN"],
+        ["User terkait", detail.user_id ? "tertaut (ID internal)" : "anonim"],
+        ["Perangkat", detail.device_id ? "terverifikasi" : "-"],
+      ]);
+      const statusSel = document.getElementById("bug-detail-status");
+      statusSel.value = BUG_KNOWN_STATUSES.includes(detail.status) ? detail.status : "NEW";
+      const notesEl = document.getElementById("bug-detail-notes");
+      notesEl.value = typeof detail.admin_notes === "string" ? detail.admin_notes : "";
+      bugCurrentStatus = statusSel.value;
+      bugCurrentNotes = notesEl.value;
+    }
+
+    async function saveBugDetail() {
+      if (!bugCurrentId || bugSaving) return;
+      const statusSel = document.getElementById("bug-detail-status");
+      const notesEl = document.getElementById("bug-detail-notes");
+      const feedback = document.getElementById("bug-detail-feedback");
+      const nextStatus = statusSel.value;
+      const nextNotes = notesEl.value;
+      if (!BUG_KNOWN_STATUSES.includes(nextStatus)) {
+        feedback.textContent = "Status tidak valid.";
+        return;
+      }
+      if (nextNotes.length > 2000) {
+        feedback.textContent = "Catatan maksimal 2000 karakter.";
+        return;
+      }
+      const patch = {};
+      if (nextStatus !== bugCurrentStatus) patch.status = nextStatus;
+      if (nextNotes !== bugCurrentNotes) patch.admin_notes = nextNotes;
+      if (Object.keys(patch).length === 0) {
+        feedback.textContent = "Tidak ada perubahan untuk disimpan.";
+        return;
+      }
+      bugSaving = true;
+      const saveBtn = document.getElementById("btn-save-bug");
+      if (saveBtn) saveBtn.disabled = true;
+      feedback.textContent = "Menyimpan...";
+      try {
+        const res = await apiFetch(`/admin/bugs/${encodeURIComponent(bugCurrentId)}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(patch),
+        });
+        if (!res.ok) {
+          feedback.textContent =
+            res.status === 429 ? "Terlalu banyak perubahan. Tunggu sebentar lalu coba lagi." :
+            res.status === 401 || res.status === 403 ? "Akses ditolak. Silakan login ulang sebagai admin." :
+            "Gagal menyimpan. Coba lagi.";
+          return;
+        }
+        const updated = (await res.json()).data;
+        bugCurrentStatus = updated.status;
+        bugCurrentNotes = typeof updated.admin_notes === "string" ? updated.admin_notes : "";
+        feedback.textContent = "Perubahan tersimpan.";
+        loadBugs();
+      } catch {
+        feedback.textContent = "Gangguan koneksi. Perubahan belum tersimpan.";
+      } finally {
+        bugSaving = false;
+        if (saveBtn) saveBtn.disabled = false;
+      }
+    }
+
     // 10. Releases
     async function loadReleases() {
       const tbody = document.getElementById("releases-table-body");
@@ -2335,6 +2767,7 @@
       else if (action === "toggle-promo") togglePromo(button.dataset.promoId, button.dataset.nextStatus);
       else if (action === "copy-license-prefix") navigator.clipboard.writeText(button.dataset.copyValue || "").then(() => alert("Copied!"));
       else if (action === "hide-license-key") clearRevealedLicenseKey();
+      else if (action === "close-bug-detail") closeBugDetail();
     });
     window.addEventListener("beforeunload", clearRevealedLicenseKey);
     document.addEventListener("keydown", event => {
@@ -2342,8 +2775,14 @@
     });
 
     // Search filters
+    document.getElementById("bug-status-filter")?.addEventListener("change", () => { bugOffset = 0; loadBugs(); });
+    document.getElementById("btn-refresh-bugs")?.addEventListener("click", () => loadBugs());
+    document.getElementById("btn-bugs-prev")?.addEventListener("click", () => { bugOffset = Math.max(0, bugOffset - BUG_PAGE_SIZE); loadBugs(); });
+    document.getElementById("btn-bugs-next")?.addEventListener("click", () => { bugOffset += BUG_PAGE_SIZE; loadBugs(); });
+    document.getElementById("btn-save-bug")?.addEventListener("click", () => saveBugDetail());
     document.getElementById("user-search")?.addEventListener("input", () => loadUsers());
     document.getElementById("user-status-filter")?.addEventListener("change", () => loadUsers());
+    document.getElementById("user-refresh")?.addEventListener("click", () => loadUsers());
     document.getElementById("license-search")?.addEventListener("input", () => loadLicenses());
     document.getElementById("license-type-filter")?.addEventListener("change", () => loadLicenses());
     document.getElementById("license-status-filter")?.addEventListener("change", () => loadLicenses());
@@ -2378,7 +2817,7 @@
 
     // Google Login Action
     document.getElementById("btn-google-login").addEventListener("click", async () => {
-      window.location.href = "/api/v1/web-auth/google/start?return_to=%2Fadmin%2F";
+      window.location.href = "/api/v1/web-auth/google/start?return_to=%2Fatur%2F";
     });
 
     // Boot

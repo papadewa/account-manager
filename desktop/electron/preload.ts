@@ -56,6 +56,7 @@ contextBridge.exposeInMainWorld("api", {
   tabsSwitch: (tabId:string, bounds:any) => ipcRenderer.invoke("tabs:switch", tabId, bounds),
   tabsClose: (tabId:string) => ipcRenderer.invoke("tabs:close", tabId),
   tabsCloseOthers: (keepId:string) => ipcRenderer.invoke("tabs:closeOthers", keepId),
+  tabsCloseByPreset: (presetId:string) => ipcRenderer.invoke("tabs:closeByPreset", presetId),
   tabsDuplicate: (tabId:string, bounds:any) => ipcRenderer.invoke("tabs:duplicate", tabId, bounds),
   tabsReload: (tabId?:string, bounds?:any) => ipcRenderer.invoke("tabs:reload", tabId, bounds),
   tabsNavigate: (tabId:string, url:string) => ipcRenderer.invoke("tabs:navigate", tabId, url),
@@ -110,7 +111,7 @@ contextBridge.exposeInMainWorld("api", {
   // Presets (Phase 8.5)
   presetList: () => ipcRenderer.invoke("preset:list"),
   presetGet: (id: string) => ipcRenderer.invoke("preset:get", id),
-  presetCreate: (name: string, items?: any[]) => ipcRenderer.invoke("preset:create", name, items),
+  presetCreate: (name: string, items?: any[], color?: string) => ipcRenderer.invoke("preset:create", name, items, color),
   presetUpdate: (id: string, patch: any) => ipcRenderer.invoke("preset:update", id, patch),
   presetDelete: (id: string) => ipcRenderer.invoke("preset:delete", id),
   presetAddItems: (presetId: string, items: any[]) => ipcRenderer.invoke("preset:addItems", presetId, items),
@@ -135,4 +136,8 @@ contextBridge.exposeInMainWorld("api", {
   extensionsSelectFolder: () => ipcRenderer.invoke("extensions:selectFolder"),
   // Feedback & In-App Rating (Phase 15)
   feedbackSubmit: (payload: { rating: number; comment?: string; display_name?: string }) => ipcRenderer.invoke("feedback:submit", payload),
+  // Bug Reporter (Phase J) — minimal surface: preview, submit, sanitized error forward
+  bugGetDiagnostics: () => ipcRenderer.invoke("bug:getDiagnostics"),
+  bugSubmitReport: (fields: any) => ipcRenderer.invoke("bug:submitReport", fields),
+  bugRecordError: (evt: any) => ipcRenderer.invoke("bug:recordError", evt),
 });

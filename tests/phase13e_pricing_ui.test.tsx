@@ -75,7 +75,7 @@ describe("Phase 13E — public pricing and admin operational UI", () => {
   it("keeps marketing text out of the component and prices/rules out of the content file", () => {
     const component = fs.readFileSync("web/public/src/pages/public/PricingPage.tsx", "utf8");
     const content = fs.readFileSync("web/public/src/content/pricingContent.ts", "utf8");
-    for (const text of ["Pilihan tahunan", "Beli di TokoTelegram", "Dari pembelian ke aktivasi.", "Harga standar setelah promo Founder"]) {
+    for (const text of ["Pilihan tahunan", "Beli di TokoTelegram", "Dari pembelian ke aktivasi.", "Harga Standard setelah Founder"]) {
       expect(component).not.toContain(text); expect(content).toContain(text);
     }
     expect(content).not.toMatch(/15900|79900|129900|19900|89900|149900|current_price|standard_price|activation_limit|external_purchase_url|founder_purchase_count/);

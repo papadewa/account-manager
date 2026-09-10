@@ -39,7 +39,7 @@ describe("Phase 14D — Production Monitoring, Runbooks & Operational Launch", (
         const body = await healthRes.json() as any;
         expect(body.success).toBe(true);
         expect(body.data.status).toBe("healthy");
-        expect(body.data.version).toBe("1.0.0");
+        expect(body.data.version).toBe("1.1.0");
         expect(typeof body.data.uptime).toBe("number");
 
         // Strict Privacy Assertions: No database internal metrics

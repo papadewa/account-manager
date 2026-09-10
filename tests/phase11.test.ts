@@ -590,6 +590,145 @@ describe("Phase 11 — Admin Dashboard & Administration Foundation", () => {
   });
 
   // =========================================================================
+  // 9. PHASE D — ADMIN TARGET PROTECTION (R1)
+  // =========================================================================
+  describe("9. Phase D Admin Target Protection", () => {
+    it("blocks an admin suspending themselves", async () => {
+      const { user: admin, token: adminToken } = createTestUser("ADMIN");
+      const res = await fetch(`${baseUrl}/admin/users/${admin.id}/suspend`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${adminToken}` },
+      });
+      expect(res.status).toBe(403);
+      expect((await res.json()).error.code).toBe("ADMIN_SUSPEND_PROTECTED");
+      expect(userRepo.findById(admin.id)?.status).toBe("ACTIVE");
+    });
+
+    it("blocks an admin suspending another admin via crafted request", async () => {
+      const { token: adminToken } = createTestUser("ADMIN");
+      const { user: otherAdmin } = createTestUser("ADMIN");
+      const res = await fetch(`${baseUrl}/admin/users/${otherAdmin.id}/suspend`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${adminToken}` },
+      });
+      expect(res.status).toBe(403);
+      expect((await res.json()).error.code).toBe("ADMIN_SUSPEND_PROTECTED");
+      expect(userRepo.findById(otherAdmin.id)?.status).toBe("ACTIVE");
+    });
+
+    it("still allows suspending and restoring an ordinary user", async () => {
+      const { token: adminToken } = createTestUser("ADMIN");
+      const { user: target } = createTestUser("USER");
+      const suspendRes = await fetch(`${baseUrl}/admin/users/${target.id}/suspend`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${adminToken}` },
+      });
+      expect(suspendRes.status).toBe(200);
+      const restoreRes = await fetch(`${baseUrl}/admin/users/${target.id}/restore`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${adminToken}` },
+      });
+      expect(restoreRes.status).toBe(200);
+      expect(userRepo.findById(target.id)?.status).toBe("ACTIVE");
+    });
+
+    it("allows restoring a historically suspended admin (recovery path)", async () => {
+      const { token: adminToken } = createTestUser("ADMIN");
+      const { user: suspendedAdmin } = createTestUser("ADMIN", "SUSPENDED");
+      const res = await fetch(`${baseUrl}/admin/users/${suspendedAdmin.id}/restore`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${adminToken}` },
+      });
+      expect(res.status).toBe(200);
+      expect(userRepo.findById(suspendedAdmin.id)?.status).toBe("ACTIVE");
+    });
+
+    it("keeps admin demotion rejected", async () => {
+      const { token: adminToken } = createTestUser("ADMIN");
+      const { user: otherAdmin } = createTestUser("ADMIN");
+      const res = await fetch(`${baseUrl}/admin/users/${otherAdmin.id}/role`, {
+        method: "PATCH",
+        headers: { Authorization: `Bearer ${adminToken}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ role: "USER" }),
+      });
+      expect(res.status).toBe(403);
+      expect((await res.json()).error.code).toBe("ADMIN_ROLE_PROTECTED");
+    });
+
+    it("records an audit event when promoting a user to admin", async () => {
+      const { token: adminToken, user: adminUser } = createTestUser("ADMIN");
+      const { user: target } = createTestUser("USER");
+      const res = await fetch(`${baseUrl}/admin/users/${target.id}/role`, {
+        method: "PATCH",
+        headers: { Authorization: `Bearer ${adminToken}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ role: "ADMIN" }),
+      });
+      expect(res.status).toBe(200);
+      const logs = db.prepare("SELECT * FROM audit_logs WHERE action = 'PROMOTE_USER_TO_ADMIN' AND target_id = ?").all(target.id) as any[];
+      expect(logs).toHaveLength(1);
+      expect(logs[0].admin_user_id).toBe(adminUser.id);
+      expect(JSON.parse(logs[0].metadata).new_role).toBe("ADMIN");
+    });
+  });
+
+  // =========================================================================
+  // 10. PHASE D — LIST DTO, LIMITER, QUERY HARDENING (R3/R4/R5)
+  // =========================================================================
+  describe("10. Phase D List DTO and Query Safety", () => {
+    it("omits provider identifiers from the user list DTO", async () => {
+      const { token: adminToken } = createTestUser("ADMIN");
+      createTestUser("USER");
+      const res = await fetch(`${baseUrl}/admin/users?limit=10`, {
+        headers: { Authorization: `Bearer ${adminToken}` },
+      });
+      expect(res.status).toBe(200);
+      const json = await res.json();
+      expect(json.data.total).toBeGreaterThanOrEqual(2);
+      for (const u of json.data.users) {
+        expect(u).not.toHaveProperty("provider_user_id");
+        expect(u).not.toHaveProperty("provider");
+        expect(u.id).toBeTruthy();
+        expect(u.email).toBeTruthy();
+        expect(u.role).toMatch(/^(USER|ADMIN)$/);
+      }
+    });
+
+    it("clamps invalid limit/offset and treats wildcards literally", async () => {
+      const { token: adminToken } = createTestUser("ADMIN");
+      const auth = { Authorization: `Bearer ${adminToken}` };
+      for (const query of ["limit=abc", "limit=0", "limit=-5", "limit=99999", "offset=-3", "offset=abc"]) {
+        const res = await fetch(`${baseUrl}/admin/users?${query}`, { headers: auth });
+        expect(res.status).toBe(200);
+      }
+      const huge = await (await fetch(`${baseUrl}/admin/users?limit=99999`, { headers: auth })).json();
+      expect(huge.data.users.length).toBeLessThanOrEqual(100);
+      // literal % must not act as a wildcard across all rows
+      const pct = await (await fetch(`${baseUrl}/admin/users?search=${encodeURIComponent("%")}`, { headers: auth })).json();
+      expect(pct.data.total).toBe(0);
+    });
+
+    it("rate-limits abusive user-mutation bursts without blocking reads", async () => {
+      const { token: adminToken } = createTestUser("ADMIN");
+      const { user: target } = createTestUser("USER");
+      const auth = { Authorization: `Bearer ${adminToken}`, "Content-Type": "application/json" };
+      let limited = 0;
+      for (let i = 0; i < 35; i++) {
+        const res = await fetch(`${baseUrl}/admin/users/${target.id}/role`, {
+          method: "PATCH", headers: auth, body: JSON.stringify({ role: "ADMIN" }),
+        });
+        if (res.status === 429) limited++;
+        await res.text().catch(() => {});
+      }
+      expect(limited).toBeGreaterThan(0);
+      // reads stay available through the mutation-specific limiter
+      const list = await fetch(`${baseUrl}/admin/users?limit=5`, {
+        headers: { Authorization: `Bearer ${adminToken}` },
+      });
+      expect(list.status).toBe(200);
+    });
+  });
+
+  // =========================================================================
   // 8. ADMIN NOTIFICATION FOUNDATION
   // =========================================================================
   describe("8. Admin Notification Foundation", () => {

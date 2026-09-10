@@ -46,20 +46,30 @@ export class ExtensionPopupHost {
     const extensionOrigin = `chrome-extension://${extensionId}`;
     const targetUrl = `${extensionOrigin}/${cleanPopupPath}`;
 
-    // Dimensions
-    const width = 380;
-    const height = 480;
+    // Resolved parent window (Account Manager main window)
+    const resolvedParent = parentWindow || BrowserWindow.getAllWindows().find(w => !w.isDestroyed() && w !== this.currentPopup);
+    const preloadPath = getExtensionPopupPreloadPath();
+
+    // Base dimensions (generous room for modern Chrome extensions)
+    const baseWidth = 430;
+    const baseHeight = 520;
+    const margin = 16;
+    const topOffset = 76; // Positioned neatly below tab bar and navigation toolbar
 
     let x: number | undefined;
     let y: number | undefined;
 
-    if (anchorBounds) {
-      // Position right below the anchor button
-      x = Math.round(anchorBounds.x + anchorBounds.width - width);
+    if (resolvedParent && !resolvedParent.isDestroyed()) {
+      const winBounds = resolvedParent.getContentBounds();
+      // Pinned directly to the top-right corner of the active Account Manager window
+      x = Math.round(winBounds.x + winBounds.width - baseWidth - margin);
+      y = Math.round(winBounds.y + topOffset);
+    } else if (anchorBounds) {
+      x = Math.round(anchorBounds.x + anchorBounds.width - baseWidth);
       y = Math.round(anchorBounds.y + anchorBounds.height + 6);
     } else {
       const cursor = screen.getCursorScreenPoint();
-      x = cursor.x - Math.round(width / 2);
+      x = cursor.x - Math.round(baseWidth / 2);
       y = cursor.y + 10;
     }
 
@@ -67,29 +77,28 @@ export class ExtensionPopupHost {
     const display = screen.getDisplayNearestPoint({ x: x ?? 100, y: y ?? 100 });
     const workArea = display.workArea;
     if (x !== undefined) {
-      x = Math.max(workArea.x + 10, Math.min(x, workArea.x + workArea.width - width - 10));
+      x = Math.max(workArea.x + 10, Math.min(x, workArea.x + workArea.width - baseWidth - 10));
     }
     if (y !== undefined) {
-      y = Math.max(workArea.y + 10, Math.min(y, workArea.y + workArea.height - height - 10));
+      y = Math.max(workArea.y + 10, Math.min(y, workArea.y + workArea.height - baseHeight - 10));
     }
-
-    const resolvedParent = parentWindow || BrowserWindow.getAllWindows().find(w => !w.isDestroyed() && w !== this.currentPopup);
-    const preloadPath = getExtensionPopupPreloadPath();
 
     const popup = new BrowserWindow({
       parent: resolvedParent,
-      width,
-      height,
+      width: baseWidth,
+      height: baseHeight,
       x,
       y,
       frame: false,
-      resizable: false,
+      hasShadow: true,
+      roundedCorners: true,
+      resizable: true, // Allows smooth dynamic auto-sizing to fit extension content
       minimizable: false,
       maximizable: false,
       fullscreenable: false,
       alwaysOnTop: true,
       skipTaskbar: true,
-      backgroundColor: "#1C1917", // Matches Account Manager surface color
+      backgroundColor: "#18181B", // Matches Account Manager surface color
       show: false,
       webPreferences: {
         partition, // Strict isolation: exactly the active Account partition
@@ -100,6 +109,88 @@ export class ExtensionPopupHost {
     this.currentPopup = popup;
     this.currentExtensionId = extensionId;
     this.currentProfileId = activeProfileId;
+
+    // Obsidian Gold Theme CSS for Extension Popup Card
+    const popupThemeCSS = `
+      html {
+        box-sizing: border-box !important;
+        background-color: #18181B !important;
+      }
+      *, *:before, *:after {
+        box-sizing: inherit !important;
+      }
+      body {
+        margin: 0 !important;
+        border: 1px solid rgba(245, 158, 11, 0.3) !important;
+        border-radius: 12px !important;
+        box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 16px 36px rgba(0, 0, 0, 0.75) !important;
+        overflow-x: hidden !important;
+        overflow-y: auto !important;
+        box-sizing: border-box !important;
+      }
+      /* Sleek Obsidian Gold Custom Scrollbar */
+      ::-webkit-scrollbar {
+        width: 6px !important;
+        height: 6px !important;
+      }
+      ::-webkit-scrollbar-track {
+        background: transparent !important;
+      }
+      ::-webkit-scrollbar-thumb {
+        background: #3F3F46 !important;
+        border-radius: 9999px !important;
+      }
+      ::-webkit-scrollbar-thumb:hover {
+        background: #F59E0B !important;
+      }
+    `;
+
+    // Dynamic auto-resizing based on extension popup content size
+    const adjustPopupSize = async () => {
+      if (!popup || popup.isDestroyed()) return;
+      try {
+        const dims = await popup.webContents.executeJavaScript(`
+          (function() {
+            var b = document.body;
+            var h = document.documentElement;
+            if (!b) return null;
+            var w = Math.max(h.scrollWidth, b.scrollWidth, h.offsetWidth, b.offsetWidth);
+            var ht = Math.max(h.scrollHeight, b.scrollHeight, h.offsetHeight, b.offsetHeight);
+            return { width: w, height: ht };
+          })()
+        `);
+        if (dims && dims.width && dims.height && !popup.isDestroyed()) {
+          // Clamp between comfortable min and max limits
+          const targetWidth = Math.min(Math.max(dims.width + 4, 400), 560);
+          const targetHeight = Math.min(Math.max(dims.height + 4, 480), 640);
+
+          if (resolvedParent && !resolvedParent.isDestroyed()) {
+            const currentWinBounds = resolvedParent.getContentBounds();
+            const newX = Math.round(currentWinBounds.x + currentWinBounds.width - targetWidth - margin);
+            const newY = Math.round(currentWinBounds.y + topOffset);
+            popup.setBounds({ x: newX, y: newY, width: targetWidth, height: targetHeight });
+          } else {
+            popup.setContentSize(targetWidth, targetHeight);
+          }
+        }
+      } catch (err) {
+        // Silently tolerate if content measurement is not accessible
+      }
+    };
+
+    popup.webContents.on("dom-ready", async () => {
+      try {
+        await popup.webContents.insertCSS(popupThemeCSS);
+        await adjustPopupSize();
+      } catch {}
+    });
+
+    popup.webContents.on("did-finish-load", async () => {
+      try {
+        await popup.webContents.insertCSS(popupThemeCSS);
+        await adjustPopupSize();
+      } catch {}
+    });
 
     // Navigation lock: only allow navigating within extension origin
     popup.webContents.on("will-navigate", (event, navUrl) => {
