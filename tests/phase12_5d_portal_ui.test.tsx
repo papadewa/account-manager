@@ -59,6 +59,7 @@ const auth = { "GET /api/v1/web-auth/session": session };
 
 beforeEach(() => {
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+  sessionStorage.clear();
   vi.stubGlobal("scrollTo", vi.fn());
   Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: vi.fn() } });
 });
@@ -67,6 +68,7 @@ afterEach(async () => {
   if (root) await act(async () => root!.unmount());
   host?.remove(); root = null; host = null;
   vi.unstubAllGlobals();
+  sessionStorage.clear();
 });
 
 describe("Phase 12.5D — public routes", () => {
@@ -102,6 +104,26 @@ describe("Phase 12.5D — public routes", () => {
 });
 
 describe("Phase 12.5D — auth and route protection", () => {
+  it.each([
+    { name: "normal web logged out", route: "/features", routes: unauth, login: true, account: false, download: true },
+    { name: "normal web logged in", route: "/features", routes: auth, login: false, account: true, download: true },
+    { name: "embedded web logged out", route: "/features?embedded=desktop", routes: unauth, login: false, account: false, download: false },
+    { name: "embedded web logged in", route: "/features?embedded=desktop", routes: auth, login: false, account: true, download: false },
+  ])("implements the navbar matrix for $name", async ({ route, routes, login, account, download }) => {
+    const view = await renderAt(route, routes);
+    const nav = view.querySelector("#public-navigation")!;
+    expect(Boolean(nav.querySelector('a[href="/login"]'))).toBe(login);
+    expect(Boolean(nav.querySelector('a[href="/account"]'))).toBe(account);
+    expect(Boolean(nav.querySelector('a[href="/download"]'))).toBe(download);
+  });
+
+  it("keeps the desktop hub explicitly marked embedded, refreshes auth, and uses the runtime version", () => {
+    const text = read("desktop/src/App.tsx");
+    expect(text).toContain('src="https://accountmanager.my.id/?embedded=desktop"');
+    expect(text.match(/setWebHubKey\(k => k \+ 1\)/g)?.length).toBeGreaterThanOrEqual(3);
+    expect(text).toContain('PORTABLE EDITION • v{updateState.currentVersion || "0.0.0"}');
+    expect(text).not.toContain("PORTABLE EDITION • v1.0.0");
+  });
   it("bootstraps the browser session with credentials include", async () => { await renderAt("/login", unauth); expect(fetch).toHaveBeenCalledWith("/api/v1/web-auth/session", expect.objectContaining({ credentials: "include" })); });
   it("redirects an unauthenticated account route to login", async () => { await renderAt("/account", unauth); expect(window.location.pathname).toBe("/login"); });
   it("allows an authenticated user into account overview", async () => { const view = await renderAt("/account", { ...auth, "GET /api/v1/portal/overview": { success: true, data: { user: { ...user, createdAt: "2026-01-01T00:00:00Z", lastLoginAt: null }, plan: { code: "FREE" }, license: freeLicense, devices: { activeCount: 0, releasedCount: 0 }, latestRelease: { downloadAvailable: false, release: null } } } }); expect(view.textContent).toContain("Halo, Portal"); });

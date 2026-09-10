@@ -96,6 +96,7 @@ export interface ProtectedDeviceIdentityPayload {
   device_secret: string; // 64 hex characters (256-bit high-entropy secret)
   public_device_id: string; // "dev_" + 32 hex chars
   created_at: number;
+  identity_origin?: "legacy_display_migration";
 }
 
 export class DeviceIdentityService {
@@ -172,6 +173,7 @@ export class DeviceIdentityService {
   private ensureIdentityLoaded(): void {
     const encPath = this.getIdentityEncPath();
     const displayPath = this.getDisplayIdPath();
+    const encryptedIdentityExists = fs.existsSync(encPath);
 
     if (this.inMemorySecret && this.inMemoryPublicId) {
       // If we previously operated in ephemeral memory mode because OS protection was
@@ -183,7 +185,7 @@ export class DeviceIdentityService {
       return;
     }
 
-    if (fs.existsSync(encPath)) {
+    if (encryptedIdentityExists) {
       if (!this.storageAdapter.isAvailable()) {
         // OS protection is not yet available (e.g. before app.whenReady() in Electron).
         // CRITICAL: Never reprovision while storage adapter is temporarily unavailable,
@@ -206,17 +208,20 @@ export class DeviceIdentityService {
 
         if (
           parsed &&
-          parsed.version === 1 &&
+          (parsed.version === 1 || parsed.version === 2) &&
           typeof parsed.device_secret === "string" &&
-          parsed.device_secret.length === 64
+          /^[a-f0-9]{64}$/.test(parsed.device_secret)
         ) {
           const expectedPublicId = DeviceIdentityService.derivePublicId(parsed.device_secret);
-          if (parsed.public_device_id === expectedPublicId) {
+          const isValidLegacyMigration = parsed.version === 2
+            && parsed.identity_origin === "legacy_display_migration"
+            && this.isValidPublicId(parsed.public_device_id);
+          if (parsed.public_device_id === expectedPublicId || isValidLegacyMigration) {
             this.inMemorySecret = parsed.device_secret;
-            this.inMemoryPublicId = expectedPublicId;
+            this.inMemoryPublicId = parsed.public_device_id;
 
             // Re-sync plaintext display file if missing or tampered
-            this.syncDisplayFile(expectedPublicId, displayPath);
+            this.syncDisplayFile(parsed.public_device_id, displayPath);
             return;
           }
         }
@@ -226,6 +231,15 @@ export class DeviceIdentityService {
       }
     }
 
+    // A pre-14E installation may already have a stable public ID but no
+    // DPAPI payload. Adopt that ID once, protect a fresh private secret, and
+    // preserve the server-side binding instead of allocating a phantom device.
+    const legacyDisplayId = encryptedIdentityExists ? null : this.readDisplayFile(displayPath);
+    if (legacyDisplayId) {
+      this.adoptLegacyDisplayIdentity(legacyDisplayId, encPath);
+      return;
+    }
+
     // Provision fresh installation identity
     this.provisionNewIdentity(encPath, displayPath);
   }
@@ -233,11 +247,13 @@ export class DeviceIdentityService {
   private persistEncryptedPayload(secret: string, publicId: string, encPath: string): boolean {
     if (!this.storageAdapter.isAvailable()) return false;
     try {
+      const isDerivedIdentity = publicId === DeviceIdentityService.derivePublicId(secret);
       const payload: ProtectedDeviceIdentityPayload = {
-        version: 1,
+        version: isDerivedIdentity ? 1 : 2,
         device_secret: secret,
         public_device_id: publicId,
         created_at: Date.now(),
+        ...(isDerivedIdentity ? {} : { identity_origin: "legacy_display_migration" as const }),
       };
       fs.mkdirSync(this.settingsDir, { recursive: true });
       const encrypted = this.storageAdapter.encrypt(JSON.stringify(payload));
@@ -270,6 +286,18 @@ export class DeviceIdentityService {
     this.syncDisplayFile(newPublicId, displayPath);
   }
 
+  private adoptLegacyDisplayIdentity(publicId: string, encPath: string): void {
+    const secret = crypto.randomBytes(32).toString("hex");
+    const persisted = this.persistEncryptedPayload(secret, publicId, encPath);
+    if (!persisted) {
+      // Keep the public installation ID stable even before DPAPI becomes
+      // available. The private secret stays memory-only until ensurePersisted.
+      console.warn("[DeviceIdentity] OS protection unavailable while adopting legacy identity (safe event code: OS_PROTECTION_UNAVAILABLE)");
+    }
+    this.inMemorySecret = secret;
+    this.inMemoryPublicId = publicId;
+  }
+
   private syncDisplayFile(publicId: string, displayPath: string): void {
     try {
       let currentContent = "";
@@ -290,7 +318,7 @@ export class DeviceIdentityService {
     try {
       if (fs.existsSync(displayPath)) {
         const content = fs.readFileSync(displayPath, "utf8").trim();
-        if (content.startsWith("dev_") && content.length >= 36) {
+        if (this.isValidPublicId(content)) {
           return content;
         }
       }
@@ -298,5 +326,9 @@ export class DeviceIdentityService {
       // Display file read failure is non-fatal
     }
     return null;
+  }
+
+  private isValidPublicId(value: unknown): value is string {
+    return typeof value === "string" && /^dev_[A-Za-z0-9_-]{16,128}$/.test(value);
   }
 }

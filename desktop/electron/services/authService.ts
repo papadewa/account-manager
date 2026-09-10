@@ -130,7 +130,6 @@ export class AuthService {
 
     this.currentSession = session;
     apiClient.setAuthenticatedSession(token, user.id);
-    void this.syncWebCookie(session.web_token);
     return session;
   }
 
@@ -158,26 +157,25 @@ export class AuthService {
       const user = await apiClient.fetchCurrentUser();
       if (user) {
         this.saveSessionToDisk(saved.token, user, saved.web_token);
-        void this.syncWebCookie(saved.web_token);
+        await this.syncWebCookie(saved.web_token);
         return user;
       }
     } catch (err) {
       // A genuine transport outage may retain the saved local session. Any
       // server response (especially 401/403) is authoritative and logs out.
       if (err instanceof ApiClientError && err.kind === "transport" && saved.user) {
-        void this.syncWebCookie(saved.web_token);
+        await this.syncWebCookie(saved.web_token);
         return saved.user;
       }
-      this.logout();
+      await this.logoutAndClearWebSession();
     }
     return null;
   }
 
-  logout(): boolean {
+  private clearLocalSession(): boolean {
     this.currentSession = null;
     apiClient.clearCachedEntitlement();
     apiClient.clearAuthenticatedSession();
-    void this.clearWebCookie();
     try {
       const p = this.getSessionPath();
       if (fs.existsSync(p)) {
@@ -187,6 +185,18 @@ export class AuthService {
       console.warn("[authService] failed to remove session file:", e?.message);
     }
     return true;
+  }
+
+  logout(): boolean {
+    const cleared = this.clearLocalSession();
+    void this.clearWebCookie();
+    return cleared;
+  }
+
+  async logoutAndClearWebSession(): Promise<boolean> {
+    const cleared = this.clearLocalSession();
+    await this.clearWebCookie();
+    return cleared;
   }
 
   /**
@@ -266,6 +276,7 @@ export class AuthService {
           }
 
           this.saveSessionToDisk(sessionToken, authenticatedUser, returnedWebToken || undefined);
+          await this.syncWebCookie(returnedWebToken || undefined);
 
           res.writeHead(200, { "Content-Type": "text/html" });
           res.end(this.renderAuthResultHtml("Login Successful!", `Welcome, ${authenticatedUser.display_name}. You can close this tab and return to Account Manager.`, true));
@@ -327,6 +338,7 @@ export class AuthService {
   async loginWithDevUser(email: string, displayName?: string): Promise<UserEntity> {
     const authResult = await apiClient.loginDevSession(email, displayName);
     this.saveSessionToDisk(authResult.token, authResult.user);
+    await this.syncWebCookie();
     return authResult.user;
   }
 

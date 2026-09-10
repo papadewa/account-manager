@@ -84,7 +84,8 @@ export class ApiClient {
   constructor(
     customBaseUrl?: string,
     customSettingsDir?: string,
-    customStorageAdapter?: SecureStorageAdapter
+    customStorageAdapter?: SecureStorageAdapter,
+    customAppVersion?: string,
   ) {
     const appVersion = (() => {
       try {
@@ -95,7 +96,7 @@ export class ApiClient {
     })();
     this.baseUrl = customBaseUrl || getDesktopEndpoints().API;
     this.settingsDirOverride = customSettingsDir || null;
-    this.defaultAppVersion = appVersion;
+    this.defaultAppVersion = customAppVersion?.trim() || appVersion;
 
     const initialSettingsDir = this.getSettingsDirectory();
     const adapter = customStorageAdapter || new ElectronSafeStorageAdapter();
@@ -568,6 +569,10 @@ export class ApiClient {
         body: JSON.stringify({
           device_identifier: deviceId,
           license_key: licenseKey,
+          device_name: "Windows PC",
+          platform: process.platform,
+          architecture: process.arch,
+          app_version: this.defaultAppVersion,
         }),
       });
 
@@ -683,7 +688,7 @@ export class ApiClient {
         device_name: deviceName,
         platform: process.platform,
         architecture: process.arch,
-        app_version: "1.0.0",
+        app_version: this.defaultAppVersion,
       }),
     });
 

@@ -120,6 +120,39 @@ describe("Phase 14E — Device Identity & Offline Licensing Hardening", () => {
       expect(publicId2).toBe(publicId1);
     });
 
+    it("adopts a legacy display-only identity once and keeps it stable after restart", () => {
+      const dir = createTempDir();
+      const legacyPublicId = "dev_legacyinstallation1234567890abcd";
+      fs.writeFileSync(path.join(dir, "device_id.txt"), legacyPublicId, "utf8");
+      const adapter = new SimulatedStorageAdapter("legacy-machine", "legacy-user");
+
+      const firstStart = new DeviceIdentityService(dir, adapter);
+      const firstSecret = firstStart.getDeviceSecret();
+      expect(firstStart.getPublicDeviceId()).toBe(legacyPublicId);
+      expect(fs.existsSync(path.join(dir, "device_identity.enc"))).toBe(true);
+
+      const restart = new DeviceIdentityService(dir, adapter);
+      expect(restart.getPublicDeviceId()).toBe(legacyPublicId);
+      expect(restart.getDeviceSecret()).toBe(firstSecret);
+    });
+
+    it("does not regenerate a legacy public ID while OS protection is temporarily unavailable", () => {
+      const dir = createTempDir();
+      const legacyPublicId = "dev_portablelegacy1234567890abcdef";
+      fs.writeFileSync(path.join(dir, "device_id.txt"), legacyPublicId, "utf8");
+      const adapter = new SimulatedStorageAdapter("portable-machine", "portable-user", false);
+      const earlyStart = new DeviceIdentityService(dir, adapter);
+
+      expect(earlyStart.getPublicDeviceId()).toBe(legacyPublicId);
+      expect(fs.existsSync(path.join(dir, "device_identity.enc"))).toBe(false);
+
+      adapter.setAvailable(true);
+      earlyStart.ensurePersisted();
+      const restart = new DeviceIdentityService(dir, adapter);
+      expect(restart.getPublicDeviceId()).toBe(legacyPublicId);
+      expect(restart.getDeviceSecret()).toBe(earlyStart.getDeviceSecret());
+    });
+
     it("same machine + different user: DPAPI fails and safely reprovisions new identity", () => {
       const dir = createTempDir();
       // Provision under Windows user 1
@@ -547,6 +580,34 @@ describe("Phase 14E — Device Identity & Offline Licensing Hardening", () => {
       const resB = await clientB.activateLicense(rawKey, "Laptop");
       expect(resB.license.plan).toBe("PRO");
       expect(resB.device.registered).toBe(true);
+    });
+
+    it("reuses one binding at capacity and updates it to the canonical runtime version", async () => {
+      const rawKey = "AM-PRO-14E-SAME-DEVICE";
+      const license = licenses.create({
+        id: "lic_14e_same_device",
+        rawKey,
+        user_id: userId,
+        plan_id: plans.findByCode("PRO")!.id,
+        license_type: "LIFETIME",
+        activation_limit: 1,
+        status: "INACTIVE",
+      });
+      const dir = createTempDir();
+      const adapter = new SimulatedStorageAdapter("same-pc", "same-user");
+      const oldClient = new ApiClient(baseUrl.replace("/api/v1", ""), dir, adapter, "1.1.0");
+      oldClient.setAuthenticatedSession(token, userId);
+      await oldClient.activateLicense(rawKey, "Same PC");
+
+      const restartedClient = new ApiClient(baseUrl.replace("/api/v1", ""), dir, adapter, "1.2.0");
+      restartedClient.setAuthenticatedSession(token, userId);
+      const entitlement = await restartedClient.verifyLicense();
+      const bindings = devices.findByLicenseId(license.id);
+
+      expect(entitlement.license.plan).toBe("PRO");
+      expect(bindings).toHaveLength(1);
+      expect(bindings[0].application_version).toBe("1.2.0");
+      expect(bindings[0].device_identifier).toBe(oldClient.getDeviceId());
     });
 
     it("supports PRO with activation_limit > 1 across distinct machines", async () => {

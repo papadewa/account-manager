@@ -296,6 +296,8 @@ export default function App(){
   const [settingsTab,setSettingsTab] = useState<"general"|"storage"|"privacy"|"backup"|"license"|"about"|"extensions">("general");
   const [currentUser, setCurrentUser] = useState<any>(null);
   const [entitlement, setEntitlement] = useState<any>(DEFAULT_FREE_ENTITLEMENT);
+  const [isEntitlementResolving, setIsEntitlementResolving] = useState(false);
+  const licenseResolutionRef = useRef(0);
   const [licenseKeyInput, setLicenseKeyInput] = useState("");
   const [isActivatingLicense, setIsActivatingLicense] = useState(false);
   const [licenseFeedback, setLicenseFeedback] = useState<{ success: boolean; msg: string } | null>(null);
@@ -351,34 +353,41 @@ export default function App(){
   };
 
   const loadLicenseInfo = async (authenticatedUser: any = currentUser) => {
+    const resolutionId = ++licenseResolutionRef.current;
     if (!authenticatedUser) {
       if (isElectron() && (window as any).api?.platformGetCachedEntitlement) {
         try {
           const ent = await (window as any).api.platformGetCachedEntitlement();
+          if (resolutionId !== licenseResolutionRef.current) return;
           setEntitlement(ent || DEFAULT_FREE_ENTITLEMENT);
         } catch {
-          setEntitlement(DEFAULT_FREE_ENTITLEMENT);
+          if (resolutionId === licenseResolutionRef.current) setEntitlement(DEFAULT_FREE_ENTITLEMENT);
         }
       } else {
         setEntitlement(DEFAULT_FREE_ENTITLEMENT);
       }
       setDeviceLimitReached(false);
+      setIsEntitlementResolving(false);
       return;
     }
+    setIsEntitlementResolving(true);
     if (isElectron() && (window as any).api?.platformVerifyLicense) {
       try {
         const ent = await (window as any).api.platformVerifyLicense();
+        if (resolutionId !== licenseResolutionRef.current) return;
         if (ent) {
           setEntitlement(ent);
           setDeviceLimitReached(false);
         }
       } catch (error: any) {
+        if (resolutionId !== licenseResolutionRef.current) return;
         const atLimit = isDeviceLimitError(error);
         setDeviceLimitReached(atLimit);
         let fallbackEnt: any = null;
         if (!atLimit && isElectron() && (window as any).api?.platformGetCachedEntitlement) {
           try {
             fallbackEnt = await (window as any).api.platformGetCachedEntitlement();
+            if (resolutionId !== licenseResolutionRef.current) return;
           } catch {}
         }
         setEntitlement(fallbackEnt || DEFAULT_FREE_ENTITLEMENT);
@@ -390,7 +399,11 @@ export default function App(){
                 ? "Bekerja dalam mode offline. Lisensi PRO lokal tetap aktif."
                 : (error?.message || "Status lisensi tidak dapat diverifikasi.")),
         });
+      } finally {
+        if (resolutionId === licenseResolutionRef.current) setIsEntitlementResolving(false);
       }
+    } else {
+      setIsEntitlementResolving(false);
     }
   };
 
@@ -551,6 +564,8 @@ export default function App(){
       if (user) {
         setCurrentUser(user);
         setShowWelcome(false);
+        setWebHubLoading(true);
+        setWebHubKey(k => k + 1);
         await loadLicenseInfo(user);
       }
     } catch (e: any) {
@@ -561,6 +576,8 @@ export default function App(){
   };
 
   const handleLogout = async () => {
+    licenseResolutionRef.current += 1;
+    setIsEntitlementResolving(false);
     if (isElectron() && (window as any).api?.authLogout) {
       try { await (window as any).api.authLogout(); } catch {}
     }
@@ -570,6 +587,8 @@ export default function App(){
     setLicenseFeedback(null);
     setDeviceLimitReached(false);
     setShowUserDropdown(false);
+    setWebHubLoading(true);
+    setWebHubKey(k => k + 1);
   };
 
   const refreshUpdateState = async () => {
@@ -794,12 +813,16 @@ export default function App(){
           if(u) {
             setCurrentUser(u);
             loadLicenseInfo(u);
+            setWebHubLoading(true);
+            setWebHubKey(k => k + 1);
           }
           else if((window as any).api?.authGetUser){
             (window as any).api.authGetUser().then((cu:any)=>{
               if(cu) {
                 setCurrentUser(cu);
                 loadLicenseInfo(cu);
+                setWebHubLoading(true);
+                setWebHubKey(k => k + 1);
               } else if ((window as any).api?.platformGetCachedEntitlement) {
                 (window as any).api.platformGetCachedEntitlement().then((ent: any) => {
                   if (ent) setEntitlement(ent);
@@ -2016,7 +2039,11 @@ export default function App(){
                     </div>
                   )}
                   <span className="text-[11px] font-medium text-text-primary max-w-[80px] truncate hidden lg:block">{currentUser.display_name}</span>
-                  {isPro ? (
+                  {isEntitlementResolving ? (
+                    <span className="text-[9px] px-1 py-0.5 rounded bg-surface border border-border text-text-muted font-mono uppercase font-semibold hidden lg:block">
+                      MEMERIKSA
+                    </span>
+                  ) : isPro ? (
                     <span className="text-[9px] px-1 py-0.5 rounded bg-accent/20 border border-accent/40 text-accent font-mono uppercase font-semibold shadow-gold-glow hidden lg:block">
                       {entitlement?.license?.plan && entitlement.license.plan !== "FREE" ? entitlement.license.plan : "PRO"}
                     </span>
@@ -3921,7 +3948,7 @@ export default function App(){
 
                               <iframe
                                 key={webHubKey}
-                                src="https://accountmanager.my.id/"
+                                src="https://accountmanager.my.id/?embedded=desktop"
                                 title="Account Manager Hub"
                                 className="w-full h-full border-0 bg-transparent flex-1"
                                 onLoad={() => setWebHubLoading(false)}
@@ -4837,7 +4864,7 @@ export default function App(){
                         <span className="text-text-primary">ACCOUNT</span>{" "}
                         <span className="text-accent tracking-wider font-semibold">MANAGER</span>
                       </div>
-                      <div className="text-xs font-semibold text-accent tracking-widest mt-0.5">PORTABLE EDITION • v1.0.0</div>
+                      <div className="text-xs font-semibold text-accent tracking-widest mt-0.5">PORTABLE EDITION • v{updateState.currentVersion || "0.0.0"}</div>
                       <div className="text-xs text-text-muted mt-1.5 max-w-md mx-auto leading-relaxed">
                         {t.subtitle}
                       </div>

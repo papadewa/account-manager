@@ -2369,7 +2369,7 @@ ipcMain.handle("auth:loginDev", async (_e: any, email: string, displayName?: str
   return authService.loginWithDevUser(email, displayName);
 });
 ipcMain.handle("auth:logout", async () => {
-  return authService.logout();
+  return authService.logoutAndClearWebSession();
 });
 
 // Preset IPC Handlers (Phase 8.5)
@@ -2636,9 +2636,6 @@ app.whenReady().then(()=>{
   // Load authenticated session now that app is ready
   try {
     authService.loadSessionFromDisk();
-    if (authService.getCurrentUser()) {
-      void authService.syncWebCookie();
-    }
   } catch {}
   // Writable check at ready time (second defence)
   const wc = checkWritable();
