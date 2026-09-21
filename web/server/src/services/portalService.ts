@@ -121,6 +121,7 @@ export class PortalService {
   private releaseDto(record: ApplicationVersionEntity): PortalReleaseDto {
     const downloadUrl = safeReleaseDownloadUrl(record.download_url);
     return {
+      id: record.id,
       version: record.version,
       channel: "STABLE",
       platform: record.platform,

@@ -91,11 +91,11 @@ describe("Phase 12.5D — public routes", () => {
     expect(view.textContent).not.toMatch(/Rp\s?\d|\$\d/);
   });
   it("keeps unconfigured PRO purchase disabled with no internal checkout", () => { const text = read("web/public/src/pages/public/PricingPage.tsx"); expect(text).toContain("disabled>{copy.labels.unavailableCta}"); expect(read("web/public/src/content/pricingContent.ts")).toContain("Pembelian belum tersedia"); expect(text).toContain("safeExternalPurchaseUrl"); expect(text).not.toMatch(/href=[^>]*checkout/i); });
-  it("shows the operator-owned direct download when release metadata is not published", async () => {
+  it("shows unavailable downloads when no release is published, without an untracked fallback", async () => {
     const view = await renderAt("/download", { ...unauth, "GET /api/v1/public/releases/latest": { success: true, data: { downloadAvailable: false, release: null } } });
     const link = view.querySelector<HTMLAnchorElement>('a[href*="downloads.accountmanager.my.id"]');
-    expect(link?.textContent).toContain("Download");
-    expect(link?.href).toBe("https://downloads.accountmanager.my.id/releases/1.0.0/Account-Manager-v1.0.0-Windows-x64-Portable.exe");
+    expect(link).toBeNull();
+    expect(view.textContent).toContain("Download belum tersedia.");
   });
   it("renders download metadata without exposing integrity details", async () => { const view = await renderAt("/download", { ...unauth, "GET /api/v1/public/releases/latest": { success: true, data: { downloadAvailable: true, release } } }); expect(view.textContent).toContain("Version 2.4.0"); expect(view.textContent).not.toContain("SHA-256"); expect(view.textContent).toContain("Spesifikasi minimum"); expect(view.textContent).toContain("Spesifikasi optimal"); });
   it("provides an accessible mobile navigation toggle", () => { const text = read("web/public/src/layouts/PublicLayout.tsx"); expect(text).toContain("aria-expanded"); expect(text).toContain("aria-controls=\"public-navigation\""); });

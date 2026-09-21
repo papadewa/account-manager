@@ -4,6 +4,11 @@ import { ApplicationVersionEntity, ReleaseChannel } from "../../../../../shared/
 export class PostgresVersionRepository {
   constructor(private db: SqlClient) {}
 
+  async findById(id: string): Promise<ApplicationVersionEntity | null> {
+    const result = await this.db.query('SELECT * FROM application_versions WHERE id = $1', [id]);
+    return result.rows[0] ? this.mapRow(result.rows[0]) : null;
+  }
+
   private mapRow(r: any): ApplicationVersionEntity {
     return {
       id: r.id as string,

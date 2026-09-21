@@ -1,4 +1,5 @@
 import Database from "better-sqlite3";
+import { downloadAnalyticsSchema } from './downloadAnalyticsSchema.js';
 import { bugReportsMigrationSql } from "./013_bug_reports.js";
 import fs from "fs";
 import path from "path";
@@ -591,6 +592,14 @@ export function runMigrations(db: Database.Database): { applied: string[]; total
     }).immediate();
     applied.push(migration013Name);
   }
+  const downloadsName = '014_download_analytics';
+  if (!appliedSet.has(downloadsName)) {
+    db.transaction(() => {
+      db.exec(downloadAnalyticsSchema);
+      db.prepare('INSERT INTO migrations (name, applied_at) VALUES (?, ?)').run(downloadsName, Date.now());
+    }).immediate();
+    applied.push(downloadsName);
+  }
   return { applied, total: appliedSet.size + applied.length };
 }
 
@@ -637,6 +646,7 @@ export function seedDefaultPlans(db: Database.Database): void {
 
 export function rollbackAll(db: Database.Database): void {
   const tables = [
+    "download_events",
     "bug_reports",
     "feedbacks",
     "commerce_product_prices",

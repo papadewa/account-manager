@@ -100,6 +100,20 @@ curl -X POST https://accountmanager.my.id/api/v1/admin/versions \
 
 Once registered, the `/download` page automatically transitions from "Download belum tersedia" to active release download.
 
+### Download analytics rollout
+
+Apply the new migration before serving the updated API: SQLite `014_download_analytics`, PostgreSQL `postgres_006_download_analytics` (through the existing checksum-verified migration runner). PostgreSQL initialization remains explicit. Deploy the API before the public website/Admin, then purge cached `/api/v1/public/releases/latest` metadata so clients receive release IDs. The updater retains its existing artifact URLs and signature behavior.
+
+Public and portal installer links now use `GET /api/v1/releases/download/:releaseId?source=landing-page` (portal links use `source=portal`). The backend checks the release URL, writes the anonymous event, then returns 302 with `Cache-Control: no-store`. Configure CDN/proxy cache bypass for `/api/v1/releases/download/*`; do not cache its redirects or strip `Set-Cookie`. Set `RELEASE_DOWNLOAD_ORIGIN` to the approved HTTPS artifact origin. Downloads continue from storage/CDN; the API never proxies installer bytes.
+
+Admin reporting is at **Rilis Aplikasi → Application Downloads**, backed by the ADMIN-only `/api/v1/admin/downloads` endpoint. Optional filters: `release` (stable release ID), `platform`, `architecture`, `source`, and paired `from`/`to` dates (`YYYY-MM-DD`, inclusive calendar dates in Asia/Jakarta, at most 366 days). Without dates, totals cover all recorded history and the chart covers the last 30 days. Today/7/30 cards intersect the selected filters, including dates. No pre-rollout history is fabricated.
+
+The first-party anonymous cookie lasts 365 days since the last download; events have no automatic expiry. No raw IP, IP hash, fingerprint, or login token is stored in analytics. `user_id` is currently always NULL. Deleting a release nulls its event relation but retains a stable release key and metadata snapshots for historical reporting. Review storage size during normal database maintenance; do not prune events while continuing to label the remaining data as complete all-time history.
+
+An event-write failure logs `[download-analytics] Event write failed; download redirected without counting.` and still serves the redirect. Alert on this message and disclose possible undercount during the incident. Missing/unavailable releases do not redirect. HEAD and recognized prefetch requests do not count. A download event proves only a request, not successful transfer, installation, first launch, or an active user.
+
+Local verification: `npm exec vitest run tests/download_analytics.test.ts tests/download_analytics_ui.test.tsx`. Set `RUN_LOCAL_POSTGRES_TESTS=1` to run both database paths against the guarded local test database; the test creates and removes its own schema. Production data must never be used for these tests.
+
 ---
 
 ## 3. Safe Release Rollback Strategy

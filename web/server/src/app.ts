@@ -1,4 +1,6 @@
 import express, { Express, Request, Response, NextFunction } from "express";
+import { createDownloadAnalyticsRoutes } from './routes/downloadAnalytics.routes.js';
+import { DownloadAnalyticsRepository } from './repositories/downloadAnalyticsRepository.js';
 import cors from "cors";
 import path from "path";
 import fs from "fs";
@@ -395,6 +397,11 @@ export function createApp(options: CreateAppOptions): Express {
   });
 
   // API v1 Routes
+  const downloadServices = isPostgres ? app.locals._pgServices : app.locals._sqliteServices;
+  app.use('/api/v1', createDownloadAnalyticsRoutes(
+    isPostgres ? DownloadAnalyticsRepository.postgres(downloadServices.postgres) : DownloadAnalyticsRepository.sqlite(downloadServices.db),
+    downloadServices.versionRepo,
+  ));
   if (isPostgres) {
     const apiV1 = createPostgresApiV1Routes(app.locals._pgServices);
     app.use("/api/v1", apiV1);

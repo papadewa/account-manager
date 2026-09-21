@@ -162,6 +162,30 @@
     .stat-val { font-size: 28px; font-weight: 800; color: var(--text); font-family: 'JetBrains Mono', monospace; }
     .stat-desc { font-size: 11px; color: var(--text-dim); }
 
+    .download-analytics { margin-bottom: 36px; }
+    .download-analytics h2 { font-size: 20px; margin-bottom: 8px; }
+    .download-analytics h3 { font-size: 15px; margin-bottom: 12px; }
+    .download-help { color: var(--text-muted); font-size: 13px; line-height: 1.6; max-width: 78ch; margin-bottom: 16px; }
+    .download-filters { display: grid; grid-template-columns: repeat(auto-fit, minmax(145px, 1fr)); gap: 12px; align-items: end; margin: 20px 0; }
+    .download-filters label { display: block; color: var(--text-muted); font-size: 12px; }
+    .download-filters .form-control { margin-top: 6px; width: 100%; }
+    .download-filters button { min-height: 40px; padding: 10px 14px; border-radius: var(--radius); font-weight: 600; }
+    .download-analytics .stats-grid { grid-template-columns: repeat(auto-fit, minmax(145px, 1fr)); margin-bottom: 20px; }
+    .download-analytics .stat-val, .download-analytics td { font-variant-numeric: tabular-nums; }
+    .download-chart { padding: 20px; margin-top: 20px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); }
+    .download-chart svg { display: block; width: 100%; height: 200px; overflow: visible; color: var(--accent); }
+    .download-chart figcaption { color: var(--text-muted); font-size: 12px; margin-top: 10px; }
+    .download-breakdowns { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: 20px; margin-top: 24px; }
+    .download-table-scroll { overflow-x: auto; }
+    .download-analytics table { white-space: nowrap; }
+    .download-analytics summary { cursor: pointer; padding: 14px 0; color: var(--text-muted); }
+    .download-analytics [hidden] { display: none !important; }
+    .download-analytics :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+    @media (max-width: 600px) {
+      .download-analytics .stats-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .download-chart { padding: 14px; }
+    }
+
     /* Tables */
     .table-container {
       background: var(--surface);
@@ -1005,6 +1029,42 @@
 
       <!-- VIEW: RELEASES -->
       <section id="view-releases" style="display: none;">
+        <section class="download-analytics" aria-labelledby="downloads-heading">
+          <h2 id="downloads-heading">Application Downloads</h2>
+          <p class="download-help">Permintaan unduhan installer, bukan instalasi atau pengguna aktif. Unique memperkirakan browser unik; cookie yang dihapus atau perangkat lain dapat dihitung kembali.</p>
+          <form id="download-filters" class="download-filters">
+            <label>Release<select id="download-release" class="form-control"><option value="">Semua release</option></select></label>
+            <label>Platform<select id="download-platform" class="form-control"><option value="">Semua platform</option></select></label>
+            <label>Arsitektur<select id="download-architecture" class="form-control"><option value="">Semua arsitektur</option></select></label>
+            <label>Sumber<select id="download-source" class="form-control"><option value="">Semua sumber</option><option>landing-page</option><option>promo</option><option>direct</option><option>portal</option></select></label>
+            <label>Dari tanggal<input id="download-from" type="date" class="form-control" /></label>
+            <label>Sampai tanggal<input id="download-to" type="date" class="form-control" /></label>
+            <button type="submit" class="btn-primary">Terapkan filter</button>
+            <button type="reset" class="btn-action-muted">Reset filter</button>
+          </form>
+          <p class="download-help">Zona waktu Asia/Jakarta. Kosongkan kedua tanggal untuk seluruh histori; grafik menampilkan 30 hari terakhir. Today, 7 Days, dan 30 Days mengikuti filter serta rentang tanggal yang dipilih.</p>
+          <p id="download-status" class="download-help" role="status" aria-live="polite">Statistik belum dimuat.</p>
+          <div id="download-results" hidden>
+            <div class="stats-grid">
+              <div class="stat-card"><span class="stat-label">Total Download</span><span class="stat-val" id="download-total">—</span><span class="stat-desc">Dalam filter</span></div>
+              <div class="stat-card"><span class="stat-label">Unique Download</span><span class="stat-val" id="download-unique">—</span><span class="stat-desc">Estimasi browser</span></div>
+              <div class="stat-card"><span class="stat-label">Today</span><span class="stat-val" id="download-today">—</span><span class="stat-desc">Sejak 00.00 WIB</span></div>
+              <div class="stat-card"><span class="stat-label">7 Days</span><span class="stat-val" id="download-days7">—</span><span class="stat-desc">Termasuk hari ini</span></div>
+              <div class="stat-card"><span class="stat-label">30 Days</span><span class="stat-val" id="download-days30">—</span><span class="stat-desc">Termasuk hari ini</span></div>
+            </div>
+            <figure class="download-chart">
+              <h3>Download harian</h3>
+              <svg id="download-chart" role="img" aria-label="Grafik download harian; angka tersedia pada tabel harian" viewBox="0 0 800 200"></svg>
+              <figcaption id="download-chart-caption"></figcaption>
+              <details><summary>Lihat angka per hari</summary><div class="download-table-scroll"><table><thead><tr><th>Tanggal (WIB)</th><th>Downloads</th><th>Unique</th></tr></thead><tbody id="download-daily"></tbody></table></div></details>
+            </figure>
+            <div class="table-container"><div class="table-toolbar"><h3>Release Performance</h3></div><div class="download-table-scroll"><table><thead><tr><th>Version</th><th>Platform / arsitektur</th><th>Channel</th><th>Downloads</th><th>Unique</th><th>Released (WIB)</th></tr></thead><tbody id="download-performance"></tbody></table></div></div>
+            <div class="download-breakdowns">
+              <section><h3>Sumber download</h3><div class="download-table-scroll"><table><thead><tr><th>Sumber</th><th>Downloads</th><th>Unique</th></tr></thead><tbody id="download-sources"></tbody></table></div></section>
+              <section><h3>Platform / installer</h3><div class="download-table-scroll"><table><thead><tr><th>Platform / arsitektur</th><th>Downloads</th><th>Unique</th></tr></thead><tbody id="download-platforms"></tbody></table></div></section>
+            </div>
+          </div>
+        </section>
         <div style="margin-bottom: 24px;">
           <h2 style="font-size: 20px; font-weight: 700; margin-bottom: 6px;">Publikasi Rilis Aplikasi</h2>
           <p style="color: var(--text-muted); font-size: 13px;">
@@ -2535,7 +2595,94 @@
     }
 
     // 10. Releases
+    let downloadRequest = 0;
+    let downloadDailyData = [];
+    function drawDownloadChart() {
+      const svg = document.getElementById('download-chart');
+      const width = Math.max(280, svg.clientWidth || 800);
+      const right = width - 15;
+      svg.setAttribute('viewBox', `0 0 ${width} 200`);
+      svg.replaceChildren();
+      const max = Math.max(1, ...downloadDailyData.map(row => row.total));
+      const number = value => Number(value).toLocaleString('id-ID');
+      const element = (tag, attributes, text) => {
+        const el = document.createElementNS('http://www.w3.org/2000/svg', tag);
+        Object.entries(attributes).forEach(([key, value]) => el.setAttribute(key, value));
+        if (text !== undefined) el.textContent = text;
+        svg.append(el); return el;
+      };
+      element('title', {}, 'Download harian, zona waktu Asia/Jakarta');
+      for (const [value, y] of [[max, 18], [0, 168]]) {
+        element('line', { x1: 60, x2: right, y1: y, y2: y, stroke: 'var(--border)' });
+        element('text', { x: 50, y: y + 4, 'text-anchor': 'end', fill: 'var(--text-muted)', 'font-size': 12 }, number(value));
+      }
+      const points = downloadDailyData.map((row, index) => `${60 + index * (right - 60) / Math.max(1, downloadDailyData.length - 1)},${168 - row.total / max * 150}`).join(' ');
+      element('polyline', { points, fill: 'none', stroke: 'currentColor', 'stroke-width': 2.5, 'vector-effect': 'non-scaling-stroke' });
+      if (downloadDailyData.length === 1) element('circle', { cx: 60, cy: 168 - downloadDailyData[0].total / max * 150, r: 4, fill: 'currentColor' });
+      element('text', { x: 60, y: 195, fill: 'var(--text-muted)', 'font-size': 12 }, downloadDailyData[0]?.date || '');
+      element('text', { x: right, y: 195, 'text-anchor': 'end', fill: 'var(--text-muted)', 'font-size': 12 }, downloadDailyData.at(-1)?.date || '');
+    }
+    if (typeof ResizeObserver !== 'undefined') new ResizeObserver(() => {
+      if (!document.getElementById('download-results').hidden) drawDownloadChart();
+    }).observe(document.getElementById('download-chart'));
+    function downloadRows(id, rows, columns) {
+      const body = document.getElementById(id);
+      body.replaceChildren();
+      if (!rows.length) {
+        const cell = document.createElement('td'); cell.colSpan = columns; cell.textContent = 'Belum ada download dalam filter ini.';
+        const row = document.createElement('tr'); row.append(cell); body.append(row); return;
+      }
+      rows.forEach(values => {
+        const row = document.createElement('tr');
+        values.forEach(value => { const cell = document.createElement('td'); cell.textContent = String(value); row.append(cell); });
+        body.append(row);
+      });
+    }
+    function downloadOptions(id, values, label) {
+      const select = document.getElementById(id); const selected = select.value;
+      select.replaceChildren(new Option(label, ''));
+      values.forEach(value => select.add(new Option(value.label, value.id)));
+      select.value = selected;
+    }
+    async function loadDownloadAnalytics() {
+      const request = ++downloadRequest;
+      const status = document.getElementById('download-status');
+      const results = document.getElementById('download-results');
+      results.hidden = true; status.textContent = 'Memuat statistik download…';
+      const query = new URLSearchParams();
+      ['release', 'platform', 'architecture', 'source', 'from', 'to'].forEach(key => {
+        const value = document.getElementById('download-' + key).value;
+        if (value) query.set(key, value);
+      });
+      if (query.has('from') !== query.has('to')) { status.textContent = 'Isi kedua tanggal atau kosongkan keduanya, lalu terapkan filter.'; return; }
+      try {
+        const response = await apiFetch('/admin/downloads?' + query.toString());
+        if (!response.ok) throw new Error(response.status === 400 ? 'Periksa rentang tanggal: maksimal 366 hari dan tidak melewati hari ini.' : 'Statistik gagal dimuat. Tekan Terapkan filter untuk mencoba lagi.');
+        const { data } = await response.json();
+        if (request !== downloadRequest) return;
+        const number = value => Number(value).toLocaleString('id-ID');
+        const date = value => new Date(value).toLocaleDateString('id-ID', { timeZone: 'Asia/Jakarta' });
+        ['total', 'unique', 'today', 'days7', 'days30'].forEach(key => { document.getElementById('download-' + key).textContent = number(data.totals[key]); });
+        downloadOptions('download-release', data.options.releases, 'Semua release');
+        downloadOptions('download-platform', data.options.platforms.map(id => ({ id, label: id })), 'Semua platform');
+        downloadOptions('download-architecture', data.options.architectures.map(id => ({ id, label: id })), 'Semua arsitektur');
+        downloadRows('download-daily', data.daily.map(row => [row.date, number(row.total), number(row.unique)]), 3);
+        downloadRows('download-performance', data.releases.map(row => [row.version, row.platform + ' / ' + row.architecture, row.channel, number(row.total), number(row.unique), date(row.publishedAt)]), 6);
+        downloadRows('download-sources', data.sources.map(row => [row.source, number(row.total), number(row.unique)]), 3);
+        downloadRows('download-platforms', data.platforms.map(row => [row.platform + ' / ' + row.architecture, number(row.total), number(row.unique)]), 3);
+        downloadDailyData = data.daily;
+        document.getElementById('download-chart-caption').textContent = 'Total permintaan per hari. Unique harian tidak dijumlahkan menjadi unique global.';
+        status.textContent = (data.firstEventAt ? 'Event pertama tercatat ' + date(data.firstEventAt) + '. Histori sebelumnya tidak tersedia.' : 'Belum ada download tercatat. Statistik akan terisi setelah tombol download digunakan.') +
+          (data.totals.total === 0 && data.firstEventAt ? ' Tidak ada download dalam filter ini.' : '') +
+          (data.releasesTruncated ? ' Tabel dibatasi 1.000 release; persempit filter.' : '');
+        results.hidden = false;
+        drawDownloadChart();
+      } catch (error) { if (request === downloadRequest) status.textContent = error.message || 'Statistik gagal dimuat. Coba terapkan filter kembali.'; }
+    }
+    document.getElementById('download-filters').addEventListener('submit', event => { event.preventDefault(); loadDownloadAnalytics(); });
+    document.getElementById('download-filters').addEventListener('reset', () => { setTimeout(loadDownloadAnalytics, 0); });
     async function loadReleases() {
+      loadDownloadAnalytics();
       const tbody = document.getElementById("releases-table-body");
       if (!tbody) return;
       tbody.innerHTML = `<tr><td colspan="7" style="text-align: center; color: var(--text-dim); padding: 30px;">Memuat data rilis...</td></tr>`;

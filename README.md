@@ -26,6 +26,10 @@ account-manager/
 └── package.json            # Repository workspace manifest and orchestration scripts
 ```
 
+## Admin roadmap extension
+
+[Phase 11 — Download Analytics](web/admin/PHASE11-DOWNLOAD-ANALYTICS.md) adds anonymous download events, tracked CDN redirects, and Admin reporting by release, platform, source, and date. Implemented and tested locally; production requires the new database migration before deploying the website and Admin. Download counts represent requests, not installations or active users.
+
 ## Key Scripts
 
 ```bash

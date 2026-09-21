@@ -4,6 +4,11 @@ import { ApplicationVersionEntity, ReleaseChannel } from "../../../../shared/api
 export class VersionRepository {
   constructor(private db: Database.Database) {}
 
+  findById(id: string): ApplicationVersionEntity | null {
+    const row = this.db.prepare('SELECT * FROM application_versions WHERE id = ?').get(id) as ApplicationVersionEntity | undefined;
+    return row ? { ...row, mandatory: Boolean(row.mandatory) } : null;
+  }
+
   create(version: Omit<ApplicationVersionEntity, "created_at">): ApplicationVersionEntity {
     const now = Date.now();
     const entity: ApplicationVersionEntity = {

@@ -253,6 +253,8 @@ export interface PortalDeviceReleaseDto {
 }
 
 export interface PortalReleaseDto {
+  /** Stable release identity used by the manual-download redirect endpoint. */
+  id?: string;
   version: string;
   channel: "STABLE";
   platform: string;
