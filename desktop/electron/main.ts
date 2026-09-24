@@ -1937,20 +1937,6 @@ ipcMain.handle("appOverlay:set", (_e:any, locked?:boolean)=>{
   }
   return {success:true, locked: isAppOverlayLocked()};
 });
-ipcMain.handle("appOverlay:set", (_e:any, locked?:boolean)=>{
-  // Native overlay lock: while true, no browser WebContentsView may become
-  // visible through any path (showTab/wakeTab/createTab/setVisible all honor
-  // it). Unlocking restores the CURRENT active tab only; sleeping tabs stay
-  // asleep. No WebContents is created, destroyed, or reloaded by the lock.
-  const next = locked === true;
-  setAppOverlayLock(next);
-  if (!next && activeTabId) {
-    showTab(activeTabId);
-  } else if (mainWindow && !mainWindow.isDestroyed()) {
-    mainWindow.webContents.send("tabs:updated", getTabsForRenderer());
-  }
-  return {success:true, locked: isAppOverlayLocked()};
-});
 ipcMain.handle("tabs:setVisible", (_e:any, visible:boolean, bounds?:any)=>{
   if(!visible){
     hideAllTabs();
