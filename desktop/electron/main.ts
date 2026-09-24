@@ -67,13 +67,14 @@ function getAppIcon(): Electron.NativeImage | undefined {
 import { store, ensureUniqueProfileId } from "./store.js";
 import { validateUrl, validateGroupName, validateAccountName, validateProfileId } from "./security/validation.js";
 import { loadSettings, saveSettings, getSettingsPath } from "./settings/index.js";
-import { 
-  getStorageInfo, 
-  getStoragePaths, 
-  getAllStorage, 
-  checkProfiles, 
-  getOrphanedProfiles, 
-  clearCacheSafe, 
+import {
+  getStorageInfo,
+  getStoragePaths,
+  getStorageViewModel,
+  getAllStorage,
+  checkProfiles,
+  getOrphanedProfiles,
+  clearCacheSafe,
   clearAllCacheSafe,
   clearSessionSafe,
   deleteProfile, 
@@ -86,9 +87,6 @@ import { profileManager, partitionFor } from "./browser/profileManager.js";
 import { apiClient } from "./services/apiClient.js";
 import { authService } from "./services/authService.js";
 import { PortableUpdateManager } from "./services/updaterService.js";
-import { extensionService } from "./services/extensionService.js";
-import { extensionRegistry } from "./extensions/registry.js";
-import { extensionPopupHost } from "./extensions/popupHost.js";
 import { getDesktopEndpoints } from "./config/desktopEndpoints.js";
 import {
   buildDiagnosticsSnapshot,
@@ -150,6 +148,7 @@ const startPeriodicUpdateChecks = () => {
 };
 app.on("before-quit", () => {
   if (periodicUpdateTimer) clearInterval(periodicUpdateTimer);
+  try { store.flushWorkspaceSave(); } catch {} // Phase P: persist coalesced timestamps before shutdown
 });
 if (isDev) {
   // Suppress Electron Security Warning in dev (vite + react-refresh uses unsafe-eval, CSP meta handles prod)
@@ -202,18 +201,6 @@ try {
   const electronMod = await import("electron");
   WebContentsViewCtor = (electronMod as any).WebContentsView;
 } catch {}
-
-// Provide active profile IDs to extension service
-extensionService.setActiveProfileIdsProvider(() => {
-  const pids = new Set<string>();
-  for (const t of tabs.values()) {
-    if (t.state?.profileId) pids.add(t.state.profileId);
-  }
-  for (const pid of accountWindows.keys()) {
-    pids.add(pid);
-  }
-  return Array.from(pids);
-});
 
 export const MIN_WEBSITE_ZOOM=50;
 export const MAX_WEBSITE_ZOOM=200;
@@ -322,6 +309,7 @@ function createMainWindow(){
   loadWithRetry();
   mainWindow.on('closed', () => {
     console.log('[main] window closed');
+    try { store.flushWorkspaceSave(); } catch {} // Phase P: persist coalesced timestamps on window close
     for (const id of Array.from(tabs.keys())) {
       try { closeTab(id); } catch {}
     }
@@ -692,9 +680,6 @@ function showTab(tabId:string, bounds?:any){
   }
 
   activeTabId=tabId;
-  if (entry.state?.profileId) {
-    extensionPopupHost.onActiveAccountChanged(entry.state.profileId);
-  }
   try{
     if(!mainWindow.contentView.children.includes(entry.view)){
       mainWindow.contentView.addChildView(entry.view);
@@ -779,14 +764,7 @@ function setupProfileSession(partition: string) {
   }
   handleDownloadForSession(ses);
 
-  // Phase 12.2: Canonical Session Extension Provisioning Hook
-  const profileId = partition.replace(/^persist:account_/, "");
-  if (profileId && profileId !== partition) {
-    extensionService.provisionSession(ses, profileId).catch((err: any) => {
-      console.warn(`[extensions] Session provisioning error for profileId "${profileId}":`, err?.message);
-    });
-  }
-
+  // Phase P: extension provisioning removed (no per-session loadExtension cost).
   return ses;
 }
 
@@ -940,6 +918,56 @@ function createTab(account:any, group:any, bounds?:any, initialUrl?:string, acti
   store.setLastOpened(account.id);
   mainWindow.webContents.send("db:changed");
   return { tabId, partition, state };
+}
+
+/**
+ * Phase P lazy restore: metadata-only tab reusing the sleeping-tab system.
+ * No WebContents is created here; materialization happens on first click
+ * through the existing showTab -> wakeTab pipeline. Same entitlement gates
+ * as createTab (locked accounts blocked, one entry per account).
+ */
+function createSleepingTab(account: any, group: any, savedUrl?: string, savedTitle?: string) {
+  if (!mainWindow) throw new Error("Main window not ready");
+  validateProfileId(account.profileId);
+
+  const entitlement = apiClient.getEffectiveEntitlement();
+  const resourceState = store.getResourceEntitlementState(entitlement.limits);
+  if (resourceState.lockedAccountIds.has(account.id)) {
+    throw new Error("ENTITLEMENT_LIMIT_REACHED: Account is locked. Upgrade to PRO to use this account.");
+  }
+  if (entitlement.limits?.accounts !== null && entitlement.limits?.accounts !== undefined) {
+    for (const [, t] of tabs.entries()) {
+      if (t.state.accountId === account.id) {
+        return { tabId: t.state.id, switched: false, sleeping: true, partition: partitionFor(account.profileId) };
+      }
+    }
+  }
+
+  let tabUrl: string;
+  try {
+    tabUrl = savedUrl && savedUrl !== "about:blank" ? validateUrl(savedUrl) : validateUrl(group.url);
+  } catch {
+    tabUrl = validateUrl(group.url);
+  }
+  const tabId = "tab_" + uid();
+  const state: TabState = {
+    id: tabId,
+    accountId: account.id,
+    profileId: account.profileId,
+    groupId: account.groupId,
+    url: tabUrl,
+    title: (typeof savedTitle === "string" && savedTitle.trim()) ? savedTitle.slice(0, 120) : account.name,
+    favicon: "",
+    isLoading: false,
+    canGoBack: false,
+    canGoForward: false,
+    zoomPercent: 100,
+    lastActiveAt: Date.now(),
+    isSleeping: true,
+  };
+  tabs.set(tabId, { view: null, state });
+  mainWindow.webContents.send("tabs:updated", getTabsForRenderer());
+  return { tabId, sleeping: true, partition: partitionFor(account.profileId) };
 }
 
 function wireTabEvents(tabId: string, view: any, state: TabState, account: any, group: any, partition: string, cleanBounds?: any) {
@@ -1354,7 +1382,6 @@ function closeTab(tabId:string){
   tabs.delete(tabId);
   if(activeTabId===tabId){
     activeTabId=null;
-    extensionPopupHost.closePopup();
     // activate next tab if any
     const next=Array.from(tabs.keys()).pop();
     if(next) showTab(next);
@@ -1584,173 +1611,11 @@ ipcMain.handle("db:profilePath", (_e:any,pid:string)=> { validateProfileId(pid);
 ipcMain.handle("db:validateProfileIsolation", ()=> store.validateProfileIsolation());
 ipcMain.handle("db:getProfileConflicts", ()=> store.getProfileConflicts());
 
-// Extensions (Phase 12.2 / Phase 13D: PRO Feature)
-function checkExtensionProEntitlement(): void {
-  const entitlement = apiClient.getEffectiveEntitlement();
-  const isPro = Boolean(
-    (entitlement?.license?.plan && entitlement?.license?.plan !== "FREE" && (entitlement?.license?.status === "ACTIVE" || !entitlement?.license?.status)) ||
-    (entitlement?.limits && entitlement.limits.groups === null && entitlement.limits.accounts === null) ||
-    entitlement?.features?.extension_management
-  );
-  if (!isPro) {
-    throw new Error("PRO_FEATURE_REQUIRED: Fitur Manajemen Ekstensi Browser eksklusif untuk pengguna paket PRO. Silakan upgrade lisensi Anda.");
-  }
-}
-
-ipcMain.handle("extensions:list", () => extensionRegistry.list());
-ipcMain.handle("extensions:inspectFolder", (_e: any, folderPath: string) => {
-  checkExtensionProEntitlement();
-  return extensionService.inspectFolder(folderPath);
-});
-ipcMain.handle("extensions:confirmInstall", (_e: any, stagingId: string, globalConfirmed: boolean) => {
-  checkExtensionProEntitlement();
-  return extensionService.confirmInstall(stagingId, globalConfirmed);
-});
-ipcMain.handle("extensions:toggleEnable", async (_e: any, installId: string, enabled: boolean) => {
-  checkExtensionProEntitlement();
-  if (enabled) {
-    return await extensionService.enableExtension(installId);
-  } else {
-    return await extensionService.disableExtension(installId);
-  }
-});
-ipcMain.handle("extensions:remove", async (_e: any, installId: string) => {
-  checkExtensionProEntitlement();
-  return await extensionService.removeExtension(installId);
-});
-ipcMain.handle("extensions:updateManual", async (_e: any, installId: string, folderPath: string, allowDowngrade?: boolean) => {
-  checkExtensionProEntitlement();
-  return await extensionService.manualUpdateExtension(installId, folderPath, allowDowngrade);
-});
-ipcMain.handle("extensions:openPopup", async (_e: any, installId: string, anchorBounds?: any) => {
-  const record = extensionRegistry.get(installId);
-  if (!record) throw new Error("Extension not found");
-  if (!record.action?.defaultPopup) throw new Error("Extension does not declare a default_popup");
-  if (!record.extensionId) throw new Error("Extension has not been loaded into an active session yet");
-
-  const activeTab = getActiveTab();
-  if (!activeTab || !activeTab.profileId) {
-    throw new Error("No active account tab found to anchor extension popup");
-  }
-
-  extensionPopupHost.openPopup({
-    extensionId: record.extensionId,
-    popupPath: record.action.defaultPopup,
-    activeProfileId: activeTab.profileId,
-    anchorBounds,
-    parentWindow: mainWindow || undefined,
-  });
-  return { success: true };
-});
-ipcMain.handle("extensions:closePopup", async () => {
-  extensionPopupHost.closePopup();
-  return { success: true };
-});
-ipcMain.handle("extensions:selectFolder", async () => {
-  checkExtensionProEntitlement();
-  if (!mainWindow) throw new Error("No window");
-  const { canceled, filePaths } = await dialog.showOpenDialog(mainWindow, {
-    title: "Select Unpacked Extension Directory",
-    properties: ["openDirectory"],
-  });
-  if (canceled || !filePaths[0]) return { canceled: true };
-  return { canceled: false, folderPath: filePaths[0] };
-});
-
-// Extension Cookies Bridge IPC handlers (bridges popup extension chrome.cookies to active partition session.cookies)
-ipcMain.handle("extensions:cookies:get", async (event: any, details: any) => {
-  try {
-    const callerUrl = event.sender.getURL();
-    if (!callerUrl.startsWith("chrome-extension://")) {
-      throw new Error("Unauthorized cookie access: caller is not an extension page");
-    }
-    const filter: any = {};
-    if (details && typeof details === "object") {
-      if (typeof details.url === "string" && details.url.trim()) filter.url = details.url.trim();
-      if (typeof details.name === "string") filter.name = details.name;
-      if (typeof details.domain === "string") filter.domain = details.domain;
-      if (typeof details.path === "string") filter.path = details.path;
-    }
-    const cookies = await event.sender.session.cookies.get(filter);
-    const cookie = cookies && cookies.length > 0 ? cookies[0] : null;
-    return cookie ? { ...cookie, storeId: details?.storeId || "0" } : null;
-  } catch (err: any) {
-    console.warn("[IPC:extensions:cookies:get] error:", err?.message);
-    return null;
-  }
-});
-
-ipcMain.handle("extensions:cookies:getAll", async (event: any, details: any) => {
-  try {
-    const callerUrl = event.sender.getURL();
-    if (!callerUrl.startsWith("chrome-extension://")) {
-      throw new Error("Unauthorized cookie access: caller is not an extension page");
-    }
-    const filter: any = {};
-    if (details && typeof details === "object") {
-      if (typeof details.url === "string" && details.url.trim()) filter.url = details.url.trim();
-      if (typeof details.name === "string") filter.name = details.name;
-      if (typeof details.domain === "string") filter.domain = details.domain;
-      if (typeof details.path === "string") filter.path = details.path;
-      if (typeof details.secure === "boolean") filter.secure = details.secure;
-      if (typeof details.session === "boolean") filter.session = details.session;
-    }
-    const cookies = await event.sender.session.cookies.get(filter);
-    const storeId = details?.storeId || "0";
-    return (cookies || []).map((c: any) => ({ ...c, storeId }));
-  } catch (err: any) {
-    console.warn("[IPC:extensions:cookies:getAll] error:", err?.message);
-    return [];
-  }
-});
-
-ipcMain.handle("extensions:cookies:set", async (event: any, details: any) => {
-  try {
-    const callerUrl = event.sender.getURL();
-    if (!callerUrl.startsWith("chrome-extension://")) {
-      throw new Error("Unauthorized cookie access: caller is not an extension page");
-    }
-    if (!details || typeof details !== "object" || !details.url) {
-      throw new Error("Invalid cookie details: 'url' is required");
-    }
-    const { storeId, ...cookieData } = details;
-    await event.sender.session.cookies.set(cookieData);
-    const cookies = await event.sender.session.cookies.get({
-      url: details.url,
-      name: details.name,
-    });
-    const saved = cookies && cookies.length > 0 ? cookies[0] : null;
-    return saved ? { ...saved, storeId: storeId || "0" } : null;
-  } catch (err: any) {
-    console.warn("[IPC:extensions:cookies:set] error:", err?.message);
-    return null;
-  }
-});
-
-ipcMain.handle("extensions:cookies:remove", async (event: any, details: any) => {
-  try {
-    const callerUrl = event.sender.getURL();
-    if (!callerUrl.startsWith("chrome-extension://")) {
-      throw new Error("Unauthorized cookie access: caller is not an extension page");
-    }
-    if (!details || typeof details !== "object" || !details.url || !details.name) {
-      throw new Error("Invalid cookie details: 'url' and 'name' are required");
-    }
-    await event.sender.session.cookies.remove(details.url, details.name);
-    return {
-      url: details.url,
-      name: details.name,
-      storeId: details.storeId || "0",
-    };
-  } catch (err: any) {
-    console.warn("[IPC:extensions:cookies:remove] error:", err?.message);
-    return null;
-  }
-});
-
-ipcMain.handle("extensions:cookies:getAllCookieStores", async (_event: any) => {
-  return [{ id: "0", tabIds: [] }];
-});
+// Phase P: extension support removed (OPTIONAL_SELF_CONTAINED audit).
+// The extension-only IPC surface, cookie bridge, and popup host
+// (chrome-extension scheme callers) are gone. Generic website popups
+// (OAuth via system browser, window.open flows) are handled elsewhere
+// and are untouched.
 
 
 // Settings
@@ -1769,7 +1634,9 @@ ipcMain.handle("theme:updateOverlay", (_e:any, theme:any)=>{
     return { success:true };
   }catch{ return { success:false }; }
 });
-// Storage
+// Storage — Phase P: storage:getSnapshot is the ONE canonical request.
+// The older storage:* handlers remain as snapshot-backed compatibility wrappers.
+ipcMain.handle("storage:getSnapshot", (_e:any, forceRefresh?:boolean)=> getStorageViewModel(Boolean(forceRefresh)));
 ipcMain.handle("storage:info", ()=> getStorageInfo());
 ipcMain.handle("storage:paths", ()=> getStoragePaths());
 // Backup
@@ -1843,7 +1710,8 @@ ipcMain.handle("storage:account", (_e:any, account:any)=>{
 // Tabs IPC
 ipcMain.handle("tabs:list", ()=> getTabsForRenderer());
 ipcMain.handle("tabs:active", ()=> getActiveTab());
-ipcMain.handle("tabs:create", (_e:any, account:any, group:any, bounds:any)=> createTab(account, group, bounds));
+  ipcMain.handle("tabs:create", (_e:any, account:any, group:any, bounds:any)=> createTab(account, group, bounds));
+  ipcMain.handle("tabs:createSleeping", (_e:any, account:any, group:any, savedUrl?:string, savedTitle?:string)=> createSleepingTab(account, group, savedUrl, savedTitle));
 ipcMain.handle("tabs:switch", (_e:any, tabId:string, bounds:any)=> {
   if(typeof tabId !== "string" || !tabId.startsWith("tab_")) throw new Error("Invalid tabId");
   showTab(tabId, bounds); return getActiveTab();
@@ -2696,12 +2564,13 @@ app.on("window-all-closed", ()=>{
   if(mainWindow && !mainWindow.isDestroyed()) return;
   if(process.platform!=="darwin") app.quit();
 });
-app.on("before-quit", (e:any)=>{ 
+app.on("before-quit", (e:any)=>{
   if (sleepingTabsCheckTimer) {
     clearInterval(sleepingTabsCheckTimer);
     sleepingTabsCheckTimer = null;
   }
-  console.log("[app] before-quit", e?.preventDefault ? "preventable" : ""); 
+  try { store.flushWorkspaceSave(); } catch {} // Phase P: persist coalesced timestamps before shutdown
+  console.log("[app] before-quit", e?.preventDefault ? "preventable" : "");
 });
 app.on("will-quit", ()=> console.log("[app] will-quit"));
 app.on("quit", (_e:any, code:number)=> console.log("[app] quit code", code));

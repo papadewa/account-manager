@@ -35,6 +35,7 @@ contextBridge.exposeInMainWorld("api", {
   getSettingsPath: () => ipcRenderer.invoke("settings:path"),
   themeUpdateOverlay: (theme:string) => ipcRenderer.invoke("theme:updateOverlay", theme),
   getStorageInfo: () => ipcRenderer.invoke("storage:info"),
+  getStorageSnapshot: (forceRefresh?: boolean) => ipcRenderer.invoke("storage:getSnapshot", forceRefresh),
   getStoragePaths: () => ipcRenderer.invoke("storage:paths"),
   backupExport: () => ipcRenderer.invoke("backup:export"),
   backupSelect: () => ipcRenderer.invoke("backup:select"),
@@ -54,6 +55,7 @@ contextBridge.exposeInMainWorld("api", {
   tabsList: () => ipcRenderer.invoke("tabs:list"),
   tabsActive: () => ipcRenderer.invoke("tabs:active"),
   tabsCreate: (account:any, group:any, bounds:any) => ipcRenderer.invoke("tabs:create", account, group, bounds),
+  tabsCreateSleeping: (account:any, group:any, savedUrl?:string, savedTitle?:string) => ipcRenderer.invoke("tabs:createSleeping", account, group, savedUrl, savedTitle),
   tabsSwitch: (tabId:string, bounds:any) => ipcRenderer.invoke("tabs:switch", tabId, bounds),
   tabsClose: (tabId:string) => ipcRenderer.invoke("tabs:close", tabId),
   tabsCloseOthers: (keepId:string) => ipcRenderer.invoke("tabs:closeOthers", keepId),
@@ -127,16 +129,6 @@ contextBridge.exposeInMainWorld("api", {
   bulkArchiveGroups: (groupIds: string[]) => ipcRenderer.invoke("bulk:archiveGroups", groupIds),
   bulkClearSessions: (accountIds: string[]) => ipcRenderer.invoke("bulk:clearSessions", accountIds),
   bulkDeleteProfiles: (profileIds: string[]) => ipcRenderer.invoke("bulk:deleteProfiles", profileIds),
-  // Extensions (Phase 12.2)
-  extensionsList: () => ipcRenderer.invoke("extensions:list"),
-  extensionsInspectFolder: (folderPath: string) => ipcRenderer.invoke("extensions:inspectFolder", folderPath),
-  extensionsConfirmInstall: (stagingId: string, globalConfirmed: boolean) => ipcRenderer.invoke("extensions:confirmInstall", stagingId, globalConfirmed),
-  extensionsToggleEnable: (installId: string, enabled: boolean) => ipcRenderer.invoke("extensions:toggleEnable", installId, enabled),
-  extensionsRemove: (installId: string) => ipcRenderer.invoke("extensions:remove", installId),
-  extensionsUpdateManual: (installId: string, folderPath: string, allowDowngrade?: boolean) => ipcRenderer.invoke("extensions:updateManual", installId, folderPath, allowDowngrade),
-  extensionsOpenPopup: (installId: string, anchorBounds?: any) => ipcRenderer.invoke("extensions:openPopup", installId, anchorBounds),
-  extensionsClosePopup: () => ipcRenderer.invoke("extensions:closePopup"),
-  extensionsSelectFolder: () => ipcRenderer.invoke("extensions:selectFolder"),
   // Feedback & In-App Rating (Phase 15)
   feedbackSubmit: (payload: { rating: number; comment?: string; display_name?: string }) => ipcRenderer.invoke("feedback:submit", payload),
   // Bug Reporter (Phase J) — minimal surface: preview, submit, sanitized error forward

@@ -12,6 +12,7 @@ const BACKUP_VERSION=1;
 function sanitizeFilename(s:string){ return s.replace(/[^a-zA-Z0-9._-]/g,"_"); }
 
 export async function exportWorkspace(parentWindow:any){
+  try { store.flushWorkspaceSave(); } catch {} // Phase P: export includes latest access timestamps
   const groups=store.getGroups();
   const accounts=store.getAccounts();
   const presets=store.getPresets();

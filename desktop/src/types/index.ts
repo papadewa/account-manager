@@ -147,66 +147,6 @@ declare global {
       authStartGoogleLogin?: () => Promise<any>;
       authLoginDev?: (email: string, displayName?: string) => Promise<any>;
       authLogout?: () => Promise<boolean>;
-      // Extensions (Phase 12.2)
-      extensionsList?: () => Promise<ExtensionRecord[]>;
-      extensionsInspectFolder?: (folderPath: string) => Promise<ExtensionInspection>;
-      extensionsConfirmInstall?: (stagingId: string, globalConfirmed: boolean) => Promise<ExtensionRecord>;
-      extensionsToggleEnable?: (installId: string, enabled: boolean) => Promise<ExtensionRecord>;
-      extensionsRemove?: (installId: string) => Promise<boolean>;
-      extensionsUpdateManual?: (installId: string, folderPath: string, allowDowngrade?: boolean) => Promise<ExtensionRecord>;
-      extensionsOpenPopup?: (installId: string, anchorBounds?: any) => Promise<{ success: boolean }>;
-      extensionsClosePopup?: () => Promise<{ success: boolean }>;
-      extensionsSelectFolder?: () => Promise<{ canceled: boolean; folderPath?: string }>;
     }
   }
-}
-
-export interface ExtensionRecord {
-  installId: string;
-  extensionId: string | null;
-  name: string;
-  version: string;
-  manifestVersion: 2 | 3;
-  description: string;
-  relativeManagedPath: string;
-  enabled: boolean;
-  installTimestamp: number;
-  updateTimestamp: number;
-  sourceType: "unpacked";
-  treeHash: string;
-  permissions: string[];
-  hostPermissions: string[];
-  compatibilityStatus: "COMPATIBLE" | "PARTIAL" | "UNSUPPORTED";
-  compatibilityWarnings: string[];
-  lastLoadError: string | null;
-  hasStableKey: boolean;
-  idStabilityRisk: boolean;
-  tamperState: "CLEAN" | "TAMPERED" | "UNVERIFIED";
-  action: { title?: string; icon?: string; defaultPopup?: string } | null;
-}
-
-export interface ExtensionInspection {
-  stagingId: string;
-  stagingPath: string;
-  manifest: {
-    valid: boolean;
-    name: string;
-    version: string;
-    manifestVersion: 2 | 3;
-    description: string;
-    hasStableKey: boolean;
-    idStabilityRisk: boolean;
-    permissions: string[];
-    hostPermissions: string[];
-    contentScriptSites: string[];
-    allFrames: boolean;
-    highRiskPermissions: string[];
-    action: { title?: string; defaultPopup?: string; icon?: string } | null;
-    compatibilityStatus: "COMPATIBLE" | "PARTIAL" | "UNSUPPORTED";
-    compatibilityWarnings: string[];
-    rejectionReason?: string;
-  };
-  treeHash: string;
-  fileCount: number;
-  totalSizeBytes: number;
 }

@@ -254,7 +254,7 @@ describe("Phase 12.2A — Electron Runtime Security & Extension Isolation Gate",
       expect(validation.conflictingAccountIds).toEqual([]);
     });
 
-    it("10. extension-isolation preflight reports unsafe when duplicates exist", () => {
+    it("10. profile-isolation preflight reports unsafe when duplicates exist", () => {
       const duplicateAccounts: any[] = [
         { id: "acc_test_dup_1", name: "Account 1", profileId: "collision_profile" },
         { id: "acc_test_dup_2", name: "Account 2", profileId: "collision_profile" },

@@ -226,7 +226,7 @@ describe("Phase 12.3F — WebContentsView Focus & Compositor Recovery", () => {
     expect(mainWindow.contentView.children.length).toBe(0);
   });
 
-  it("9. focus recovery does not disrupt extension popup or active account", () => {
+  it("9. focus recovery does not disrupt active account", () => {
     const tab = createMockTab("tab_1");
     activeTabId = "tab_1";
     tab.state.profileId = "acc_user123";

@@ -43,6 +43,10 @@ scratch/
 .tmp-local-server/
 .impeccable/
 
+# Local developer-only overrides (never commit; dev runtime only, never packaged)
+local-dev/
+START-DEV-PRO.bat
+
 # Local Desktop user data and browser runtime
 Data/
 backups/

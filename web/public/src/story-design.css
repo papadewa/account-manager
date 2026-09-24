@@ -136,6 +136,13 @@
 .story-design .download-page .direct-download-card h3 { color:#222a1b; font-size:1.65rem; }
 .story-design .download-page .direct-download-card .button { background:#26331d; color:#fff2d1; }
 .story-design .download-page .release-card :is(p,h2,dt,dd,.muted) { color:#3b4632; }
+/* Dark mode: the card above is cream/paper by design, so its inner stat and
+   checksum boxes must also be light — otherwise dark ink sits on the dark
+   obsidian boxes inherited from the base theme and becomes unreadable.
+   Mirrors the [data-theme=light] treatment below. */
+.story-design .download-page .release-card :is(.metadata div,.checksum) { background:#fffaf0; border-color:#d6c5a9; }
+.story-design .download-page .release-card .checksum code { color:#695845; }
+.story-design .download-page .release-card .checksum span { color:#695845; }
 .story-design .system-requirements { margin-top:70px; }
 .story-design .system-requirements .eyebrow { display:none; }
 .story-design .requirement-card { border:0; border-top:1px solid #4c5540; border-radius:0; background:none; box-shadow:none; padding:30px 0; }

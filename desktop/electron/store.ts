@@ -5,6 +5,52 @@ import { createRequire } from "node:module";
 const require = createRequire(import.meta.url);
 import { getDatabaseDir, getDataRoot, getProfilesDir, getIconsDir, getBackupsDir } from "./portable.js";
 import { evaluateResourceEntitlement, EntitlementLimits } from "../../shared/api-types.js";
+
+/**
+ * Phase P store write coalescing (last-opened timestamps only).
+ * Rapid setLastOpened calls record intents; a single trailing flush reads
+ * FRESH state, applies every pending intent, and writes once. Explicit
+ * user mutations (group/account CRUD) keep synchronous immediate saves.
+ * Durability: trailing timer + flushWorkspaceSave() at before-quit,
+ * window close and backup export. Stale ids (deleted accounts) are skipped.
+ */
+const pendingLastOpened = new Map<string, number>();
+let workspaceSaveTimer: NodeJS.Timeout | null = null;
+const WORKSPACE_SAVE_DEBOUNCE_MS = 500;
+function scheduleWorkspaceSaveFlush(): void {
+  if (workspaceSaveTimer) return;
+  workspaceSaveTimer = setTimeout(() => {
+    workspaceSaveTimer = null;
+    try { flushWorkspaceSave(); } catch {}
+  }, WORKSPACE_SAVE_DEBOUNCE_MS);
+}
+export function flushWorkspaceSave(): boolean {
+  if (workspaceSaveTimer) {
+    clearTimeout(workspaceSaveTimer);
+    workspaceSaveTimer = null;
+  }
+  if (pendingLastOpened.size === 0) return false;
+  const intents = Array.from(pendingLastOpened.entries());
+  pendingLastOpened.clear();
+  try {
+    ensureDb();
+    const j = ensureJsonDb();
+    let touched = false;
+    for (const [id, ts] of intents) {
+      const a = j.accounts.find(x => x.id === id);
+      if (a) {
+        (a as any).lastAccessedAt = ts;
+        (a as any).lastOpenedAt = ts;
+        touched = true;
+      }
+    }
+    if (!touched) return false;
+    saveJsonDb(j);
+    return true;
+  } catch {
+    return false;
+  }
+}
 import { isPresetColorToken, resolvePresetColor, type PresetColorToken } from "../../shared/presetColor.js";
 export type { PresetColorToken };
 export { resolvePresetColor };
@@ -516,14 +562,12 @@ export const store = {
     saveJsonDb(j);
   },
   setLastOpened(id:string){
-    ensureDb();
-    const j=ensureJsonDb(); 
-    const a=j.accounts.find(x=>x.id===id); 
-    if(a){ 
-      (a as any).lastAccessedAt=Date.now(); 
-      (a as any).lastOpenedAt=(a as any).lastAccessedAt; 
-      saveJsonDb(j); 
-    }
+    pendingLastOpened.set(id, Date.now());
+    scheduleWorkspaceSaveFlush();
+  },
+  /** Phase P: synchronously persist coalesced timestamps (quit/close/export boundaries). */
+  flushWorkspaceSave(): boolean {
+    return flushWorkspaceSave();
   },
 
   // ==========================================

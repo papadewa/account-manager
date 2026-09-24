@@ -71,9 +71,12 @@ describe("Phase 12.1 — desktop UX and browser controls", () => {
 
   it("keeps storage categories non-overlapping and total exact", () => {
     const storage=read("desktop/electron/storage/index.ts");
-    expect(storage).toContain("dirSize(appData)-profilesSize-databaseSize-iconSize");
-    expect(storage).toContain("profilesSize+databaseSize+iconSize+applicationSize");
-    expect(storage).toContain("applicationData: { bytes: applicationSize");
+    // Phase P: ONE canonical snapshot walk derives every category; the total
+    // is the exact sum of non-overlapping parts (no repeated full appData walk).
+    expect(storage).toContain("export function computeStorageSnapshot()");
+    expect(storage).toContain("totalBytes: profilesBytes + databaseBytes + iconBytes + applicationBytes");
+    expect(storage).toContain("applicationData: { bytes: t.applicationBytes");
+    expect(storage).toContain("VOLATILE_CACHE_DIR_NAMES");
   });
 
   it("keeps safe cache cleanup session-preserving", () => {

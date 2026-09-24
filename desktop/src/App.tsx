@@ -1,6 +1,7 @@
 import { useEffect, useState, useMemo, useRef } from "react";
 import type { Group, Account, BrowserState, Preset, PresetItem } from "./types";
 import { uid, isElectron } from "./lib/utils";
+import { pickRestorePlan, shouldAttemptRestore, shouldPersistTabs } from "./lib/restorePlan";
 import { fallbackStore } from "./lib/storage-fallback";
 import {
   Search,
@@ -52,7 +53,6 @@ import {
   Archive,
   ShieldAlert,
   MoreVertical,
-  Puzzle,
   Star,
   WifiOff,
   Bug
@@ -65,9 +65,9 @@ import { BugReportModal, type AnonymousReason, type BugCategory } from "./compon
 import { getLastRendererDiagnostic, installRendererErrorHooks } from "./lib/diagnostics";
 import { evaluateResourceEntitlement } from "../../shared/api-types";
 import { PRESET_COLOR_TOKENS, PRESET_COLOR_STYLES, defaultPresetColorFor, isPresetColorToken, resolvePresetColor, type PresetColorToken } from "../../shared/presetColor";
-import { ManageExtensionsModal } from "./components/extensions/ManageExtensionsModal";
+
 import { FeedbackCard } from "./components/FeedbackCard";
-import type { ExtensionRecord } from "./types";
+
 
 function api(){ return isElectron() ? (window as any).api : (fallbackStore as any); }
 
@@ -256,9 +256,12 @@ export default function App(){
   const [aPid,setAPid] = useState("");
   const [showSet,setShowSet] = useState(false); 
   const [confirmDel,setConfirmDel] = useState(true);
-  const [restoreTabs,setRestoreTabs] = useState(()=>{ 
+  const [restoreTabs,setRestoreTabs] = useState(()=>{
     try{ return localStorage.getItem("restoreTabs")==="true"; }catch{ return false; }
   });
+  // Phase P QA fix: restore/persist decisions wait for authoritative settings.
+  const [settingsLoaded,setSettingsLoaded] = useState(false);
+  const restoreDecisionRef = useRef(false);
   const [lang, setLang] = useState<Language>(() => {
     try { return (localStorage.getItem("app_lang") as Language) || "id"; } catch { return "id"; }
   });
@@ -293,7 +296,7 @@ export default function App(){
     verified_at: Date.now(),
   };
 
-  const [settingsTab,setSettingsTab] = useState<"general"|"storage"|"privacy"|"backup"|"license"|"about"|"extensions">("general");
+  const [settingsTab,setSettingsTab] = useState<"general"|"storage"|"privacy"|"backup"|"license"|"about">("general");
   const [currentUser, setCurrentUser] = useState<any>(null);
   const [entitlement, setEntitlement] = useState<any>(DEFAULT_FREE_ENTITLEMENT);
   const [isEntitlementResolving, setIsEntitlementResolving] = useState(false);
@@ -665,21 +668,7 @@ export default function App(){
     }
   };
 
-  const [showManageExtensions, setShowManageExtensions] = useState(false);
-  const [showExtensionsMenu, setShowExtensionsMenu] = useState(false);
-  const [installedExtensions, setInstalledExtensions] = useState<ExtensionRecord[]>([]);
-
-  const refreshExtensions = async () => {
-    if (isElectron() && (window as any).api?.extensionsList) {
-      try {
-        const list = await (window as any).api.extensionsList();
-        setInstalledExtensions(list || []);
-      } catch {}
-    }
-  };
-
   useEffect(() => {
-    refreshExtensions();
     // Phase J: narrow renderer error hooks (sanitized, bounded, memory-only).
     installRendererErrorHooks();
   }, []);
@@ -697,9 +686,7 @@ export default function App(){
     showBulkClearSessionPreview ||
     showBulkAddToPreset ||
     bulkResultModal ||
-    groupToDelete ||
-    showManageExtensions ||
-    showExtensionsMenu
+    groupToDelete
   );
 
   async function handleGroupReorder(draggedId: string, targetId: string){
@@ -796,16 +783,17 @@ export default function App(){
       (window as any).api.tabsList().then((ts:Tab[])=> setTabs(ts)).catch(()=>{});
       (window as any).api.tabsActive().then((t:any)=>{ if(t) setActiveTabId(t.id); }).catch(()=>{});
       // load settings to respect startup behavior & language
-      (window as any).api.getSettings().then((s:any)=>{ 
-        if(s){ 
-          setAppSettings(s); 
+      (window as any).api.getSettings().then((s:any)=>{
+        if(s){
+          setAppSettings(s);
           if(s.language && (s.language === "id" || s.language === "en" || s.language === "zh")) {
             setLang(s.language);
           }
-          setRestoreTabs(s.startup !== "dashboard"); 
-          try{ localStorage.setItem("restoreTabs", s.startup === "dashboard" ? "false" : "true"); }catch{} 
-        } 
-      }).catch(()=>{});
+          setRestoreTabs(s.startup !== "dashboard");
+          try{ localStorage.setItem("restoreTabs", s.startup === "dashboard" ? "false" : "true"); }catch{}
+        }
+        setSettingsLoaded(true);
+      }).catch(()=>{ setSettingsLoaded(true); });
 
       // restore auth session
       if((window as any).api?.authRestoreSession){
@@ -870,42 +858,60 @@ export default function App(){
     }
   }, [updateState.updateAvailable, updateState.status]);
 
-  // persist tabs metadata for restore
+  // persist tabs metadata for restore (gated: never overwrite the snapshot
+  // before the startup restore decision has run exactly once)
   useEffect(()=>{
-    if(!restoreTabs) return;
+    if(!shouldPersistTabs({ restoreTabs, settingsLoaded, decisionDone: restoreDecisionRef.current })) return;
     try{
       const data = tabs.map(t=> ({ id:t.id, accountId:t.accountId, groupId:t.groupId, pinned:t.pinned, url:t.url, title:t.title }));
       localStorage.setItem("workspace-tabs", JSON.stringify(data));
+      if(activeTabId) localStorage.setItem("workspace-active-tab", activeTabId);
     }catch{}
-  },[tabs, restoreTabs]);
+  },[tabs, restoreTabs, activeTabId, settingsLoaded]);
 
   useEffect(()=>{
-    if(!isElectron() || !restoreTabs) return;
-    if(appSettings.startup === "dashboard") return;
+    if(!isElectron()) return;
+    // Phase P QA fix: ONE authoritative decision per launch, only after
+    // settings are known. Marked done synchronously to prevent duplicates.
+    let saved: any[] = [];
     try{
       const raw = localStorage.getItem("workspace-tabs");
-      if(raw){
-        const saved = JSON.parse(raw) as any[];
-        if(saved.length > 0 && tabs.length === 0){
-          if(groups.length === 0 || accounts.length === 0) return;
-          (async()=>{
-            if(appSettings.startup === "restoreTabsNoLaunch") return;
-            const prioritized = [...saved].sort((a,b)=> (b.pinned?1:0)-(a.pinned?1:0));
-            const toRestore = prioritized.slice(0, 10);
-            for(let i=0; i<toRestore.length; i++){
-              const s = toRestore[i];
-              const acc = accounts.find(a=>a.id===s.accountId);
-              const grp = groups.find(g=>g.id===s.groupId);
-              if(acc && grp){
-                try{ await (window as any).api.tabsCreate(acc, grp, null); }catch(e){ console.warn("[restore] failed for", s.accountId, e); }
-                if(i < toRestore.length - 1) await new Promise(r=>setTimeout(r, 200));
-              }
-            }
-          })();
+      if(raw) saved = JSON.parse(raw) as any[];
+    }catch(e){ console.warn("[restore] failed", e); return; }
+    if(!shouldAttemptRestore({
+      settingsLoaded,
+      decisionDone: restoreDecisionRef.current,
+      restoreTabs,
+      startup: appSettings.startup,
+      savedCount: saved.length,
+      runtimeTabCount: tabs.length,
+      groupsCount: groups.length,
+      accountsCount: accounts.length,
+    })) return;
+    restoreDecisionRef.current = true;
+    (async()=>{
+      if(appSettings.startup === "restoreTabsNoLaunch") return;
+      // Phase P lazy restore: materialize only the persisted active
+      // tab; the rest restore as sleeping metadata, woken on click.
+      let savedActiveId: string | null = null;
+      try{ savedActiveId = localStorage.getItem("workspace-active-tab"); }catch{}
+      const { active: activeEntry, rest } = pickRestorePlan(saved, savedActiveId);
+      if(activeEntry){
+        const acc = accounts.find(a=>a.id===activeEntry.accountId);
+        const grp = groups.find(g=>g.id===activeEntry.groupId);
+        if(acc && grp){
+          try{ await (window as any).api.tabsCreate(acc, grp, null); }catch(e){ console.warn("[restore] failed for", activeEntry.accountId, e); }
         }
       }
-    }catch(e){ console.warn("[restore] failed", e); }
-  },[groups, accounts, appSettings.startup, restoreTabs]);
+      for(const s of rest){
+        const acc = accounts.find(a=>a.id===s.accountId);
+        const grp = groups.find(g=>g.id===s.groupId);
+        if(acc && grp){
+          try{ await (window as any).api.tabsCreateSleeping(acc, grp, s.url, s.title); }catch(e){ console.warn("[restore] sleeping failed for", s.accountId, e); }
+        }
+      }
+    })();
+  },[groups, accounts, appSettings.startup, restoreTabs, settingsLoaded]);
 
   // Keep WebContentsView bounds in sync with browserRef, auto-hide when modal is active or view != browser
   useEffect(()=>{
@@ -1538,8 +1544,6 @@ export default function App(){
     setShowA(false);
     setShowSet(false);
     setShowCreatePreset(false);
-    setShowManageExtensions(false);
-    setShowExtensionsMenu(false);
     setBulkResultModal(null);
     setGroupToDelete(null);
 
@@ -1684,20 +1688,20 @@ export default function App(){
     }
   }
 
-  async function refreshStorage(){
+  const [storageMeasuredAt, setStorageMeasuredAt] = useState<number | null>(null);
+  async function refreshStorage(forceRefresh = false){
     if(!isElectron()) return;
     setIsRefreshingStorage(true);
     try{
-      const s = await (window as any).api.getAllStorage();
-      setAllStorage(s);
-      const h = await (window as any).api.checkProfiles();
-      setHealth(h);
-      const o = await (window as any).api.getOrphans();
-      setOrphans(o);
-      const info = await (window as any).api.getStorageInfo();
-      setStorageInfo(info);
-    }catch(e:any){ 
-      alert(e.message); 
+      // Phase P: ONE canonical snapshot request (0 walks on warm cache).
+      const vm = await (window as any).api.getStorageSnapshot(forceRefresh);
+      setAllStorage(vm.allStorage);
+      setHealth(vm.health);
+      setOrphans(vm.orphans);
+      setStorageInfo(vm.storageInfo);
+      setStorageMeasuredAt(vm.measuredAt || Date.now());
+    }catch(e:any){
+      alert(e.message);
     }finally{
       setTimeout(() => setIsRefreshingStorage(false), 450);
     }
@@ -2259,15 +2263,10 @@ export default function App(){
 
             {/* Storage Link */}
             <button 
-              onClick={()=>{ 
-                setView("storage"); 
-                setSel(null); 
-                if(isElectron()){ 
-                  (window as any).api.getAllStorage().then((s:any)=>setAllStorage(s)).catch(()=>{}); 
-                  (window as any).api.checkProfiles().then((h:any)=>setHealth(h)).catch(()=>{}); 
-                  (window as any).api.getOrphans().then((o:any)=>setOrphans(o)).catch(()=>{}); 
-                } 
-              }} 
+              onClick={()=>{
+                setView("storage");
+                setSel(null);
+              }}
               title="Storage Manager"
               className={`w-full flex items-center gap-3 px-2.5 py-2.5 rounded-xl transition-all duration-200 mt-2 ${view==="storage" ? "bg-surface border border-accent/30 text-accent" : "border border-transparent hover:bg-surface text-text-secondary"}`} 
               style={view==="storage" ? { borderLeft:"3px solid #D4AF37" } : {}}
@@ -2500,6 +2499,12 @@ export default function App(){
                   <span>•</span>
                   <span>On-demand scan</span>
                 </div>
+                <div className="text-[11px] text-text-muted mt-1 flex items-center gap-1.5 flex-wrap">
+                  <span>{t.storageEstimateNote || "Estimasi penggunaan data profil. Cache browser sementara tidak termasuk."}</span>
+                  {storageMeasuredAt ? (
+                    <span>• {(t.storageUpdated || "Diperbarui") + " " + new Date(storageMeasuredAt).toLocaleTimeString()}</span>
+                  ) : null}
+                </div>
               </div>
 
               <div className="p-6 space-y-6">
@@ -2522,8 +2527,8 @@ export default function App(){
                         <Eraser size={13} className={isClearingAllCache ? "animate-spin text-warning" : ""} />
                         <span>{isClearingAllCache ? "Membersihkan..." : "Clear All Cache"}</span>
                       </button>
-                      <button 
-                        onClick={refreshStorage} 
+                      <button
+                        onClick={() => refreshStorage(true)}
                         disabled={isRefreshingStorage}
                         className="h-8 px-4 rounded-input bg-accent text-sidebar font-semibold text-xs flex items-center gap-1.5 hover:brightness-110 shadow-gold-glow disabled:opacity-75 transition-all cursor-pointer"
                       >
@@ -3183,98 +3188,6 @@ export default function App(){
                       </button>
                     )}
                   </div>
-                </div>
-
-                {/* Extensions Button & Menu */}
-                <div className="relative">
-                  <button
-                    onClick={() => {
-                      setShowExtensionsMenu(!showExtensionsMenu);
-                      refreshExtensions();
-                    }}
-                    title="Extensions"
-                    className={`w-8 h-8 rounded-input border flex items-center justify-center transition-colors ${
-                      showExtensionsMenu
-                        ? "bg-accent/20 border-accent/40 text-accent"
-                        : "bg-surface border-border text-text-secondary hover:text-text-primary hover:border-accent/30"
-                    }`}
-                  >
-                    <Puzzle size={15} />
-                  </button>
-
-                  {showExtensionsMenu && (
-                    <div
-                      className="absolute right-0 top-10 w-64 rounded-xl bg-surface border border-border shadow-card p-2 z-50 animate-slide-up text-left"
-                      onClick={(e) => e.stopPropagation()}
-                    >
-                      <div className="px-2 py-1.5 text-xs font-semibold text-text-primary flex items-center justify-between border-b border-border/50 pb-2">
-                        <span className="flex items-center gap-1.5">
-                          <Puzzle size={14} className="text-accent" /> Extensions
-                        </span>
-                        <span className="text-[10px] uppercase font-mono px-1.5 py-0.2 rounded bg-accent/15 text-accent font-medium">
-                          Global
-                        </span>
-                      </div>
-
-                      <div className="py-1 max-h-56 overflow-y-auto space-y-1">
-                        {installedExtensions.filter((e) => e.enabled).length === 0 ? (
-                          <div className="p-3 text-center text-xs text-text-muted">
-                            No extensions enabled
-                          </div>
-                        ) : (
-                          installedExtensions
-                            .filter((e) => e.enabled)
-                            .map((ext) => (
-                              <button
-                                key={ext.installId}
-                                onClick={async (e) => {
-                                  setShowExtensionsMenu(false);
-                                  if (ext.action?.defaultPopup && isElectron()) {
-                                    const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
-                                    await (window as any).api.extensionsOpenPopup(ext.installId, {
-                                      x: Math.round(rect.left),
-                                      y: Math.round(rect.top),
-                                      width: Math.round(rect.width),
-                                      height: Math.round(rect.height),
-                                    });
-                                  } else {
-                                    setShowManageExtensions(true);
-                                  }
-                                }}
-                                className="w-full text-left p-2 rounded-lg hover:bg-surface-2 transition-colors flex items-center justify-between gap-2 text-xs"
-                              >
-                                <div className="min-w-0 flex-1">
-                                  <div className="font-medium text-text-primary truncate">{ext.name}</div>
-                                  <div className="text-[10px] text-text-muted font-mono">v{ext.version}</div>
-                                </div>
-                                {ext.action?.defaultPopup && (
-                                  <span className="text-[10px] px-1.5 py-0.5 rounded bg-accent/20 text-accent font-medium shrink-0">
-                                    Popup
-                                  </span>
-                                )}
-                              </button>
-                            ))
-                        )}
-                      </div>
-
-                      <div className="border-t border-border/50 pt-1.5 mt-1">
-                        <button
-                          onClick={() => {
-                            setShowExtensionsMenu(false);
-                            setShowManageExtensions(true);
-                          }}
-                          className="w-full py-1.5 px-2 rounded-lg text-xs text-accent hover:bg-accent/10 font-medium flex items-center justify-between gap-1.5 transition-colors"
-                        >
-                          <span className="flex items-center gap-1.5">
-                            <Settings size={12} /> Manage Extensions
-                          </span>
-                          <span className="text-[9px] px-1.5 py-0.2 rounded bg-accent/20 text-accent font-bold border border-accent/30">
-                            PRO
-                          </span>
-                        </button>
-                      </div>
-                    </div>
-                  )}
                 </div>
 
                 <button
@@ -4225,9 +4138,6 @@ export default function App(){
                 <button onClick={()=>{ setSettingsTab("license"); loadLicenseInfo(); }} className={`w-full text-left px-3 py-2 rounded-xl text-xs font-semibold transition-colors flex items-center gap-2 ${settingsTab==="license"?"bg-surface border border-accent/30 text-accent":"text-text-muted hover:bg-surface hover:text-text-primary"}`}>
                   <ShieldCheck size={14} /> {t.licenseTab || "LISENSI"}
                 </button>
-                <button onClick={()=>{ setSettingsTab("extensions"); refreshExtensions(); }} className={`w-full text-left px-3 py-2 rounded-xl text-xs font-semibold transition-colors flex items-center gap-2 ${settingsTab==="extensions"?"bg-surface border border-accent/30 text-accent":"text-text-muted hover:bg-surface hover:text-text-primary"}`}>
-                  <Puzzle size={14} /> {t.extensionsTab || "EKSTENSI"}
-                </button>
                 <button onClick={()=>setSettingsTab("about")} className={`w-full text-left px-3 py-2 rounded-xl text-xs font-semibold transition-colors flex items-center gap-2 ${settingsTab==="about"?"bg-surface border border-accent/30 text-accent":"text-text-muted hover:bg-surface hover:text-text-primary"}`}>
                   <Info size={14} /> {t.aboutTab}
                 </button>
@@ -4716,141 +4626,6 @@ export default function App(){
                       * Sistem lisensi bersifat server-authoritative. Seluruh data grup, akun, dan profil browser lokal tetap tersimpan aman di komputer Anda tanpa terhapus saat lisensi kedaluwarsa.
                     </div>
                     </>)}
-                  </div>
-                )}
-
-                {settingsTab==="extensions" && (
-                  <div className="space-y-4">
-                    <div className="flex items-center justify-between pb-3 border-b border-border">
-                      <div>
-                        <div className="font-semibold text-text-primary text-sm flex items-center gap-2">
-                          <Puzzle size={16} className="text-accent" />
-                          <span>{t.extensions || "Ekstensi Browser"}</span>
-                          <span className="px-1.5 py-0.2 rounded-full text-[10px] font-bold bg-accent/20 text-accent border border-accent/40">
-                            PRO
-                          </span>
-                        </div>
-                        <div className="text-xs text-text-muted mt-0.5">
-                          {t.extensionsDesc || "Kelola ekstensi Chrome yang terpasang secara global untuk semua profil akun."}
-                        </div>
-                      </div>
-                      <button
-                        onClick={() => {
-                          if (!isPro) {
-                            setLicenseFeedback({
-                              success: false,
-                              msg: "Fitur Manajemen Ekstensi Browser eksklusif untuk pengguna PRO Plan. Silakan upgrade lisensi Anda.",
-                            });
-                          }
-                          setShowSet(false);
-                          setShowManageExtensions(true);
-                        }}
-                        className={`h-8 px-3 rounded-input font-semibold text-xs flex items-center gap-1.5 transition-all ${
-                          !isPro
-                            ? "bg-surface-2 text-text-muted border border-border hover:text-text-primary"
-                            : "bg-accent text-sidebar shadow-gold-glow hover:brightness-110"
-                        }`}
-                      >
-                        <Plus size={13} /> Pasang Ekstensi
-                        {!isPro && <span className="text-[9px] px-1 py-0.2 rounded bg-accent/20 text-accent font-bold">PRO</span>}
-                      </button>
-                    </div>
-
-                    {!isPro && (
-                      <div className="p-3.5 rounded-xl bg-accent/10 border border-accent/30 flex items-start gap-3">
-                        <div className="w-7 h-7 rounded-lg bg-accent/20 border border-accent/40 flex items-center justify-center shrink-0 text-accent mt-0.5">
-                          <Puzzle size={15} />
-                        </div>
-                        <div className="flex-1">
-                          <div className="text-xs font-bold text-accent">Fitur Eksklusif PRO Plan</div>
-                          <div className="text-[11px] text-text-secondary mt-0.5 leading-relaxed">
-                            Manajemen Ekstensi Browser (pemasangan, aktivasi, dan pembaruan ekstensi Chrome) hanya tersedia untuk pengguna berlisensi PRO aktif.
-                          </div>
-                        </div>
-                      </div>
-                    )}
-
-                    {/* Stats summary */}
-                    <div className="grid grid-cols-2 gap-3">
-                      <div className="p-3 rounded-xl bg-surface border border-border">
-                        <div className="text-xs text-text-muted">Total Terpasang</div>
-                        <div className="text-lg font-bold text-text-primary mt-0.5">{installedExtensions.length}</div>
-                      </div>
-                      <div className="p-3 rounded-xl bg-surface border border-border">
-                        <div className="text-xs text-text-muted">Ekstensi Aktif</div>
-                        <div className="text-lg font-bold text-accent mt-0.5">
-                          {installedExtensions.filter((e) => e.enabled).length}
-                        </div>
-                      </div>
-                    </div>
-
-                    {/* Extension List */}
-                    <div className="space-y-2">
-                      <div className="text-xs font-semibold text-text-primary">Daftar Ekstensi</div>
-                      {installedExtensions.length === 0 ? (
-                        <div className="p-6 rounded-xl bg-surface/50 border border-border border-dashed text-center space-y-2">
-                          <Puzzle size={24} className="mx-auto text-text-muted opacity-40" />
-                          <div className="text-xs font-medium text-text-secondary">Belum ada ekstensi yang terpasang</div>
-                          <div className="text-[11px] text-text-muted max-w-sm mx-auto">
-                            Anda dapat mengimpor folder ekstensi Chrome (unpacked) untuk digunakan di semua profil akun Anda secara terisolasi.
-                          </div>
-                          <button
-                            onClick={() => {
-                              setShowSet(false);
-                              setShowManageExtensions(true);
-                            }}
-                            className="mt-2 h-8 px-3 rounded-input bg-surface border border-accent/40 text-accent font-semibold text-xs inline-flex items-center gap-1.5 hover:bg-accent/10"
-                          >
-                            <Plus size={12} /> Buka Pengelola Ekstensi
-                          </button>
-                        </div>
-                      ) : (
-                        <div className="space-y-2 max-h-60 overflow-y-auto pr-1">
-                          {installedExtensions.map((ext) => (
-                            <div
-                              key={ext.installId}
-                              className="p-3 rounded-xl bg-surface border border-border flex items-center justify-between gap-3 text-xs"
-                            >
-                              <div className="min-w-0 flex-1">
-                                <div className="font-semibold text-text-primary flex items-center gap-2">
-                                  <span className="truncate">{ext.name}</span>
-                                  <span className="text-[10px] font-mono px-1.5 py-0.2 rounded bg-surface-2 text-text-muted">
-                                    v{ext.version}
-                                  </span>
-                                  <span className="text-[10px] font-mono px-1.5 py-0.2 rounded bg-surface-2 text-text-muted">
-                                    MV{ext.manifestVersion}
-                                  </span>
-                                </div>
-                                <div className="text-[11px] text-text-muted truncate mt-0.5">
-                                  {ext.description || "Tanpa deskripsi"}
-                                </div>
-                              </div>
-                              <div className="flex items-center gap-2 shrink-0">
-                                <span
-                                  className={`px-2 py-0.5 rounded-full text-[10px] font-medium ${
-                                    ext.enabled
-                                      ? "bg-emerald-500/10 text-emerald-400 border border-emerald-500/20"
-                                      : "bg-surface-2 text-text-muted border border-border"
-                                  }`}
-                                >
-                                  {ext.enabled ? "Aktif" : "Nonaktif"}
-                                </span>
-                              </div>
-                            </div>
-                          ))}
-
-                          <button
-                            onClick={() => {
-                              setShowSet(false);
-                              setShowManageExtensions(true);
-                            }}
-                            className="w-full py-2 rounded-xl bg-surface border border-accent/30 text-accent font-semibold text-xs hover:bg-accent/10 transition-colors flex items-center justify-center gap-1.5 mt-2"
-                          >
-                            <Puzzle size={13} /> Kelola Seluruh Ekstensi (Tambah / Hapus / Update)
-                          </button>
-                        </div>
-                      )}
-                    </div>
                   </div>
                 )}
 
@@ -5483,14 +5258,6 @@ export default function App(){
           </div>
         </div>
       )}
-
-      {/* 7. Manage Extensions Modal (Phase 12.2 / Phase 13D) */}
-      <ManageExtensionsModal
-        isOpen={showManageExtensions}
-        onClose={() => setShowManageExtensions(false)}
-        onExtensionsChanged={refreshExtensions}
-        isPro={isPro}
-      />
 
       {/* 7b. Bug Reporter Modal (Phase J) */}
       {showBugReporter && (
