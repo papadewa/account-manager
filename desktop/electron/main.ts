@@ -86,7 +86,7 @@ import { exportWorkspace, importPreview, importWorkspace } from "./backup/index.
 import { profileManager, partitionFor } from "./browser/profileManager.js";
 import { apiClient } from "./services/apiClient.js";
 import { authService } from "./services/authService.js";
-import { PortableUpdateManager } from "./services/updaterService.js";
+import { PortableUpdateManager, clearPendingUpdateState, decidePendingUpdateOutcome, readHelperLogOutcome, readPendingUpdateState, resolveUpdateAppRoot } from "./services/updaterService.js";
 import { getDesktopEndpoints } from "./config/desktopEndpoints.js";
 import {
   buildDiagnosticsSnapshot,
@@ -607,10 +607,44 @@ function startSleepingTabsMonitor() {
   }, 60000);
 }
 
+/**
+ * NATIVE APP OVERLAY LOCK (portable updater phase).
+ * Native WebContentsView paints above ALL renderer DOM, so while a native-
+ * covering overlay (e.g. the Update popover) is open, NO browser view may
+ * become visible through ANY path. Logical tab state (selection, metadata)
+ * still updates; only native visibility is suppressed. Sleeping tabs are
+ * never woken by the lock itself.
+ */
+let appOverlayLock = false;
+export function setAppOverlayLock(locked: boolean): boolean {
+  appOverlayLock = locked === true;
+  if (appOverlayLock) {
+    hideAllTabs();
+  }
+  return appOverlayLock;
+}
+export function isAppOverlayLocked(): boolean {
+  return appOverlayLock === true;
+}
+function sendTabStateToRenderer(entry: { view: any | null; state: TabState }, tabId: string): void {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  mainWindow.webContents.send("tabs:updated", getTabsForRenderer());
+  mainWindow.webContents.send("tabs:active", { ...entry.state, id: tabId });
+  const s = entry.state;
+  mainWindow.webContents.send("browser:state", { url: s.url, title: s.title, canGoBack: s.canGoBack, canGoForward: s.canGoForward });
+}
+
 function showTab(tabId:string, bounds?:any){
   if(!mainWindow || mainWindow.isDestroyed()) return;
   const entry=tabs.get(tabId);
   if(!entry) throw new Error("Tab not found");
+  if (isAppOverlayLocked()) {
+    // Logical selection follows; native view MUST stay hidden.
+    activeTabId = tabId;
+    entry.state.lastActiveAt = Date.now();
+    sendTabStateToRenderer(entry, tabId);
+    return;
+  }
   if(entry.state.isSleeping || !entry.view || entry.view.webContents?.isDestroyed()){
     if (entry.state.isSleeping) {
       wakeTab(entry, bounds);
@@ -714,6 +748,57 @@ function showTab(tabId:string, bounds?:any){
   mainWindow.webContents.send("browser:state", { url: s.url, title: s.title, canGoBack: s.canGoBack, canGoForward: s.canGoForward });
 }
 
+/**
+ * Boot-time pending-update reconcile (portable self-updater phase).
+ * Read-only except for resolving the pending marker and bounded stale
+ * stage cleanup. Data/, profiles, sessions, and licenses are untouched.
+ */
+async function reconcilePendingUpdateOnBoot(): Promise<void> {
+  let appRoot = "";
+  try {
+    appRoot = resolveUpdateAppRoot(app);
+  } catch {
+    return;
+  }
+  const pending = readPendingUpdateState(appRoot);
+  if (!pending) {
+    try { updater.purgeStaleStageDirs(); } catch {}
+    return;
+  }
+  const running = (() => { try { return String(app.getVersion() || "0.0.0"); } catch { return "0.0.0"; } })();
+  let artifactIntact = false;
+  try {
+    const st = fs.statSync(pending.stagedPath);
+    artifactIntact = st.isFile() && st.size > 0;
+  } catch {
+    artifactIntact = false;
+  }
+  const helperLog = readHelperLogOutcome(pending.stageDir);
+  const outcome = decidePendingUpdateOutcome({ runningVersion: running, pending, artifactIntact, helperLog });
+  if (outcome.kind === "COMPLETED") {
+    clearPendingUpdateState(appRoot);
+    try { updater.purgeStaleStageDirs(); } catch {}
+    updater.markUpdateCompleted(outcome.expectedVersion);
+    console.log(`[updater] update completed: now running v${outcome.expectedVersion}`);
+    return;
+  }
+  if (outcome.kind === "READY_RESUME") {
+    const adopted = await updater.adoptStagedPackage(pending.stagedPath, {
+      package_hash: pending.packageHash,
+      signature: pending.signature,
+      latest_version: pending.expectedVersion,
+    });
+    if (adopted.ok) {
+      console.log(`[updater] resumed staged update v${pending.expectedVersion}; Restart & Update is available without re-download.`);
+      return;
+    }
+  }
+  clearPendingUpdateState(appRoot);
+  try { updater.purgeStaleStageDirs(); } catch {}
+  updater.setUpdateRetryable(pending, "Update gagal dipasang. Versi lama tetap dipertahankan.");
+  console.warn("[updater] pending update did not complete; offering retry.");
+}
+
 function validateBounds(b:any){
   if(!b || typeof b !== "object") return null;
   const { x, y, width, height } = b;
@@ -798,6 +883,25 @@ function createTab(account:any, group:any, bounds?:any, initialUrl?:string, acti
         return { tabId: existingTabId, switched: true, partition: partitionFor(account.profileId) };
       }
     }
+  }
+
+  if (isAppOverlayLocked()) {
+    // Logical creation allowed; native view remains hidden. Reuse the
+    // sleeping-tab machinery so no WebContents is ever constructed here.
+    const created = createSleepingTab(account, group, initialUrl === "about:blank" ? undefined : initialUrl, account.name);
+    activeTabId = created.tabId;
+    sendTabStateToRenderer(tabs.get(created.tabId)!, created.tabId);
+    return { tabId: created.tabId, switched: false, sleeping: true, partition: partitionFor(account.profileId) };
+  }
+
+  if (isAppOverlayLocked()) {
+    // Logical creation allowed; native view remains hidden. Reuse the
+    // sleeping-tab machinery so no WebContents is ever constructed here.
+    const created = createSleepingTab(account, group, initialUrl === "about:blank" ? undefined : initialUrl, account.name);
+    activeTabId = created.tabId;
+    const createdEntry = tabs.get(created.tabId);
+    if (createdEntry) sendTabStateToRenderer(createdEntry, created.tabId);
+    return { tabId: created.tabId, switched: false, sleeping: true, partition: partitionFor(account.profileId) };
   }
 
   const cleanBounds = validateBounds(bounds);
@@ -1123,6 +1227,7 @@ function wireTabEvents(tabId: string, view: any, state: TabState, account: any, 
   });
   const ensureRepaint = () => {
     if (wc.isDestroyed()) return;
+    if (isAppOverlayLocked()) return;
     if (activeTabId === tabId && mainWindow && !mainWindow.isDestroyed()) {
       try {
         const b = view.getBounds();
@@ -1818,9 +1923,39 @@ ipcMain.handle("tabs:hideAll", ()=>{
   logTab("hideAllTabs called");
   return {success:true};
 });
+ipcMain.handle("appOverlay:set", (_e:any, locked?:boolean)=>{
+  // Native overlay lock: while true, no browser WebContentsView may become
+  // visible through any path (showTab/wakeTab/createTab/setVisible all honor
+  // it). Unlocking restores the CURRENT active tab only; sleeping tabs stay
+  // asleep. No WebContents is created, destroyed, or reloaded by the lock.
+  const next = locked === true;
+  setAppOverlayLock(next);
+  if (!next && activeTabId) {
+    showTab(activeTabId);
+  } else if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send("tabs:updated", getTabsForRenderer());
+  }
+  return {success:true, locked: isAppOverlayLocked()};
+});
+ipcMain.handle("appOverlay:set", (_e:any, locked?:boolean)=>{
+  // Native overlay lock: while true, no browser WebContentsView may become
+  // visible through any path (showTab/wakeTab/createTab/setVisible all honor
+  // it). Unlocking restores the CURRENT active tab only; sleeping tabs stay
+  // asleep. No WebContents is created, destroyed, or reloaded by the lock.
+  const next = locked === true;
+  setAppOverlayLock(next);
+  if (!next && activeTabId) {
+    showTab(activeTabId);
+  } else if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send("tabs:updated", getTabsForRenderer());
+  }
+  return {success:true, locked: isAppOverlayLocked()};
+});
 ipcMain.handle("tabs:setVisible", (_e:any, visible:boolean, bounds?:any)=>{
   if(!visible){
     hideAllTabs();
+  } else if(isAppOverlayLocked()){
+    return {success:true, suppressedByOverlayLock:true};
   } else if(activeTabId){
     showTab(activeTabId, bounds);
     const activeEntry = tabs.get(activeTabId);
@@ -2103,6 +2238,7 @@ ipcMain.handle("platform:downloadUpdate", async () => {
   return updater.downloadUpdate();
 });
 ipcMain.handle("platform:applyUpdate", async () => {
+  try { store.flushWorkspaceSave(); } catch {} // Phase P coalesced timestamps must survive updater shutdown
   return updater.applyUpdate();
 });
 ipcMain.handle("platform:cancelUpdate", async () => {
@@ -2489,11 +2625,14 @@ ipcMain.handle("portable:openWorkspace", async ()=>{
   return { success:true, path: info.dataRoot };
 });
 
-app.whenReady().then(()=>{
+app.whenReady().then(async ()=>{
   if (!gotLock) return;
   console.log("[app] whenReady, isDev:", isDev, "registering protocol and creating window");
   // Ensure portable dirs exist (also handles migration)
   try { ensurePortableDirs(); } catch {}
+  // Reconcile any pending self-update from a previous run BEFORE the window
+  // (and renderer update polling) observes state. Never touches Data/.
+  try { await reconcilePendingUpdateOnBoot(); } catch (e: any) { console.warn("[updater] boot reconcile failed:", e?.message); }
   // Ensure device identity is securely persisted with DPAPI now that app is ready
   try {
     apiClient.ensureDeviceIdentityPersisted();

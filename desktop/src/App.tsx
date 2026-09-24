@@ -856,9 +856,20 @@ export default function App(){
     }
   }, []);
 
+  // Update popover owns the native overlay lock while open: the browser
+  // WebContentsView paints above all DOM, so views hide on open and the
+  // current active tab returns on close (main process, no WebContents churn).
+  const setUpdatePanelOpen = async (open: boolean) => {
+    if (!open) setShowUpdatePanel(false);
+    if (isElectron()) {
+      try { await (window as any).api?.appOverlaySet?.(open); } catch {}
+    }
+    if (open) setShowUpdatePanel(true);
+  };
+
   useEffect(() => {
     if (updateState.updateAvailable || updateState.status === "AVAILABLE") {
-      setShowUpdatePanel(true);
+      void setUpdatePanelOpen(true);
     }
   }, [updateState.updateAvailable, updateState.status]);
 
@@ -1920,7 +1931,7 @@ export default function App(){
 
             <div className="relative hidden sm:block">
               <button
-                onClick={() => setShowUpdatePanel((prev) => !prev)}
+                onClick={() => void setUpdatePanelOpen(!showUpdatePanel)}
                 title="Check for Updates"
                 className={`w-7 h-7 rounded-md border flex items-center justify-center transition-colors relative ${
                   updateState.status === "AVAILABLE" || updateState.updateAvailable ? "bg-accent/10 border-accent/50 text-accent" :
@@ -1940,7 +1951,7 @@ export default function App(){
                 <div className="fixed right-3 top-12 w-72 max-w-[calc(100vw-24px)] rounded-dialog bg-surface border border-border shadow-card p-3 z-50 animate-slide-up text-left">
                   <div className="flex items-center justify-between mb-2">
                     <div className="text-xs font-semibold text-text-primary">Update</div>
-                    <button onClick={() => setShowUpdatePanel(false)} className="text-text-muted hover:text-text-primary"><X size={13} /></button>
+                    <button onClick={() => void setUpdatePanelOpen(false)} className="text-text-muted hover:text-text-primary"><X size={13} /></button>
                   </div>
                   <div className="text-[11px] text-text-muted mb-1">Installed: {updateState.currentVersion || "0.0.0"}</div>
                   <div className="text-[11px] text-text-muted mb-2">Latest: {updateState.latestVersion || updateState.currentVersion || "0.0.0"}</div>
@@ -1969,6 +1980,12 @@ export default function App(){
                       <div className="h-2 rounded-full bg-border/50 overflow-hidden">
                         <div className="h-full bg-accent transition-all duration-200" style={{ width: `${Math.max(5, updateState.progress || 0)}%` }} />
                       </div>
+                    </div>
+                  )}
+                  {updateState.status === "APPLYING" && (
+                    <div className="mb-3 flex items-center gap-1.5 text-[11px] text-text-secondary">
+                      <RefreshCw size={12} className="animate-spin text-accent shrink-0" />
+                      <span>Menutup aplikasi untuk memasang update… Jangan tutup manual.</span>
                     </div>
                   )}
                   <div className="flex gap-2">

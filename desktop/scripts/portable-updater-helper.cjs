@@ -150,7 +150,24 @@ async function run(context) {
       const requested = context.executablePath ? path.resolve(String(context.executablePath)) : path.join(appRoot, "Account Manager.exe");
       relaunchTarget = validateChild(appRoot, requested, "Relaunch executable");
       if (!fs.existsSync(relaunchTarget)) fail("Relaunch executable is missing after replacement.");
-      spawn(relaunchTarget, [], { cwd: appRoot, detached: true, stdio: "ignore", windowsHide: false }).unref();
+      // Await spawn outcome: a detached child that fails to start must NOT
+      // be reported as SUCCESS. Failure here rolls back to the old build.
+      const launched = await new Promise((resolve) => {
+        let child;
+        try {
+          child = spawn(relaunchTarget, [], { cwd: appRoot, detached: true, stdio: "ignore", windowsHide: false });
+        } catch {
+          resolve(false);
+          return;
+        }
+        child.once("error", () => resolve(false));
+        child.once("spawn", () => resolve(true));
+        setTimeout(() => resolve(true), 2000);
+      });
+      try {
+        if (launched && child && typeof child.unref === "function") child.unref();
+      } catch {}
+      if (!launched) fail("Relaunched application failed to start.");
     }
 
     fs.writeFileSync(path.join(stageRoot, LOG_NAME), `SUCCESS\nrelaunch=${relaunchTarget || "ready"}\n`, "utf8");

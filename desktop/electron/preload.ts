@@ -66,6 +66,7 @@ contextBridge.exposeInMainWorld("api", {
   tabsUpdateBounds: (bounds:any) => ipcRenderer.invoke("tabs:updateBounds", bounds),
   tabsHideAll: () => ipcRenderer.invoke("tabs:hideAll"),
   tabsSetVisible: (visible:boolean, bounds?:any) => ipcRenderer.invoke("tabs:setVisible", visible, bounds),
+  appOverlaySet: (locked:boolean) => ipcRenderer.invoke("appOverlay:set", locked),
   onTabsUpdated: (cb:(tabs:any)=>void) => ipcRenderer.on("tabs:updated", (_e,tabs)=>cb(tabs)),
   onTabsActive: (cb:(tab:any)=>void) => ipcRenderer.on("tabs:active", (_e,tab)=>cb(tab)),
   onTabsCrashed: (cb:(info:any)=>void) => ipcRenderer.on("tabs:crashed", (_e,info)=>cb(info)),

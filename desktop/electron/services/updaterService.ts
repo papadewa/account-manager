@@ -164,6 +164,152 @@ export interface UpdateCheckResult {
   channel?: string;
 }
 
+export const PENDING_UPDATE_DIRNAME = ".update";
+export const PENDING_UPDATE_FILENAME = "pending.json";
+export const UPDATE_HELPER_LOG = "account-manager-update.log";
+
+export interface PendingUpdateState {
+  expectedVersion: string;
+  stagedPath: string;
+  stageDir: string;
+  packageHash: string;
+  downloadUrl: string;
+  signature: string;
+  signingKeyId: string;
+  signatureAlgorithm: string;
+  createdAt: number;
+}
+
+export function getPendingUpdatePath(portableRoot: string): string {
+  return path.join(path.resolve(portableRoot), PENDING_UPDATE_DIRNAME, PENDING_UPDATE_FILENAME);
+}
+
+function isValidPendingUpdateState(value: unknown): value is PendingUpdateState {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const v = value as Record<string, unknown>;
+  for (const key of ["expectedVersion", "stagedPath", "stageDir", "packageHash", "downloadUrl"]) {
+    if (typeof v[key] !== "string" || (v[key] as string).length === 0 || (v[key] as string).length > 4096) return false;
+  }
+  for (const key of ["signature", "signingKeyId", "signatureAlgorithm"]) {
+    if (v[key] !== undefined && (typeof v[key] !== "string" || (v[key] as string).length > 8192)) return false;
+  }
+  if (typeof v.createdAt !== "number" || !Number.isFinite(v.createdAt) || v.createdAt <= 0) return false;
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(v.expectedVersion as string)) return false;
+  if (!/^[a-f0-9]{64}$/i.test(v.packageHash as string)) return false;
+  return true;
+}
+
+export function writePendingUpdateState(portableRoot: string, state: PendingUpdateState): void {
+  if (!isValidPendingUpdateState(state)) throw new Error("Refusing to persist invalid pending update state.");
+  const file = getPendingUpdatePath(portableRoot);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const tmp = `${file}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(state), "utf-8");
+  fs.renameSync(tmp, file);
+}
+
+export function readPendingUpdateState(portableRoot: string): PendingUpdateState | null {
+  try {
+    const file = getPendingUpdatePath(portableRoot);
+    if (!fs.existsSync(file)) return null;
+    const parsed: unknown = JSON.parse(fs.readFileSync(file, "utf-8"));
+    return isValidPendingUpdateState(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+export function clearPendingUpdateState(portableRoot: string): void {
+  try {
+    fs.rmSync(getPendingUpdatePath(portableRoot), { force: true });
+  } catch {}
+}
+
+export type PendingUpdateOutcome =
+  | { kind: "NONE" }
+  | { kind: "COMPLETED"; expectedVersion: string }
+  | { kind: "READY_RESUME"; expectedVersion: string }
+  | { kind: "FAILED"; reason: string; expectedVersion?: string };
+
+/**
+ * Pure boot-reconcile decision. No filesystem access here; the caller
+ * supplies precomputed facts. COMPLETED is granted only on exact version
+ * match — never on "download completed" alone.
+ */
+export function decidePendingUpdateOutcome(args: {
+  runningVersion: string;
+  pending: PendingUpdateState | null;
+  artifactIntact: boolean;
+  helperLog: "SUCCESS" | "FAILED" | null;
+}): PendingUpdateOutcome {
+  const { runningVersion, pending, artifactIntact, helperLog } = args;
+  if (!pending) return { kind: "NONE" };
+  if (String(runningVersion || "").trim() === pending.expectedVersion) {
+    return { kind: "COMPLETED", expectedVersion: pending.expectedVersion };
+  }
+  if (helperLog === "FAILED") {
+    return { kind: "FAILED", reason: "HELPER_REPORTED_FAILURE", expectedVersion: pending.expectedVersion };
+  }
+  if (artifactIntact) {
+    return { kind: "READY_RESUME", expectedVersion: pending.expectedVersion };
+  }
+  return { kind: "FAILED", reason: "STAGED_ARTIFACT_MISSING", expectedVersion: pending.expectedVersion };
+}
+
+/** Read helper outcome from a stage dir log without exposing its contents. */
+export function readHelperLogOutcome(stageDir: string): "SUCCESS" | "FAILED" | null {
+  try {
+    const first = (fs.readFileSync(path.join(path.resolve(stageDir), UPDATE_HELPER_LOG), "utf-8").split("\n")[0] || "").trim().toUpperCase();
+    if (first === "SUCCESS") return "SUCCESS";
+    if (first === "FAILED") return "FAILED";
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+const STAGE_DIR_PATTERN = /^[0-9]+-[a-z0-9]+$/;
+const STAGE_KEEP_NAMES = new Set(["update-package.zip", "update-package.exe", UPDATE_HELPER_LOG]);
+
+/**
+ * Bounded stale cleanup: only direct children of the tmp staging root whose
+ * names match the downloader-generated pattern, and only payload/log files
+ * inside them. Never touches anything else.
+ */
+export function purgeAbandonedStageDirs(stageRoot: string, keepStageDir?: string): { removed: number } {
+  let removed = 0;
+  try {
+    const root = path.resolve(stageRoot);
+    if (!fs.existsSync(root)) return { removed };
+    const keep = keepStageDir ? path.resolve(keepStageDir) : "";
+    for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
+      if (!entry.isDirectory() || !STAGE_DIR_PATTERN.test(entry.name)) continue;
+      const full = path.join(root, entry.name);
+      if (full === keep) continue;
+      try {
+        for (const inner of fs.readdirSync(full)) {
+          if (!STAGE_KEEP_NAMES.has(inner)) throw new Error("Unexpected staged content; leaving directory alone.");
+        }
+        fs.rmSync(full, { recursive: true, force: true });
+        removed++;
+      } catch {}
+    }
+  } catch {}
+  return { removed };
+}
+
+/**
+ * Single source for the portable application root used by update paths
+ * (same precedence as the original inline logic: explicit dir, exe file
+ * directory, then the app path).
+ */
+export function resolveUpdateAppRoot(app: { getAppPath(): string }): string {
+  return path.resolve(
+    process.env.PORTABLE_EXECUTABLE_DIR ||
+      (process.env.PORTABLE_EXECUTABLE_FILE ? path.dirname(process.env.PORTABLE_EXECUTABLE_FILE) : app.getAppPath()),
+  );
+}
+
 export class PortableUpdateManager {
   private state: UpdateState;
   private activeCheck: Promise<UpdateCheckResult> | null = null;
@@ -406,29 +552,12 @@ export class PortableUpdateManager {
         }
 
         this.setState({ status: "VERIFYING", progress: 100 });
-        const actualHash = await computeSha256(fs.readFileSync(filePath));
-        const expectedHash = manifest.package_hash.trim().toLowerCase();
-        if (actualHash !== expectedHash) {
+        try {
+          await this.verifyStagedPackageFile(filePath, manifest);
+        } catch (verifyError: any) {
           fs.rmSync(filePath, { force: true });
           fs.rmSync(stageDir, { recursive: true, force: true });
-          throw new Error("Update package verification failed: SHA-256 mismatch.");
-        }
-
-        const signature = manifest.signature || "";
-        const publicKey = this.getPublicKey();
-        if (signature) {
-          if (!publicKey) {
-            fs.rmSync(filePath, { force: true });
-            fs.rmSync(stageDir, { recursive: true, force: true });
-            throw new Error("Update package verification failed: public key is unavailable.");
-          }
-
-          const signatureValid = verifyUpdateSignature(fs.readFileSync(filePath), signature, publicKey);
-          if (!signatureValid) {
-            fs.rmSync(filePath, { force: true });
-            fs.rmSync(stageDir, { recursive: true, force: true });
-            throw new Error("Update package verification failed: signature mismatch.");
-          }
+          throw verifyError;
         }
 
         this.setState({
@@ -456,19 +585,150 @@ export class PortableUpdateManager {
     return { ok: this.state.status === "READY", filePath: this.state.status === "READY" ? filePath : undefined, error: this.state.status === "READY" ? undefined : this.state.error || undefined };
   }
 
+  /**
+   * Re-verify a staged artifact (full SHA-256 + optional signature) before
+   * any installation use, including resume-after-restart adoption. Throws
+   * sanitized errors; never installs partial or mismatched payloads.
+   */
+  async verifyStagedPackageFile(
+    filePath: string,
+    manifest: { package_hash: string; signature?: string },
+  ): Promise<void> {
+    const resolved = path.resolve(filePath);
+    const resolvedStageRoot = path.resolve(this.stageRoot);
+    if (!resolved.startsWith(resolvedStageRoot + path.sep)) {
+      throw new Error("Staged update package is outside the updater staging root.");
+    }
+    const stat = fs.statSync(resolved, { throwIfNoEntry: false } as any);
+    if (!stat || !stat.isFile() || stat.size <= 0) {
+      throw new Error("Staged update package is missing or empty.");
+    }
+    const actualHash = await computeSha256(fs.readFileSync(resolved));
+    const expectedHash = String(manifest.package_hash || "").trim().toLowerCase();
+    if (!/^[a-f0-9]{64}$/.test(expectedHash) || actualHash !== expectedHash) {
+      throw new Error("Update package verification failed: SHA-256 mismatch.");
+    }
+    const signature = manifest.signature || "";
+    if (signature) {
+      const publicKey = this.getPublicKey();
+      if (!publicKey) {
+        throw new Error("Update package verification failed: public key is unavailable.");
+      }
+      if (!verifyUpdateSignature(fs.readFileSync(resolved), signature, publicKey)) {
+        throw new Error("Update package verification failed: signature mismatch.");
+      }
+    }
+  }
+
+  /**
+   * Adopt a previously staged package (e.g. after a manual restart) back
+   * into READY without re-downloading, only after full re-verification.
+   */
+  async adoptStagedPackage(
+    stagedPath: string,
+    manifest: { package_hash: string; signature?: string; latest_version?: string },
+  ): Promise<{ ok: boolean; error?: string }> {
+    try {
+      await this.verifyStagedPackageFile(stagedPath, manifest);
+    } catch (error: any) {
+      this.setState({ status: "FAILED", error: error?.message || "Adoption failed.", progress: 0 });
+      return { ok: false, error: error?.message || "Adoption failed." };
+    }
+    this.verifiedPackagePath = path.resolve(stagedPath);
+    this.lastManifest = {
+      update_available: true,
+      current_version: this.state.currentVersion,
+      latest_version: String(manifest.latest_version || this.state.latestVersion),
+      mandatory: this.state.mandatory,
+      download_url: this.state.downloadUrl,
+      package_hash: String(manifest.package_hash || ""),
+      release_notes: this.state.releaseNotes,
+      published_at: Date.now(),
+      signature: manifest.signature || "",
+      signing_key_id: "embedded-public-key",
+      signature_algorithm: "ed25519",
+      platform: this.platform,
+      architecture: this.architecture,
+      channel: "STABLE",
+    };
+    this.setState({
+      status: "READY",
+      verified: true,
+      progress: 100,
+      error: null,
+      latestVersion: String(manifest.latest_version || this.state.latestVersion),
+    });
+    return { ok: true };
+  }
+
+  /** Mark a version-confirmed update complete; clears pending + stale stage. */
+  markUpdateCompleted(expectedVersion: string): void {
+    this.setState({
+      status: "NO_UPDATE",
+      updateAvailable: false,
+      currentVersion: expectedVersion,
+      latestVersion: expectedVersion,
+      error: null,
+      progress: 0,
+      verified: false,
+    });
+    this.verifiedPackagePath = null;
+  }
+
+  purgeStaleStageDirs(keepStageDir?: string): { removed: number } {
+    return purgeAbandonedStageDirs(this.stageRoot, keepStageDir);
+  }
+
+  /**
+   * Boot-reconcile FAILED path: offer an instant re-download without a fresh
+   * check, with honest Indonesian messaging. Never claims success.
+   */
+  setUpdateRetryable(pending: PendingUpdateState, reason: string): void {
+    this.setState({
+      status: "AVAILABLE",
+      updateAvailable: true,
+      currentVersion: this.app.getVersion(),
+      latestVersion: pending.expectedVersion,
+      error: reason,
+      progress: 0,
+      verified: false,
+      downloadUrl: pending.downloadUrl,
+      packageHash: pending.packageHash,
+      lastCheckedAt: Date.now(),
+    });
+    this.lastManifest = {
+      update_available: true,
+      current_version: this.app.getVersion(),
+      latest_version: pending.expectedVersion,
+      mandatory: false,
+      download_url: pending.downloadUrl,
+      package_hash: pending.packageHash,
+      release_notes: [],
+      published_at: pending.createdAt,
+      signature: pending.signature,
+      signing_key_id: pending.signingKeyId || "embedded-public-key",
+      signature_algorithm: pending.signatureAlgorithm || "ed25519",
+      platform: this.platform,
+      architecture: this.architecture,
+      channel: "STABLE",
+    };
+    this.verifiedPackagePath = null;
+  }
+
   async applyUpdate(): Promise<{ ok: boolean; error?: string }> {
     if (this.state.status !== "READY") {
       return { ok: false, error: "Update is not ready to apply." };
     }
 
     this.state = transitionUpdateState(this.state, { status: "APPLYING", progress: 100 });
-    const applicationRoot = path.resolve(process.env.PORTABLE_EXECUTABLE_DIR || (process.env.PORTABLE_EXECUTABLE_FILE ? path.dirname(process.env.PORTABLE_EXECUTABLE_FILE) : this.app.getAppPath()));
+    const applicationRoot = resolveUpdateAppRoot(this.app);
     const dataRoot = path.resolve(path.join(applicationRoot, "Data"));
     const packagePath = this.verifiedPackagePath;
     const resolvedStageRoot = path.resolve(this.stageRoot);
     if (!packagePath || !fs.existsSync(packagePath) || !path.resolve(packagePath).startsWith(resolvedStageRoot + path.sep)) {
       return { ok: false, error: "Verified staged update package is unavailable or outside the updater staging root." };
     }
+    const manifest = this.lastManifest;
 
     try {
       const helperCandidates = [
@@ -481,6 +741,34 @@ export class PortableUpdateManager {
       if (!helperPath) {
         return { ok: false, error: "Updater helper is unavailable." };
       }
+      try {
+        if (!fs.statSync(helperPath).isFile()) {
+          return { ok: false, error: "Updater helper is unavailable." };
+        }
+      } catch {
+        return { ok: false, error: "Updater helper is unavailable." };
+      }
+
+      // Re-verify immediately before handoff: the staging area is shared
+      // tmpdir space, so never trust an earlier check across the gap.
+      await this.verifyStagedPackageFile(packagePath, {
+        package_hash: manifest?.package_hash || this.state.packageHash,
+        signature: manifest?.signature || "",
+      });
+
+      // Persist pending state FIRST so a manual restart can resume without
+      // re-downloading, and boot can reconcile the outcome either way.
+      writePendingUpdateState(applicationRoot, {
+        expectedVersion: this.state.latestVersion,
+        stagedPath: path.resolve(packagePath),
+        stageDir: path.dirname(path.resolve(packagePath)),
+        packageHash: manifest?.package_hash || this.state.packageHash,
+        downloadUrl: manifest?.download_url || this.state.downloadUrl,
+        signature: manifest?.signature || "",
+        signingKeyId: manifest?.signing_key_id || "embedded-public-key",
+        signatureAlgorithm: manifest?.signature_algorithm || "ed25519",
+        createdAt: Date.now(),
+      });
 
       const { spawn } = await import("child_process");
       const executablePath = process.env.PORTABLE_EXECUTABLE_FILE || process.execPath;
@@ -490,8 +778,18 @@ export class PortableUpdateManager {
         windowsHide: true,
         env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
       });
-      child.once("error", () => undefined);
+      // Capture fast spawn failures BEFORE quitting; once we quit, the boot
+      // reconcile owns the outcome reporting instead.
+      const spawnFailed = await new Promise<boolean>((resolve) => {
+        child.once("error", () => resolve(true));
+        setTimeout(() => resolve(false), 1500);
+      });
       child.unref();
+      if (spawnFailed) {
+        clearPendingUpdateState(applicationRoot);
+        this.state = transitionUpdateState(this.state, { status: "FAILED", error: "Updater helper failed to launch." });
+        return { ok: false, error: "Updater helper failed to launch." };
+      }
       setImmediate(() => this.app.quit());
       return { ok: true };
     } catch (error: any) {
