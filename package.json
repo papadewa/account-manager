@@ -94,6 +94,8 @@
       "!**/*.map",
       "!**/.env*",
       "!**/Data/**",
+      "!**/local-dev/**",
+      "!dist-electron/desktop/electron/dev/**",
       "!**/node_modules/pg/**",
       "!**/node_modules/pg-*/**",
       "!**/node_modules/pgpass/**",

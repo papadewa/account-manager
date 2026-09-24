@@ -111,6 +111,15 @@ describe("Phase 12 — Automatic Update System", () => {
     expect(fs.readdirSync(path.join(process.cwd(), "desktop", "resources")).some((name) => /private|secret/i.test(name))).toBe(false);
   });
 
+  it("excludes dev-only modules and local-dev from the packaged artifact", () => {
+    const packageJson = JSON.parse(fs.readFileSync(path.join(process.cwd(), "package.json"), "utf8"));
+    const files: string[] = packageJson.build.files || [];
+    expect(files.some((f) => f.includes("local-dev"))).toBe(true);
+    expect(files.some((f) => f.includes("dist-electron/desktop/electron/dev"))).toBe(true);
+    const extraResources = JSON.stringify(packageJson.build.extraResources || []);
+    expect(extraResources).not.toContain("local-dev");
+  });
+
   it("uses a six-hour stable-channel periodic check without overlapping checks", () => {
     const mainSource = fs.readFileSync(path.join(process.cwd(), "desktop", "electron", "main.ts"), "utf8");
     const updaterSource = fs.readFileSync(path.join(process.cwd(), "desktop", "electron", "services", "updaterService.ts"), "utf8");
