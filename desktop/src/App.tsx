@@ -1852,10 +1852,10 @@ export default function App(){
     <div className="h-screen flex flex-col bg-bg text-text-primary select-none" style={{fontFamily:"Poppins, sans-serif"}} onClick={()=>setContextMenu(null)}>
       {/* Window Titlebar */}
       <div className="drag-window h-9 bg-chrome border-b border-border flex items-center px-3 gap-2 shrink-0 pr-[140px]">
-        <div className="flex items-center gap-2 text-xs tracking-wide text-text-primary shrink-0">
-          <img src={appIconImg} alt="Icon" className="w-4 h-4 rounded object-contain shadow-sm" />
-          <span className="font-bold tracking-tight">ACCOUNT</span>
-          <span className="font-semibold text-accent tracking-widest text-[11px]">MANAGER</span>
+        <div className="flex items-center gap-2 text-xs tracking-wide text-text-primary min-w-0 overflow-hidden">
+          <img src={appIconImg} alt="Icon" className="w-4 h-4 rounded object-contain shadow-sm shrink-0" />
+          <span className="font-bold tracking-tight truncate">ACCOUNT</span>
+          <span className="font-semibold text-accent tracking-widest text-[11px] truncate">MANAGER</span>
           {focusMode ? (
             <span className="text-[10px] px-2 py-0.5 rounded-full bg-accent/20 border border-accent/50 text-accent font-bold tracking-wider animate-pulse ml-1 flex items-center gap-1">
               <span className="w-1.5 h-1.5 rounded-full bg-accent" />
@@ -1933,7 +1933,7 @@ export default function App(){
               </button>
 
               {showUpdatePanel && (
-                <div className="absolute right-0 top-9 w-72 rounded-dialog bg-surface border border-border shadow-card p-3 z-50 animate-slide-up text-left">
+                <div className="fixed right-3 top-12 w-72 max-w-[calc(100vw-24px)] rounded-dialog bg-surface border border-border shadow-card p-3 z-50 animate-slide-up text-left">
                   <div className="flex items-center justify-between mb-2">
                     <div className="text-xs font-semibold text-text-primary">Update</div>
                     <button onClick={() => setShowUpdatePanel(false)} className="text-text-muted hover:text-text-primary"><X size={13} /></button>
