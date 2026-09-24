@@ -674,11 +674,11 @@ export default function App(){
   }, []);
 
   const isAnyModalOpen = Boolean(
-    showG || 
-    showA || 
-    showSet || 
-    backupPreview || 
-    selectedAccountDetails || 
+    showG ||
+    showA ||
+    showSet ||
+    backupPreview ||
+    selectedAccountDetails ||
     showWelcome ||
     showCreatePreset ||
     showBugReporter ||
@@ -686,7 +686,11 @@ export default function App(){
     showBulkClearSessionPreview ||
     showBulkAddToPreset ||
     bulkResultModal ||
-    groupToDelete
+    groupToDelete ||
+    // Update popover: native WebContentsView paints above ALL renderer DOM
+    // (no CSS z-index can overlay it), so the popover must hide browser
+    // views via the existing bounds-sync effect while open.
+    showUpdatePanel
   );
 
   async function handleGroupReorder(draggedId: string, targetId: string){
