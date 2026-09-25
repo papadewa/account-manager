@@ -44,10 +44,10 @@ describe("Phase 13E.2 — real asset mapping and product truth", () => {
     expect(assets.preset.source).toContain("PRESET_DEMO.PNG");
     expect(visualContent.real.PRESET_DEMO.caption).toContain("akun yang sudah ada");
   });
-  it("maps Extension to real empty-state unpacked management and discloses PRO", () => {
-    expect(assets.extension.source).toContain("EXTENSION_DEMO.PNG");
-    expect(visualContent.real.EXTENSION_DEMO.alt).toContain("Install Unpacked Extension");
-    expect(visualContent.real.EXTENSION_DEMO.caption).toContain("memerlukan PRO");
+  it("does not advertise removed Extension management", () => {
+    expect((marketingVisuals as any).EXTENSION_DEMO).toBeUndefined();
+    expect((visualContent.real as any).EXTENSION_DEMO).toBeUndefined();
+    expect(JSON.stringify(visualContent)).not.toContain("Install Unpacked Extension");
   });
   it("never publishes rejected combined UI or unoptimized masters", () => {
     for (const file of ["PRODUCT_HERO.png", "WORKFLOW_BEFORE_AFTER.png", "MAIN_PRODUCT_OVERVIEW.PNG", "DEVELOPER_COFFEE_NIGHT.png", "PRESET_DEMO.PNG", "EXTENSION_DEMO.PNG", "Presets Extension visuals.png"]) {
@@ -92,7 +92,6 @@ describe("Phase 13E.2 — transfer, responsive delivery and accessibility", () =
   });
   it("keeps short screenshots at their native size rather than invented 1280 variants", () => {
     expect(assets.preset.webp.map(v => v.width)).toEqual([481]);
-    expect(assets.extension.webp.map(v => v.width)).toEqual([480, 785]);
   });
   it("provides AVIF then WebP art direction without duplicate image elements", () => {
     const dom = parse(<MarketingVisual id="PRODUCT_HERO" />);
@@ -101,7 +100,7 @@ describe("Phase 13E.2 — transfer, responsive delivery and accessibility", () =
     for (const source of dom.querySelectorAll("source")) expect(source.sizes).toContain("max-width");
   });
   it("provides a keyboard-accessible popup trigger without a new-tab link", () => {
-    for (const id of ["PRODUCT_HERO", "MAIN_PRODUCT_OVERVIEW", "PRESET_DEMO", "EXTENSION_DEMO"] as const) {
+    for (const id of ["PRODUCT_HERO", "MAIN_PRODUCT_OVERVIEW", "PRESET_DEMO"] as const) {
       const dom = parse(<MarketingVisual id={id} />);
       const trigger = dom.querySelector("button")!;
       expect(trigger.tabIndex).toBe(0);

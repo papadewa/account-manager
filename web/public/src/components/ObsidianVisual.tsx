@@ -1,10 +1,10 @@
-import { Blocks, Download, FolderTree, Layers3, Laptop, MonitorSmartphone, Puzzle, RotateCw, ShieldCheck } from "lucide-react";
+import { Blocks, Download, FolderTree, Layers3, Laptop, MonitorSmartphone, RotateCw, ShieldCheck } from "lucide-react";
 
 export function GoldenConnection({ className = "" }: { className?: string }) {
   return <span className={`golden-connection ${className}`} aria-hidden="true"><i /><i /><i /><i /></span>;
 }
 
-const icons = { organization: FolderTree, sessions: ShieldCheck, tabs: Layers3, presets: Layers3, extensions: Puzzle, devices: MonitorSmartphone, controls: RotateCw, updates: Download } as const;
+const icons = { organization: FolderTree, sessions: ShieldCheck, tabs: Layers3, presets: Layers3, devices: MonitorSmartphone, controls: RotateCw, updates: Download } as const;
 
 export function FeatureGlyph({ id, index }: { id: string; index: number }) {
   const Icon = icons[id as keyof typeof icons] ?? Blocks;

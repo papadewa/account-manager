@@ -80,7 +80,7 @@ export function HomePage() {
     <section className="section narrative-section" data-section="capabilities">
       <header className="narrative-heading" data-reveal><h2>{copy.capabilities.heading}</h2></header>
       <div className="capability-grid">{featuresContent.items.map((item, i) => <article key={item.id} data-reveal data-reveal-delay={String((i % 2) + 1)}><span className="capability-number" aria-hidden="true">{String(i + 1).padStart(2, "0")}</span><h3>{item.title}</h3><p>{item.detail}</p></article>)}</div>
-      <div className="capability-evidence"><MarketingVisual id="PRESET_DEMO" /><MarketingVisual id="EXTENSION_DEMO" /></div>
+      <div className="capability-evidence"><MarketingVisual id="PRESET_DEMO" /></div>
     </section>
 
     <section className="section narrative-section" data-section="privacy">

@@ -2716,10 +2716,14 @@
           archCell.textContent = `${rel.platform} / ${rel.architecture}`;
           row.appendChild(archCell);
 
-          // Size
+          // Size — decimal MB (1 MB = 1,000,000 bytes)
           const sizeCell = document.createElement("td");
-          const sizeMb = (rel.package_size / (1024 * 1024)).toFixed(2);
-          sizeCell.textContent = `${sizeMb} MB (${rel.package_size.toLocaleString()} B)`;
+          if (!Number.isFinite(rel.package_size) || rel.package_size < 0) {
+            sizeCell.textContent = "—";
+          } else {
+            const sizeMb = (rel.package_size / 1_000_000).toFixed(2);
+            sizeCell.textContent = `${sizeMb} MB (${rel.package_size.toLocaleString()} B)`;
+          }
           row.appendChild(sizeCell);
 
           // Hash SHA-256
@@ -2814,7 +2818,7 @@
         const hashHex = hashArray.map(b => b.toString(16).padStart(2, "0")).join("");
 
         document.getElementById("release-package-hash").value = hashHex;
-        const sizeMb = (sizeBytes / (1024 * 1024)).toFixed(2);
+        const sizeMb = (sizeBytes / 1_000_000).toFixed(2);
         statusEl.style.color = "#22c55e";
         statusEl.innerHTML = `✅ <strong>${file.name}</strong> (${sizeMb} MB)<br><span style="font-family: monospace; font-size: 10px;">SHA-256: ${hashHex}</span>`;
 

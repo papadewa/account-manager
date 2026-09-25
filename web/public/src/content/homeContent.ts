@@ -51,7 +51,7 @@ export const homeContent = {
     note: "Aplikasi tidak mengunggah password website, cookie website, atau isi halaman browser ke server Account Manager. Situs yang Anda buka tetap menerima data yang diperlukan untuk login dan layanannya. Login Portal memakai session tersendiri.",
     support: "Batas dan status perangkat diputuskan oleh server. Pelepasan perangkat tidak memindahkan data browser ke perangkat lain.",
   },
-  proof: { eyebrow: "Lihat lebih dekat", heading: "Kemudahan yang bisa Anda periksa sendiri.", description: "Jelajahi fitur dan ketentuannya, lalu coba yang tersedia dalam paket Anda.", items: ["Sesi login tersimpan", "Sesi setiap AKUN terpisah", "Susunan tab dalam PRESET", "Dukungan extension", "Kontrol perangkat", "Pembaruan otomatis"] },
+  proof: { eyebrow: "Lihat lebih dekat", heading: "Kemudahan yang bisa Anda periksa sendiri.", description: "Jelajahi fitur dan ketentuannya, lalu coba yang tersedia dalam paket Anda.", items: ["Sesi login tersimpan", "Sesi setiap AKUN terpisah", "Susunan tab dalam PRESET", "Kontrol perangkat", "Pembaruan otomatis"] },
   social: { heading: "Cerita pengguna", description: "Bagian ini hanya diaktifkan setelah ada pengalaman pengguna asli yang dapat dipublikasikan." },
   faq: { eyebrow: "Sebelum Anda mulai", heading: "Pertanyaan yang wajar ditanyakan." },
   final: { eyebrow: "Mulai dari website yang paling sering Anda buka", heading: "Akun lebih tertata. Giliran pekerjaan Anda.", description: "Download FREE, kumpulkan akun pertama Anda dalam GROUP, dan rasakan sendiri apakah cara ini cocok untuk rutinitas Anda.", primaryCta: "Download Gratis", secondaryCta: "Lihat Harga PRO" },

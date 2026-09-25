@@ -12,7 +12,7 @@ export const PUBLIC_SEO: Record<string, PublicSeoEntry> = {
   },
   "/features": {
     title: "Features — Account Manager",
-    description: "Jelajahi fitur Group, Account, Browser Tabs, Preset, extension, dan automatic updates di Account Manager.",
+    description: "Jelajahi fitur Group, Account, Browser Tabs, Preset, dan automatic updates di Account Manager.",
     indexable: true,
   },
   "/pricing": {

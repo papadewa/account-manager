@@ -26,8 +26,8 @@ Metadata canonical/OG/robots tetap mengikuti `shared/public-seo.ts`. Jangan meng
 
 ## Aset nyata Phase 13E.2 (panduan aktif)
 
-Enam slot aktif sudah memakai aset terpilih: screenshot asli untuk Hero/Overview,
-crop screenshot untuk sisi After dan Preset, dialog Extensions asli, ilustrasi
+Lima slot aktif sudah memakai aset terpilih: screenshot asli untuk Hero/Overview,
+crop screenshot untuk sisi After dan Preset, ilustrasi
 login bertumpuk untuk Before, dan ilustrasi kopi tanpa paragraf tertanam.
 SOCIAL_PROOF tetap hidden. Alur 15 section dan copy utama tidak berubah.
 
@@ -41,7 +41,7 @@ jangan mengedit harga/aturan bisnis melalui file-file ini.
 
 Sumber asli/rejected dipertahankan di `web/public/asset-sources/phase13e2/`, bukan
 folder served. Situs hanya memuat derivative bernama hash di `public/marketing/`
-dan `public/screenshots/`. Preset hanya 481w (ukuran crop asli), Extensions 480/785w,
+dan `public/screenshots/`. Preset hanya 481w (ukuran crop asli),
 Overview 480/768/1280w dengan crop mobile 480/840w. Tidak ada upscaling sumber.
 Hero dan Overview berbagi URL sehingga browser dapat memakai cache yang sama.
 
@@ -61,7 +61,7 @@ HTML. Lihat `web/public/PHASE13E.2-REPORT.md` untuk audit dan hasil validasi.
 
 Bagian berikut mencatat baseline sebelum Phase 13E.2; bukan status aset saat ini.
 
-`components/MarketingVisual.tsx` mendukung `PRODUCT_HERO`, `WORKFLOW_BEFORE_AFTER`, `MAIN_PRODUCT_OVERVIEW`, `DEVELOPER_COFFEE_NIGHT`, `PRESET_DEMO`, `EXTENSION_DEMO`, `SOCIAL_PROOF`. Semua visual saat ini berupa CSS/HTML dan ikon Lucide yang sudah digunakan proyek, tanpa request raster/iframe/video. ID hanya atribut data, bukan label "asset missing". Caption menjelaskan bahwa visual adalah ilustrasi, bukan screenshot produk nyata.
+`components/MarketingVisual.tsx` mendukung `PRODUCT_HERO`, `WORKFLOW_BEFORE_AFTER`, `MAIN_PRODUCT_OVERVIEW`, `DEVELOPER_COFFEE_NIGHT`, `PRESET_DEMO`, `SOCIAL_PROOF`. Semua visual saat ini berupa CSS/HTML dan ikon Lucide yang sudah digunakan proyek, tanpa request raster/iframe/video. ID hanya atribut data, bukan label "asset missing". Caption menjelaskan bahwa visual adalah ilustrasi, bukan screenshot produk nyata.
 
 Placeholder kopi berupa simbol pengembang/laptop/kopi/camilan/bulan, bukan ilustrasi final atau foto seseorang. Aset nyata nanti: kartun ramah dengan suasana malam, di `web/public/public/marketing/`, target sekunder 80–150 KB, AVIF/WebP responsif. Karena berada di bawah fold, gunakan default lazy pada MarketingImage, bukan critical. Belum ada gambar yang dihasilkan atau diunduh pada fase ini.
 

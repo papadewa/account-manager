@@ -75,10 +75,10 @@ describe("Phase 13E.1 — communication and authoritative pricing", () => {
   });
   it("shows one overview visual and places factual product proof after privacy", async () => {
     await render(); expect(section("overview").querySelectorAll("figure")).toHaveLength(1);
-    expect(section("overview").querySelectorAll(".visual-annotations li")).toHaveLength(5);
+    expect(section("overview").querySelectorAll(".visual-annotations li")).toHaveLength(4);
     expect(section("privacy").nextElementSibling).toBe(section("free"));
     expect(section("pricing").nextElementSibling).toBe(section("proof"));
-    expect(section("proof").querySelectorAll("li")).toHaveLength(6);
+    expect(section("proof").querySelectorAll("li")).toHaveLength(5);
     expect(section("proof").textContent).toContain("Pembaruan otomatis");
     expect(section("overview").querySelector(".product-proof-list")).toBeNull();
   });
@@ -184,15 +184,15 @@ describe("Phase 13E.1 — communication and authoritative pricing", () => {
     expect(host.querySelectorAll("blockquote")).toHaveLength(0);
     expect(host.textContent).not.toMatch(/\d[,.]?\d*\s*(pengguna|reviews|bintang)|dipercaya oleh|testimoni palsu/i);
   });
-  it("covers all twelve FAQ objections and server-derived PRO device capacity", async () => {
+  it("covers all eleven FAQ objections and server-derived PRO device capacity", async () => {
     const plans = officialPlans(); plans[1].activation_limit = 7; await render(plans);
-    expect(section("faq").querySelectorAll("details")).toHaveLength(12);
+    expect(section("faq").querySelectorAll("details")).toHaveLength(11);
     expect([...section("faq").querySelectorAll("summary")].map(el => el.textContent)).toEqual(faqContent.map(item => item.question));
     expect(section("faq").textContent).toContain("7 perangkat aktif");
   });
   it("states activation, expiry, Lifetime and compatibility limitations honestly", async () => {
     await render(); const faq = section("faq").textContent!;
-    for (const phrase of ["bukan saat klaim di Portal", "kembali mengikuti batas FREE", "tidak menghapus data workspace", "tanpa tanggal kedaluwarsa berbasis waktu", "Tidak ada jaminan kompatibilitas", "Chrome Web Store belum didukung", "AKUN yang sama memakai session"]) expect(faq).toContain(phrase);
+    for (const phrase of ["bukan saat klaim di Portal", "kembali mengikuti batas FREE", "tidak menghapus data workspace", "tanpa tanggal kedaluwarsa berbasis waktu", "Tidak ada jaminan kompatibilitas", "AKUN yang sama memakai session"]) expect(faq).toContain(phrase);
     expect(host.textContent).not.toMatch(/cloud sync|macOS|Linux|unlimited devices|bypass|farm credits|100x|militer|unhackable|AI integration|TokoTelegram sync|team collaboration/i);
   });
   it("ends with exactly two consistent CTAs", async () => {
@@ -229,8 +229,8 @@ describe("Phase 13E.1 — customization, performance and accessibility contracts
   });
   it("preserves every visual ID with local optimized images and no video or embed", async () => {
     await render(); const ids = [...host.querySelectorAll("[data-visual-id]")].map(el => el.getAttribute("data-visual-id"));
-    expect(ids).toEqual(expect.arrayContaining(["PRODUCT_HERO", "WORKFLOW_BEFORE_AFTER", "MAIN_PRODUCT_OVERVIEW", "DEVELOPER_COFFEE_NIGHT", "PRESET_DEMO", "EXTENSION_DEMO", "SOCIAL_PROOF"]));
-    expect(host.querySelectorAll("img")).toHaveLength(7);
+    expect(ids).toEqual(expect.arrayContaining(["PRODUCT_HERO", "WORKFLOW_BEFORE_AFTER", "MAIN_PRODUCT_OVERVIEW", "DEVELOPER_COFFEE_NIGHT", "PRESET_DEMO", "SOCIAL_PROOF"]));
+    expect(host.querySelectorAll("img")).toHaveLength(6);
     expect(host.querySelectorAll("video,iframe")).toHaveLength(0);
     for (const img of host.querySelectorAll("img")) expect(img.getAttribute("src")).toMatch(/^\/(marketing|screenshots)\/.+\.webp$/);
     expect(host.textContent).not.toMatch(/PRODUCT_HERO|asset missing|MAIN_PRODUCT_OVERVIEW/);
