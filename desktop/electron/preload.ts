@@ -67,6 +67,27 @@ contextBridge.exposeInMainWorld("api", {
   tabsHideAll: () => ipcRenderer.invoke("tabs:hideAll"),
   tabsSetVisible: (visible:boolean, bounds?:any) => ipcRenderer.invoke("tabs:setVisible", visible, bounds),
   appOverlaySet: (locked:boolean) => ipcRenderer.invoke("appOverlay:set", locked),
+  tabsSleep: (tabId:string) => ipcRenderer.invoke("tabs:sleep", tabId),
+  // Canonical Desktop Surface API
+  setBrowserSurfaceActive: (active: boolean) => ipcRenderer.invoke("browserSurface:setActive", active),
+  getBrowserSurfaceActive: () => ipcRenderer.invoke("browserSurface:getActive"),
+  // Multi View APIs
+  multiViewSetMode: (mode: "SINGLE" | "MULTI", targetActiveTabId?: string, singleBounds?: any) => ipcRenderer.invoke("multiView:setMode", mode, targetActiveTabId, singleBounds),
+  multiViewGetMode: () => ipcRenderer.invoke("multiView:getMode"),
+  multiViewUpdateBounds: (panes: Record<string, any>) => ipcRenderer.invoke("multiView:updateBounds", panes),
+  multiViewDragStart: () => ipcRenderer.invoke("multiView:dragStart"),
+  multiViewDragEnd: (newOrder: string[], panes?: Record<string, any>) => ipcRenderer.invoke("multiView:dragEnd", newOrder, panes),
+  multiViewDragCancel: () => ipcRenderer.invoke("multiView:dragCancel"),
+  multiViewExpand: (tabId: string, singleBounds?: any) => ipcRenderer.invoke("multiView:expand", tabId, singleBounds),
+  multiViewPrepareExit: () => ipcRenderer.invoke("multiView:prepareExit"),
+  multiViewGetVisibleCount: () => ipcRenderer.invoke("multiView:getVisibleCount"),
+  onMultiViewModeChanged: (cb: (payload: any) => void) => {
+    const listener = (_e: any, payload: any) => cb(payload);
+    ipcRenderer.on("multiView:modeChanged", listener);
+    return () => {
+      ipcRenderer.removeListener("multiView:modeChanged", listener);
+    };
+  },
   onTabsUpdated: (cb:(tabs:any)=>void) => ipcRenderer.on("tabs:updated", (_e,tabs)=>cb(tabs)),
   onTabsActive: (cb:(tab:any)=>void) => ipcRenderer.on("tabs:active", (_e,tab)=>cb(tab)),
   onTabsCrashed: (cb:(info:any)=>void) => ipcRenderer.on("tabs:crashed", (_e,info)=>cb(info)),

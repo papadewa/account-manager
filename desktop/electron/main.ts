@@ -97,6 +97,7 @@ import {
 } from "./bugReport.js";
 import { assertPresetColor, assertPresetId, buildPresetSnapshot, matchPresetTabIds, type PresetSnapshot } from "./presetTabs.js";
 import type { PresetColorToken } from "../../shared/presetColor.js";
+import { reconcileMultiViewOrder, validateNativeBounds, type BrowserViewMode } from "../src/lib/multiViewCore.js";
 
 protocol.registerSchemesAsPrivileged([
   { scheme: 'app', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, allowServiceWorkers: true } }
@@ -132,6 +133,9 @@ if (!gotLock) {
 }
 
 const isDev = !app.isPackaged && process.env.NODE_ENV !== "production";
+// Phase P dev-only: enable the local entitlement override capability
+// exclusively for unpackaged runs; packaged builds never reach this branch.
+try { apiClient.setLocalDevUnpackaged(isDev); } catch {}
 const updater = new PortableUpdateManager(app, process.platform, process.arch);
 updater.onStateChange((state) => {
   if (mainWindow && !mainWindow.isDestroyed()) {
@@ -196,6 +200,12 @@ interface TabState {
 }
 const tabs = new Map<string, { view: any | null, state: TabState }>();
 let activeTabId: string | null = null;
+let currentViewMode: BrowserViewMode = "SINGLE";
+let multiDragHidden = false;
+const preMultiLiveTabIds = new Set<string>();
+let multiViewOrder: string[] = [];
+const multiPaneBounds = new Map<string, { x: number; y: number; width: number; height: number }>();
+let multiWakeCancellationToken = 0;
 let WebContentsViewCtor: any = null;
 try {
   const electronMod = await import("electron");
@@ -316,6 +326,15 @@ function createMainWindow(){
   });
   mainWindow.on('focus', () => {
     if (!mainWindow || mainWindow.isDestroyed()) return;
+    // Internal surface gate: if not on browser workspace, keep all browser views hidden
+    if (!isBrowserSurfaceActive()) {
+      hideAllTabs();
+      return;
+    }
+    if (currentViewMode === "MULTI") {
+      applyNativeViewPresentation();
+      return;
+    }
     if (!activeTabId) return;
     const entry = tabs.get(activeTabId);
     if (!entry || !entry.view || entry.view.webContents?.isDestroyed()) return;
@@ -608,6 +627,46 @@ function startSleepingTabsMonitor() {
 }
 
 /**
+ * CANONICAL BROWSER-SURFACE VISIBILITY GATE.
+ * Distinguishes between the Tab Browser workspace (where WebContentsViews belong)
+ * and internal Desktop surfaces (Storage Manager, Dashboard, Presets, Settings, etc.).
+ *
+ * Invariant Hierarchy:
+ *   INTERNAL SURFACE NOT BROWSER (!browserSurfaceActive)
+ *       >
+ *   APP OVERLAY LOCK (appOverlayLock)
+ *       >
+ *   TRANSITION / DRAG HIDE (multiDragHidden)
+ *       >
+ *   MULTI/SINGLE PRESENTATION VISIBILITY
+ *
+ * When browserSurfaceActive is false, NO native browser WebContentsView may be
+ * attached or visible in mainWindow.contentView through ANY path. Logical tab
+ * state and Multi View order are fully preserved in memory.
+ */
+let browserSurfaceActive = false;
+
+export function setBrowserSurfaceActive(active: boolean): boolean {
+  browserSurfaceActive = active === true;
+  if (!browserSurfaceActive) {
+    hideAllTabs();
+  } else {
+    if (!isAppOverlayLocked()) {
+      if (currentViewMode === "MULTI") {
+        applyNativeViewPresentation();
+      } else if (activeTabId) {
+        showTab(activeTabId);
+      }
+    }
+  }
+  return browserSurfaceActive;
+}
+
+export function isBrowserSurfaceActive(): boolean {
+  return browserSurfaceActive === true;
+}
+
+/**
  * NATIVE APP OVERLAY LOCK (portable updater phase).
  * Native WebContentsView paints above ALL renderer DOM, so while a native-
  * covering overlay (e.g. the Update popover) is open, NO browser view may
@@ -620,12 +679,283 @@ export function setAppOverlayLock(locked: boolean): boolean {
   appOverlayLock = locked === true;
   if (appOverlayLock) {
     hideAllTabs();
+  } else {
+    // Only restore browser views if browser surface is currently active!
+    if (isBrowserSurfaceActive()) {
+      if (currentViewMode === "MULTI") {
+        applyNativeViewPresentation();
+      } else if (activeTabId) {
+        showTab(activeTabId);
+      }
+    } else {
+      hideAllTabs();
+    }
   }
   return appOverlayLock;
 }
 export function isAppOverlayLocked(): boolean {
   return appOverlayLock === true;
 }
+
+function applyNativeViewPresentation(): void {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+
+  // 1. Highest priority: Internal Desktop Surface Gate
+  // If user is viewing an internal surface (Storage, Dashboard, etc.), NO browser view may be attached or visible!
+  if (!isBrowserSurfaceActive()) {
+    hideAllTabs();
+    return;
+  }
+
+  // 2. Next priority: App Overlay Lock (authoritative)
+  if (isAppOverlayLocked()) {
+    hideAllTabs();
+    return;
+  }
+
+  // 3. Next priority: Multi Drag Hide (keep WebContents ALIVE, temporarily suppress native painting)
+  if (currentViewMode === "MULTI" && multiDragHidden) {
+    for (const [id, entry] of tabs.entries()) {
+      if (entry.state.isSleeping || !entry.view || entry.view.webContents?.isDestroyed()) continue;
+      try {
+        if (typeof (entry.view as any).setVisible === "function") {
+          (entry.view as any).setVisible(false);
+        }
+        entry.view.setBounds({ x: -10000, y: -10000, width: 0, height: 0 });
+        if (mainWindow.contentView.children.includes(entry.view)) {
+          mainWindow.contentView.removeChildView(entry.view);
+        }
+      } catch {}
+    }
+    return;
+  }
+
+  // 4. MULTI Mode Normal: Position and display all visible panes
+  if (currentViewMode === "MULTI") {
+    for (const [id, entry] of tabs.entries()) {
+      if (entry.state.isSleeping || !entry.view || entry.view.webContents?.isDestroyed()) continue;
+      const b = multiPaneBounds.get(id);
+      if (b && b.width >= 40 && b.height >= 30) {
+        try {
+          if (!mainWindow.contentView.children.includes(entry.view)) {
+            mainWindow.contentView.addChildView(entry.view);
+          }
+          entry.view.setBounds(b);
+          if (typeof (entry.view as any).setVisible === "function") {
+            (entry.view as any).setVisible(true);
+          }
+          if (typeof entry.view.webContents?.invalidate === "function") {
+            entry.view.webContents.invalidate();
+          }
+        } catch {}
+      } else {
+        // Offscreen or outside container: live-hidden
+        try {
+          if (typeof (entry.view as any).setVisible === "function") {
+            (entry.view as any).setVisible(false);
+          }
+          entry.view.setBounds({ x: -10000, y: -10000, width: 0, height: 0 });
+          if (mainWindow.contentView.children.includes(entry.view)) {
+            mainWindow.contentView.removeChildView(entry.view);
+          }
+        } catch {}
+      }
+    }
+    return;
+  }
+
+  // 5. SINGLE Mode: only activeTabId view is attached & visible
+  for (const [id, entry] of tabs.entries()) {
+    if (entry.state.isSleeping || !entry.view || entry.view.webContents?.isDestroyed()) continue;
+    if (id === activeTabId) {
+      try {
+        if (!mainWindow.contentView.children.includes(entry.view)) {
+          mainWindow.contentView.addChildView(entry.view);
+        }
+        if (typeof (entry.view as any).setVisible === "function") {
+          (entry.view as any).setVisible(true);
+        }
+      } catch {}
+    } else {
+      try {
+        if (typeof (entry.view as any).setVisible === "function") {
+          (entry.view as any).setVisible(false);
+        }
+        entry.view.setBounds({ x: -10000, y: -10000, width: 0, height: 0 });
+        if (mainWindow.contentView.children.includes(entry.view)) {
+          mainWindow.contentView.removeChildView(entry.view);
+        }
+      } catch {}
+    }
+  }
+}
+
+export function getVisibleBrowserViewsCount(): number {
+  if (!mainWindow || mainWindow.isDestroyed()) return 0;
+  let count = 0;
+  for (const [, entry] of tabs.entries()) {
+    if (entry.view && !entry.state.isSleeping && !entry.view.webContents?.isDestroyed()) {
+      if (mainWindow.contentView.children.includes(entry.view)) {
+        try {
+          const b = entry.view.getBounds();
+          const visible = typeof (entry.view as any).isVisible === "function"
+            ? (entry.view as any).isVisible()
+            : (b.width > 0 && b.height > 0 && b.x > -5000 && b.y > -5000);
+          if (visible && b.width > 0 && b.height > 0 && b.x > -5000 && b.y > -5000) {
+            count++;
+          }
+        } catch {}
+      }
+    }
+  }
+  return count;
+}
+
+export function enforceSingleModeVisibilityInvariant(): number {
+  if (currentViewMode !== "SINGLE") return -1;
+  if (!mainWindow || mainWindow.isDestroyed()) return 0;
+
+  if (!isBrowserSurfaceActive() || isAppOverlayLocked()) {
+    hideAllTabs();
+    return 0;
+  }
+
+  for (const [id, entry] of tabs.entries()) {
+    if (entry.state.isSleeping || !entry.view || entry.view.webContents?.isDestroyed()) continue;
+    if (id !== activeTabId) {
+      try {
+        if (typeof (entry.view as any).setVisible === "function") {
+          (entry.view as any).setVisible(false);
+        }
+        entry.view.setBounds({ x: -10000, y: -10000, width: 0, height: 0 });
+        if (mainWindow.contentView.children.includes(entry.view)) {
+          mainWindow.contentView.removeChildView(entry.view);
+        }
+      } catch {}
+    }
+  }
+
+  const count = getVisibleBrowserViewsCount();
+  if (count > 1) {
+    console.warn(`[multi-view invariant violation] Settled SINGLE mode has ${count} visible views! Enforcing cleanup.`);
+    hideAllTabs();
+    if (isBrowserSurfaceActive() && !isAppOverlayLocked() && activeTabId && tabs.has(activeTabId)) {
+      showTab(activeTabId);
+    }
+  }
+  return getVisibleBrowserViewsCount();
+}
+
+async function exitMultiView(targetActiveTabId?: string, singleBounds?: any): Promise<{ mode: BrowserViewMode; order: string[]; activeTabId: string | null }> {
+  // 1. Cancel any in-flight multi wake
+  multiWakeCancellationToken++;
+  currentViewMode = "SINGLE";
+  multiDragHidden = false;
+
+  // 2. Clear all saved Multi View coordinates so no stale bounds remain
+  multiPaneBounds.clear();
+
+  // 3. HARD CLEANUP: Hide and detach ALL views from mainWindow.contentView first
+  hideAllTabs();
+
+  // 4. Determine selected target tab
+  const chosenActiveId = targetActiveTabId || activeTabId || (multiViewOrder.length > 0 ? multiViewOrder[0] : (tabs.size > 0 ? Array.from(tabs.keys())[0] : null));
+  activeTabId = chosenActiveId;
+
+  // 5. Restore Phase P sleeping policy: tabs woken ONLY for Multi View are returned to sleeping
+  for (const [id, entry] of Array.from(tabs.entries())) {
+    if (id === chosenActiveId) continue;
+    if (!preMultiLiveTabIds.has(id)) {
+      try {
+        hibernateTab(id);
+      } catch {}
+    }
+  }
+
+  // 6. Show ONLY the chosen active tab with clean bounds
+  if (chosenActiveId && tabs.has(chosenActiveId)) {
+    showTab(chosenActiveId, singleBounds);
+  } else {
+    hideAllTabs();
+  }
+
+  // 7. Enforce Single Mode Invariant: assert that AT MOST ONE view is attached and visible
+  enforceSingleModeVisibilityInvariant();
+
+  // 8. Notify renderer
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send("multiView:modeChanged", { mode: "SINGLE", activeTabId: chosenActiveId });
+    mainWindow.webContents.send("tabs:updated", getTabsForRenderer());
+    mainWindow.webContents.send("tabs:active", getActiveTab());
+  }
+
+  return { mode: "SINGLE", order: multiViewOrder, activeTabId: chosenActiveId };
+}
+
+async function setPresentationMode(mode: BrowserViewMode, targetActiveTabId?: string, singleBounds?: any): Promise<{ mode: BrowserViewMode; order: string[]; activeTabId?: string | null }> {
+  if (mode === "MULTI") {
+    // 1. Preserve pre-multi live tab set
+    preMultiLiveTabIds.clear();
+    for (const [id, t] of tabs.entries()) {
+      if (!t.state.isSleeping && t.view && !t.view.webContents?.isDestroyed()) {
+        preMultiLiveTabIds.add(id);
+      }
+    }
+    if (activeTabId) preMultiLiveTabIds.add(activeTabId);
+
+    currentViewMode = "MULTI";
+
+    // 2. Reconcile Multi View order
+    const savedOrder = store.getMultiViewOrder();
+    const currentTabIds = Array.from(tabs.keys());
+    multiViewOrder = reconcileMultiViewOrder(currentTabIds, savedOrder);
+    store.setMultiViewOrder(multiViewOrder);
+
+    // Notify renderer of mode change immediately
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send("multiView:modeChanged", { mode: "MULTI", order: multiViewOrder });
+    }
+
+    // 3. Progressive Wake
+    const token = ++multiWakeCancellationToken;
+    const sleepingIds = multiViewOrder.filter(id => {
+      const t = tabs.get(id);
+      return t && (t.state.isSleeping || !t.view || t.view.webContents?.isDestroyed());
+    });
+
+    for (let i = 0; i < sleepingIds.length; i++) {
+      if (token !== multiWakeCancellationToken || currentViewMode !== "MULTI") break;
+      const id = sleepingIds[i];
+      const entry = tabs.get(id);
+      if (entry && (entry.state.isSleeping || !entry.view)) {
+        try {
+          wakeTab(entry);
+        } catch (e: any) {
+          console.warn(`[multi-view] wakeTab error for ${id}:`, e?.message);
+        }
+        applyNativeViewPresentation();
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send("tabs:updated", getTabsForRenderer());
+        }
+      }
+      // Progressive throttling if multiple sleeping tabs exist
+      if (sleepingIds.length > 2 && i < sleepingIds.length - 1) {
+        await new Promise(resolve => setTimeout(resolve, 40));
+      }
+    }
+
+    if (isBrowserSurfaceActive()) {
+      applyNativeViewPresentation();
+    } else {
+      hideAllTabs();
+    }
+    return { mode: "MULTI", order: multiViewOrder };
+  } else {
+    return exitMultiView(targetActiveTabId, singleBounds);
+  }
+}
+
+
 function sendTabStateToRenderer(entry: { view: any | null; state: TabState }, tabId: string): void {
   if (!mainWindow || mainWindow.isDestroyed()) return;
   mainWindow.webContents.send("tabs:updated", getTabsForRenderer());
@@ -638,11 +968,42 @@ function showTab(tabId:string, bounds?:any){
   if(!mainWindow || mainWindow.isDestroyed()) return;
   const entry=tabs.get(tabId);
   if(!entry) throw new Error("Tab not found");
+
+  // 1. Highest priority: Internal Desktop Surface Gate
+  if (!isBrowserSurfaceActive()) {
+    activeTabId = tabId;
+    entry.state.lastActiveAt = Date.now();
+    hideAllTabs();
+    sendTabStateToRenderer(entry, tabId);
+    return;
+  }
+
   if (isAppOverlayLocked()) {
     // Logical selection follows; native view MUST stay hidden.
     activeTabId = tabId;
     entry.state.lastActiveAt = Date.now();
     sendTabStateToRenderer(entry, tabId);
+    return;
+  }
+
+  if (currentViewMode === "MULTI") {
+    activeTabId = tabId;
+    entry.state.lastActiveAt = Date.now();
+    if (entry.state.isSleeping || !entry.view || entry.view.webContents?.isDestroyed()) {
+      wakeTab(entry);
+    }
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send("tabs:updated", getTabsForRenderer());
+      mainWindow.webContents.send("tabs:active", getActiveTab());
+      const s = entry.state;
+      mainWindow.webContents.send("browser:state", { url: s.url, title: s.title, canGoBack: s.canGoBack, canGoForward: s.canGoForward });
+    }
+    if (!isAppOverlayLocked() && !multiDragHidden) {
+      applyNativeViewPresentation();
+      if (mainWindow && !mainWindow.isDestroyed() && mainWindow.isFocused()) {
+        try { entry.view?.webContents?.focus(); } catch {}
+      }
+    }
     return;
   }
   if(entry.state.isSleeping || !entry.view || entry.view.webContents?.isDestroyed()){
@@ -674,6 +1035,28 @@ function showTab(tabId:string, bounds?:any){
     } catch {}
   }
   const clean = validateBounds(bounds);
+
+  // In SINGLE Mode: ALWAYS unconditionally ensure all other tabs are hidden and detached!
+  if (currentViewMode === "SINGLE") {
+    for (const [id, t] of Array.from(tabs.entries())) {
+      if (id === tabId) continue;
+      if (!t.view) continue;
+      try {
+        if (t.view.webContents?.isDestroyed()) {
+          tabs.delete(id);
+          continue;
+        }
+        if (typeof (t.view as any).setVisible === "function") {
+          (t.view as any).setVisible(false);
+        }
+        t.view.setBounds({ x: -10000, y: -10000, width: 0, height: 0 });
+        if (mainWindow.contentView.children.includes(t.view)) {
+          mainWindow.contentView.removeChildView(t.view);
+        }
+      } catch {}
+    }
+  }
+
   const isAlreadyAttached = activeTabId === tabId && mainWindow.contentView.children.includes(entry.view);
   if (isAlreadyAttached) {
     const effectiveBounds = clean || (() => {
@@ -687,6 +1070,7 @@ function showTab(tabId:string, bounds?:any){
     if (typeof entry.view.webContents?.invalidate === 'function') {
       try { entry.view.webContents.invalidate(); } catch {}
     }
+    enforceSingleModeVisibilityInvariant();
     return;
   }
 
@@ -741,6 +1125,9 @@ function showTab(tabId:string, bounds?:any){
     }
   }catch{}
   logTab(`showTab ${tabId} bounds=${JSON.stringify(clean || {x:280,y:144,w:'auto'})}`);
+  if (currentViewMode === "SINGLE") {
+    enforceSingleModeVisibilityInvariant();
+  }
   // notify
   mainWindow.webContents.send("tabs:updated", getTabsForRenderer());
   mainWindow.webContents.send("tabs:active", getActiveTab());
@@ -853,7 +1240,7 @@ function setupProfileSession(partition: string) {
   return ses;
 }
 
-function createTab(account:any, group:any, bounds?:any, initialUrl?:string, activate:boolean = true, presetOrigin?: PresetSnapshot | null){
+function createTab(account:any, group:any, bounds?:any, initialUrl?:string, activate:boolean = true, presetOrigin?: PresetSnapshot | null, requestedTabId?: string){
   if(!mainWindow) throw new Error("Main window not ready");
   validateProfileId(account.profileId);
 
@@ -888,19 +1275,9 @@ function createTab(account:any, group:any, bounds?:any, initialUrl?:string, acti
   if (isAppOverlayLocked()) {
     // Logical creation allowed; native view remains hidden. Reuse the
     // sleeping-tab machinery so no WebContents is ever constructed here.
-    const created = createSleepingTab(account, group, initialUrl === "about:blank" ? undefined : initialUrl, account.name);
+    const created = createSleepingTab(account, group, initialUrl === "about:blank" ? undefined : initialUrl, account.name, requestedTabId);
     activeTabId = created.tabId;
     sendTabStateToRenderer(tabs.get(created.tabId)!, created.tabId);
-    return { tabId: created.tabId, switched: false, sleeping: true, partition: partitionFor(account.profileId) };
-  }
-
-  if (isAppOverlayLocked()) {
-    // Logical creation allowed; native view remains hidden. Reuse the
-    // sleeping-tab machinery so no WebContents is ever constructed here.
-    const created = createSleepingTab(account, group, initialUrl === "about:blank" ? undefined : initialUrl, account.name);
-    activeTabId = created.tabId;
-    const createdEntry = tabs.get(created.tabId);
-    if (createdEntry) sendTabStateToRenderer(createdEntry, created.tabId);
     return { tabId: created.tabId, switched: false, sleeping: true, partition: partitionFor(account.profileId) };
   }
 
@@ -908,7 +1285,7 @@ function createTab(account:any, group:any, bounds?:any, initialUrl?:string, acti
   logTab(`createTab account=${account.name} profile=${account.profileId} url=${validatedUrl} bounds=${JSON.stringify(bounds)} clean=${JSON.stringify(cleanBounds)} ctor=${!!WebContentsViewCtor}`);
   profileManager.ensureProfileDir(account.profileId);
   const partition=partitionFor(account.profileId);
-  const tabId="tab_"+uid();
+  const tabId = (requestedTabId && typeof requestedTabId === "string" && requestedTabId.startsWith("tab_") && !tabs.has(requestedTabId)) ? requestedTabId : ("tab_" + uid());
   const ses = setupProfileSession(partition);
 
   if(!WebContentsViewCtor){
@@ -1004,8 +1381,17 @@ function createTab(account:any, group:any, bounds?:any, initialUrl?:string, acti
 
   wireTabEvents(tabId, view, state, account, group, partition, cleanBounds);
 
+  if (!multiViewOrder.includes(tabId)) {
+    multiViewOrder.push(tabId);
+    store.setMultiViewOrder(multiViewOrder);
+  }
+
   // Attach and position view in mainWindow BEFORE loading URL, so Chromium compositor is active
-  if (activate) {
+  if (currentViewMode === "MULTI") {
+    if (activate) activeTabId = tabId;
+    applyNativeViewPresentation();
+    mainWindow.webContents.send("tabs:updated", getTabsForRenderer());
+  } else if (activate) {
     showTab(tabId, cleanBounds);
   } else {
     try {
@@ -1030,7 +1416,7 @@ function createTab(account:any, group:any, bounds?:any, initialUrl?:string, acti
  * through the existing showTab -> wakeTab pipeline. Same entitlement gates
  * as createTab (locked accounts blocked, one entry per account).
  */
-function createSleepingTab(account: any, group: any, savedUrl?: string, savedTitle?: string) {
+function createSleepingTab(account: any, group: any, savedUrl?: string, savedTitle?: string, requestedTabId?: string) {
   if (!mainWindow) throw new Error("Main window not ready");
   validateProfileId(account.profileId);
 
@@ -1053,7 +1439,7 @@ function createSleepingTab(account: any, group: any, savedUrl?: string, savedTit
   } catch {
     tabUrl = validateUrl(group.url);
   }
-  const tabId = "tab_" + uid();
+  const tabId = (requestedTabId && typeof requestedTabId === "string" && requestedTabId.startsWith("tab_") && !tabs.has(requestedTabId)) ? requestedTabId : ("tab_" + uid());
   const state: TabState = {
     id: tabId,
     accountId: account.id,
@@ -1070,6 +1456,10 @@ function createSleepingTab(account: any, group: any, savedUrl?: string, savedTit
     isSleeping: true,
   };
   tabs.set(tabId, { view: null, state });
+  if (!multiViewOrder.includes(tabId)) {
+    multiViewOrder.push(tabId);
+    store.setMultiViewOrder(multiViewOrder);
+  }
   mainWindow.webContents.send("tabs:updated", getTabsForRenderer());
   return { tabId, sleeping: true, partition: partitionFor(account.profileId) };
 }
@@ -1456,6 +1846,12 @@ function closeTab(tabId:string){
   const entry=tabs.get(tabId);
   if(!entry) return { success:false };
 
+  // Multi View cleanup: remove from runtime order, bounds, and pre-multi tracking
+  multiViewOrder = multiViewOrder.filter(id => id !== tabId);
+  store.setMultiViewOrder(multiViewOrder);
+  multiPaneBounds.delete(tabId);
+  preMultiLiveTabIds.delete(tabId);
+
   // 1. Immediately mute, stop, and destroy the WebContents so sound & video STOP immediately
   if(entry.view && !entry.view.webContents?.isDestroyed()){
     const wc = entry.view.webContents;
@@ -1485,6 +1881,29 @@ function closeTab(tabId:string){
   }
 
   tabs.delete(tabId);
+
+  if(currentViewMode === "MULTI"){
+    if(activeTabId === tabId){
+      activeTabId = multiViewOrder.length > 0 ? multiViewOrder[multiViewOrder.length - 1] : (Array.from(tabs.keys()).pop() || null);
+    }
+    applyNativeViewPresentation();
+    if(mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send("tabs:updated", getTabsForRenderer());
+      if(activeTabId) {
+        mainWindow.webContents.send("tabs:active", getActiveTab());
+        const newActive = tabs.get(activeTabId);
+        if (newActive) {
+          const s = newActive.state;
+          mainWindow.webContents.send("browser:state", { url: s.url, title: s.title, canGoBack: s.canGoBack, canGoForward: s.canGoForward });
+        }
+      } else {
+        mainWindow.webContents.send("tabs:active", null);
+        mainWindow.webContents.send("browser:state", null);
+      }
+    }
+    return { success:true };
+  }
+
   if(activeTabId===tabId){
     activeTabId=null;
     // activate next tab if any
@@ -1815,8 +2234,8 @@ ipcMain.handle("storage:account", (_e:any, account:any)=>{
 // Tabs IPC
 ipcMain.handle("tabs:list", ()=> getTabsForRenderer());
 ipcMain.handle("tabs:active", ()=> getActiveTab());
-  ipcMain.handle("tabs:create", (_e:any, account:any, group:any, bounds:any)=> createTab(account, group, bounds));
-  ipcMain.handle("tabs:createSleeping", (_e:any, account:any, group:any, savedUrl?:string, savedTitle?:string)=> createSleepingTab(account, group, savedUrl, savedTitle));
+  ipcMain.handle("tabs:create", (_e:any, account:any, group:any, bounds:any, url?:string, requestedTabId?:string)=> createTab(account, group, bounds, url, true, null, requestedTabId));
+  ipcMain.handle("tabs:createSleeping", (_e:any, account:any, group:any, savedUrl?:string, savedTitle?:string, requestedTabId?:string)=> createSleepingTab(account, group, savedUrl, savedTitle, requestedTabId));
 ipcMain.handle("tabs:switch", (_e:any, tabId:string, bounds:any)=> {
   if(typeof tabId !== "string" || !tabId.startsWith("tab_")) throw new Error("Invalid tabId");
   showTab(tabId, bounds); return getActiveTab();
@@ -1910,6 +2329,12 @@ ipcMain.handle("tabs:navigate", (_e:any, tabId:string, url:string)=>{
 ipcMain.handle("tabs:updateBounds", (_e:any, bounds:any)=>{
   const clean = validateBounds(bounds);
   if(!clean) throw new Error("Invalid bounds");
+  if(currentViewMode === "MULTI"){
+    return { success:true };
+  }
+  if (!isBrowserSurfaceActive() || isAppOverlayLocked()) {
+    return { success:true };
+  }
   if(activeTabId){
     const entry=tabs.get(activeTabId);
     if(entry?.view && !entry.view.webContents?.isDestroyed()) {
@@ -1923,6 +2348,13 @@ ipcMain.handle("tabs:hideAll", ()=>{
   logTab("hideAllTabs called");
   return {success:true};
 });
+ipcMain.handle("browserSurface:setActive", (_e:any, active: boolean) => {
+  const current = setBrowserSurfaceActive(active === true);
+  return { success: true, surfaceActive: current };
+});
+ipcMain.handle("browserSurface:getActive", () => {
+  return { success: true, surfaceActive: isBrowserSurfaceActive() };
+});
 ipcMain.handle("appOverlay:set", (_e:any, locked?:boolean)=>{
   // Native overlay lock: while true, no browser WebContentsView may become
   // visible through any path (showTab/wakeTab/createTab/setVisible all honor
@@ -1930,7 +2362,7 @@ ipcMain.handle("appOverlay:set", (_e:any, locked?:boolean)=>{
   // asleep. No WebContents is created, destroyed, or reloaded by the lock.
   const next = locked === true;
   setAppOverlayLock(next);
-  if (!next && activeTabId) {
+  if (!next && activeTabId && isBrowserSurfaceActive()) {
     showTab(activeTabId);
   } else if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents.send("tabs:updated", getTabsForRenderer());
@@ -1940,8 +2372,13 @@ ipcMain.handle("appOverlay:set", (_e:any, locked?:boolean)=>{
 ipcMain.handle("tabs:setVisible", (_e:any, visible:boolean, bounds?:any)=>{
   if(!visible){
     hideAllTabs();
+  } else if(!isBrowserSurfaceActive()){
+    hideAllTabs();
+    return {success:true, suppressedBySurfaceGate:true};
   } else if(isAppOverlayLocked()){
     return {success:true, suppressedByOverlayLock:true};
+  } else if(currentViewMode === "MULTI"){
+    applyNativeViewPresentation();
   } else if(activeTabId){
     showTab(activeTabId, bounds);
     const activeEntry = tabs.get(activeTabId);
@@ -1954,6 +2391,105 @@ ipcMain.handle("tabs:setVisible", (_e:any, visible:boolean, bounds?:any)=>{
     }
   }
   return {success:true};
+});
+
+// Multi View IPC Handlers
+ipcMain.handle("multiView:getMode", () => {
+  return { mode: currentViewMode, order: [...multiViewOrder] };
+});
+
+ipcMain.handle("multiView:setMode", async (_e:any, mode: "SINGLE" | "MULTI", targetActiveTabId?: string, singleBounds?: any) => {
+  if (mode !== "SINGLE" && mode !== "MULTI") throw new Error("Invalid mode: must be SINGLE or MULTI");
+  const clean = singleBounds ? validateBounds(singleBounds) : undefined;
+  await setPresentationMode(mode, targetActiveTabId, clean);
+  return { success: true, mode: currentViewMode, order: [...multiViewOrder], activeTabId };
+});
+
+ipcMain.handle("multiView:prepareExit", () => {
+  // Suppress all native browser views immediately so renderer shells can animate freely
+  hideAllTabs();
+  multiPaneBounds.clear();
+  return { success: true };
+});
+
+ipcMain.handle("multiView:getVisibleCount", () => {
+  return {
+    count: getVisibleBrowserViewsCount(),
+    isOverlayLocked: isAppOverlayLocked(),
+    isBrowserSurfaceActive: isBrowserSurfaceActive(),
+    mode: currentViewMode,
+  };
+});
+
+ipcMain.handle("multiView:updateBounds", (_e:any, paneBounds: Record<string, { x: number; y: number; width: number; height: number }>) => {
+  if (!paneBounds || typeof paneBounds !== "object") throw new Error("Invalid paneBounds");
+  const contentBounds = mainWindow?.getContentBounds();
+  const maxBounds = contentBounds ? { width: contentBounds.width, height: contentBounds.height } : undefined;
+  for (const [id, rawRect] of Object.entries(paneBounds)) {
+    const validated = validateNativeBounds(rawRect, maxBounds);
+    if (validated) {
+      multiPaneBounds.set(id, validated);
+    } else {
+      multiPaneBounds.delete(id);
+    }
+  }
+  if (isBrowserSurfaceActive() && currentViewMode === "MULTI" && !multiDragHidden && !isAppOverlayLocked()) {
+    applyNativeViewPresentation();
+  }
+  return { success: true };
+});
+
+ipcMain.handle("multiView:dragStart", () => {
+  multiDragHidden = true;
+  applyNativeViewPresentation();
+  return { success: true };
+});
+
+ipcMain.handle("multiView:dragEnd", (_e:any, newOrder: string[], paneBounds?: Record<string, { x: number; y: number; width: number; height: number }>) => {
+  if (Array.isArray(newOrder)) {
+    multiViewOrder = reconcileMultiViewOrder(Array.from(tabs.keys()), newOrder);
+    store.setMultiViewOrder(multiViewOrder);
+  }
+  if (paneBounds && typeof paneBounds === "object") {
+    const contentBounds = mainWindow?.getContentBounds();
+    const maxBounds = contentBounds ? { width: contentBounds.width, height: contentBounds.height } : undefined;
+    for (const [id, rawRect] of Object.entries(paneBounds)) {
+      const validated = validateNativeBounds(rawRect, maxBounds);
+      if (validated) {
+        multiPaneBounds.set(id, validated);
+      } else {
+        multiPaneBounds.delete(id);
+      }
+    }
+  }
+  multiDragHidden = false;
+  applyNativeViewPresentation();
+  return { success: true, order: [...multiViewOrder] };
+});
+
+ipcMain.handle("multiView:dragCancel", (_e:any, paneBounds?: Record<string, { x: number; y: number; width: number; height: number }>) => {
+  if (paneBounds && typeof paneBounds === "object") {
+    const contentBounds = mainWindow?.getContentBounds();
+    const maxBounds = contentBounds ? { width: contentBounds.width, height: contentBounds.height } : undefined;
+    for (const [id, rawRect] of Object.entries(paneBounds)) {
+      const validated = validateNativeBounds(rawRect, maxBounds);
+      if (validated) {
+        multiPaneBounds.set(id, validated);
+      } else {
+        multiPaneBounds.delete(id);
+      }
+    }
+  }
+  multiDragHidden = false;
+  applyNativeViewPresentation();
+  return { success: true, order: [...multiViewOrder] };
+});
+
+ipcMain.handle("multiView:expand", async (_e:any, tabId: string, bounds?: any) => {
+  if (typeof tabId !== "string" || !tabs.has(tabId)) throw new Error("Tab not found");
+  const clean = validateBounds(bounds);
+  await setPresentationMode("SINGLE", tabId, clean);
+  return { success: true, activeTabId };
 });
 
 // Legacy single browser IPC (for old App compatibility)

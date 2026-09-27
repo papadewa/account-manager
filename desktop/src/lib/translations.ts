@@ -74,6 +74,10 @@ export const translations = {
     fullyIsolated: "Terisolasi Penuh",
     of: "dari",
     tab: "Tab",
+    multiView: "Multi View",
+    multiViewTooltip: "Tampilkan semua tab dalam Multi View",
+    singleViewTooltip: "Kembali ke Tampilan Tunggal",
+    expandToSingle: "Perluas ke Tampilan Tunggal",
     
     // Storage Manager
     storageManager: "Manajer Penyimpanan",
@@ -232,6 +236,10 @@ export const translations = {
     fullyIsolated: "Fully Isolated",
     of: "of",
     tab: "Tab",
+    multiView: "Multi View",
+    multiViewTooltip: "Show all tabs in Multi View",
+    singleViewTooltip: "Return to Single View",
+    expandToSingle: "Expand to Single View",
     
     // Storage Manager
     storageManager: "Storage Manager",
@@ -390,6 +398,10 @@ export const translations = {
     fullyIsolated: "完全隔离",
     of: "/",
     tab: "标签页",
+    multiView: "多视图",
+    multiViewTooltip: "在多视图中显示所有标签页",
+    singleViewTooltip: "返回单视图",
+    expandToSingle: "展开到单视图",
     
     // Storage Manager
     storageManager: "存储管理器",

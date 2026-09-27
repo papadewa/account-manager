@@ -15,6 +15,13 @@ import {
   ElectronSafeStorageAdapter,
 } from "./deviceIdentityService.js";
 import { AntiRollbackService } from "./antiRollbackService.js";
+import {
+  applyLocalDevProCapability,
+  isLocalDevOptedIn,
+  readLocalDevEntitlementOverride,
+} from "../dev/localEntitlementOverride.js";
+
+let devOverrideNoticeLogged = false;
 
 /**
  * Desktop API Client Layer (Hardened Phase 14E)
@@ -293,11 +300,40 @@ export class ApiClient {
    * Authoritative effective entitlement.
    * If a valid session with cached entitlement exists, return it.
    * Otherwise, return the standard default FREE fallback entitlement.
+   *
+   * DEV-ONLY overlay: in an unpackaged non-production runtime with explicit
+   * per-launch opt-in (ACCOUNT_MANAGER_DEV_PRO=1) only, a valid
+   * local-dev/entitlement.override.json upgrades the RETURNED in-memory
+   * capability to PRO for UI testing. The authoritative base
+   * (cache records, device identity, server state) is never mutated by it.
    */
+  private localDevUnpackaged = false;
+
+  /**
+   * Called ONCE at main-process startup with the existing unpackaged check
+   * (static app import; no dynamic require). Default false = deny.
+   * Test seam: tests set it directly.
+   */
+  setLocalDevUnpackaged(value: boolean): void {
+    this.localDevUnpackaged = value === true;
+  }
+
   getEffectiveEntitlement(): EntitlementPayload {
     const cached = this.getCachedEntitlement();
-    if (cached) return cached;
-    return this.getDefaultFallbackEntitlement();
+    const authoritative = cached ?? this.getDefaultFallbackEntitlement();
+    const override = readLocalDevEntitlementOverride({
+      devRuntime: this.localDevUnpackaged,
+      optIn: isLocalDevOptedIn(),
+      nodeEnv: process.env.NODE_ENV,
+    });
+    if (!override) return authoritative;
+    if (!devOverrideNoticeLogged) {
+      devOverrideNoticeLogged = true;
+      try {
+        console.log("[dev] Local entitlement override active: PRO capability for local development only (non-authoritative).");
+      } catch {}
+    }
+    return applyLocalDevProCapability(authoritative);
   }
 
   /**

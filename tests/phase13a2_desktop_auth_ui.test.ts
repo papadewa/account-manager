@@ -22,7 +22,14 @@ describe("Phase 13A.2 — desktop authentication and license UI gate", () => {
     expect(cachedHandler.slice(0, 180)).toContain("apiClient.getEffectiveEntitlement()");
     const client = read("desktop/electron/services/apiClient.ts");
     expect(client).toContain("if (!this.authenticatedUserId) return null;");
-    expect(client).toContain("return this.getDefaultFallbackEntitlement();");
+    // Authoritative chain intact: cached HMAC record else FREE fallback,
+    // with the DEV-ONLY overlay applied strictly at return. The unpackaged
+    // flag is supplied once by the main process (no dynamic Electron
+    // require inside the loader); the per-launch opt-in is env-based.
+    expect(client).toContain("const authoritative = cached ?? this.getDefaultFallbackEntitlement();");
+    expect(client).toContain("readLocalDevEntitlementOverride({");
+    expect(client).toContain("setLocalDevUnpackaged(value: boolean)");
+    expect(main).toContain("apiClient.setLocalDevUnpackaged(isDev)");
   });
 
   it("hides activation behind sign-in and refreshes entitlement after login/restore", () => {

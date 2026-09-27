@@ -134,6 +134,20 @@ declare global {
       platformApplyUpdate?: () => Promise<any>;
       platformCancelUpdate?: () => Promise<any>;
       onUpdateState?: (cb: (state: any) => void) => () => void;
+      // Canonical Desktop Surface API
+      setBrowserSurfaceActive?: (active: boolean) => Promise<{ success: boolean; surfaceActive: boolean }>;
+      getBrowserSurfaceActive?: () => Promise<{ success: boolean; surfaceActive: boolean }>;
+      // Multi View APIs
+      multiViewSetMode?: (mode: "SINGLE" | "MULTI", targetActiveTabId?: string, singleBounds?: any) => Promise<{ success: boolean; mode: "SINGLE" | "MULTI"; order: string[]; activeTabId?: string | null }>;
+      multiViewGetMode?: () => Promise<{ mode: "SINGLE" | "MULTI"; order: string[] }>;
+      multiViewUpdateBounds?: (panes: Record<string, { x: number; y: number; width: number; height: number }>) => Promise<{ success: boolean }>;
+      multiViewDragStart?: () => Promise<{ success: boolean }>;
+      multiViewDragEnd?: (newOrder: string[], panes?: Record<string, { x: number; y: number; width: number; height: number }>) => Promise<{ success: boolean; order: string[] }>;
+      multiViewDragCancel?: (panes?: Record<string, { x: number; y: number; width: number; height: number }>) => Promise<{ success: boolean; order: string[] }>;
+      multiViewExpand?: (tabId: string, singleBounds?: any) => Promise<{ success: boolean; activeTabId: string }>;
+      multiViewPrepareExit?: () => Promise<{ success: boolean }>;
+      multiViewGetVisibleCount?: () => Promise<{ count: number; isOverlayLocked: boolean; mode: "SINGLE" | "MULTI" }>;
+      onMultiViewModeChanged?: (cb: (payload: { mode: "SINGLE" | "MULTI"; order?: string[]; activeTabId?: string | null }) => void) => () => void;
       platformVerifyLicense?: (licenseKey?: string) => Promise<any>;
       platformActivateLicense?: (licenseKey: string, deviceName?: string) => Promise<any>;
       platformDeactivateDevice?: () => Promise<boolean>;

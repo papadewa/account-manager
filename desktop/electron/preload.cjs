@@ -62,6 +62,26 @@ contextBridge.exposeInMainWorld("api", {
   tabsSetVisible: (visible, bounds) => ipcRenderer.invoke("tabs:setVisible", visible, bounds),
   appOverlaySet: (locked) => ipcRenderer.invoke("appOverlay:set", locked),
   tabsSleep: (tabId) => ipcRenderer.invoke("tabs:sleep", tabId),
+  // Canonical Desktop Surface API
+  setBrowserSurfaceActive: (active) => ipcRenderer.invoke("browserSurface:setActive", active),
+  getBrowserSurfaceActive: () => ipcRenderer.invoke("browserSurface:getActive"),
+  // Multi View APIs
+  multiViewSetMode: (mode, targetActiveTabId, singleBounds) => ipcRenderer.invoke("multiView:setMode", mode, targetActiveTabId, singleBounds),
+  multiViewGetMode: () => ipcRenderer.invoke("multiView:getMode"),
+  multiViewUpdateBounds: (panes) => ipcRenderer.invoke("multiView:updateBounds", panes),
+  multiViewDragStart: () => ipcRenderer.invoke("multiView:dragStart"),
+  multiViewDragEnd: (newOrder, panes) => ipcRenderer.invoke("multiView:dragEnd", newOrder, panes),
+  multiViewDragCancel: () => ipcRenderer.invoke("multiView:dragCancel"),
+  multiViewExpand: (tabId, singleBounds) => ipcRenderer.invoke("multiView:expand", tabId, singleBounds),
+  multiViewPrepareExit: () => ipcRenderer.invoke("multiView:prepareExit"),
+  multiViewGetVisibleCount: () => ipcRenderer.invoke("multiView:getVisibleCount"),
+  onMultiViewModeChanged: (cb) => {
+    const listener = (_e, payload) => cb(payload);
+    ipcRenderer.on("multiView:modeChanged", listener);
+    return () => {
+      ipcRenderer.removeListener("multiView:modeChanged", listener);
+    };
+  },
   onTabsUpdated: (cb) => ipcRenderer.on("tabs:updated", (_e, tabs) => cb(tabs)),
   onTabsActive: (cb) => ipcRenderer.on("tabs:active", (_e, tab) => cb(tab)),
   groupPreview: (url) => ipcRenderer.invoke("group:preview", url),

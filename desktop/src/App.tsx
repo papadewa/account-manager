@@ -55,8 +55,11 @@ import {
   MoreVertical,
   Star,
   WifiOff,
-  Bug
+  Bug,
+  LayoutGrid,
+  Maximize2
 } from "lucide-react";
+import { reconcileMultiViewOrder, reorderArray, calculatePaneNativeBounds } from "./lib/multiView";
 import appIconImg from "./assets/app_icon.png";
 import logoFolderImg from "./assets/logo_folder_transparent.png";
 import logoBadgeImg from "./assets/logo_badge.png";
@@ -523,6 +526,17 @@ export default function App(){
   const [backupStrategy,setBackupStrategy] = useState<{group:"skip"|"replace"|"new", account:"skip"|"replace"|"new", preset:"skip"|"replace"|"new"}>({group:"skip", account:"skip", preset:"skip"});
   const [tabs,setTabs] = useState<Tab[]>([]);
   const [activeTabId,setActiveTabId] = useState<string|null>(null);
+  const [viewMode, setViewMode] = useState<"SINGLE" | "MULTI">("SINGLE");
+  const [transitionState, setTransitionState] = useState<"SINGLE" | "ENTERING_MULTI" | "MULTI" | "EXITING_MULTI">("SINGLE");
+  const [transitionTargetTabId, setTransitionTargetTabId] = useState<string | null>(null);
+  const transitionTokenRef = useRef(0);
+  const [multiViewOrder, setMultiViewOrder] = useState<string[]>([]);
+  const [isDraggingPane, setIsDraggingPane] = useState(false);
+  const [draggedTabId, setDraggedTabId] = useState<string | null>(null);
+  const [preDragOrder, setPreDragOrder] = useState<string[] | null>(null);
+  const multiGridRef = useRef<HTMLDivElement>(null);
+  const paneRefs = useRef<Map<string, HTMLDivElement>>(new Map());
+  const scrollRafRef = useRef<number | null>(null);
   const [crashedTabId,setCrashedTabId] = useState<string|null>(null);
   const [isReloadingTab,setIsReloadingTab] = useState(false);
   const [contextMenu,setContextMenu] = useState<{tabId:string,x:number,y:number}|null>(null);
@@ -915,20 +929,53 @@ export default function App(){
         const acc = accounts.find(a=>a.id===activeEntry.accountId);
         const grp = groups.find(g=>g.id===activeEntry.groupId);
         if(acc && grp){
-          try{ await (window as any).api.tabsCreate(acc, grp, null); }catch(e){ console.warn("[restore] failed for", activeEntry.accountId, e); }
+          try{ await (window as any).api.tabsCreate(acc, grp, null, activeEntry.url, activeEntry.id); }catch(e){ console.warn("[restore] failed for", activeEntry.accountId, e); }
         }
       }
       for(const s of rest){
         const acc = accounts.find(a=>a.id===s.accountId);
         const grp = groups.find(g=>g.id===s.groupId);
         if(acc && grp){
-          try{ await (window as any).api.tabsCreateSleeping(acc, grp, s.url, s.title); }catch(e){ console.warn("[restore] sleeping failed for", s.accountId, e); }
+          try{ await (window as any).api.tabsCreateSleeping(acc, grp, s.url, s.title, s.id); }catch(e){ console.warn("[restore] sleeping failed for", s.accountId, e); }
         }
       }
     })();
   },[groups, accounts, appSettings.startup, restoreTabs, settingsLoaded]);
 
-  // Keep WebContentsView bounds in sync with browserRef, auto-hide when modal is active or view != browser
+  // Compute native bounds for all visible Multi View panes relative to multiGridRef container
+  const computeAllPaneBounds = () => {
+    const boundsMap: Record<string, { x: number; y: number; width: number; height: number }> = {};
+    if (!multiGridRef.current) return boundsMap;
+    const containerRect = multiGridRef.current.getBoundingClientRect();
+    for (const tabId of multiViewOrder) {
+      const paneEl = paneRefs.current.get(tabId);
+      if (!paneEl) continue;
+      const paneRect = paneEl.getBoundingClientRect();
+      const bounds = calculatePaneNativeBounds(paneRect, containerRect, 40);
+      if (bounds) {
+        boundsMap[tabId] = bounds;
+      }
+    }
+    return boundsMap;
+  };
+
+  // Canonical Desktop Surface Synchronization
+  // Authoritative synchronization of the visible Desktop surface.
+  // Distinguishes between the Tab Browser workspace (view === "browser") and
+  // internal Desktop surfaces (view === "dashboard" | "storage" | "presets").
+  // When an internal page is active, native browser views are strictly suppressed.
+  useEffect(() => {
+    if (!isElectron()) return;
+    const isBrowserSurface = view === "browser";
+    (window as any).api?.setBrowserSurfaceActive?.(isBrowserSurface).catch(() => {});
+    if (!isBrowserSurface) {
+      (window as any).api?.tabsSetVisible?.(false).catch(() => {});
+    } else if (viewMode === "MULTI") {
+      (window as any).api?.tabsSetVisible?.(true).catch(() => {});
+    }
+  }, [view, viewMode]);
+
+  // Keep WebContentsView bounds in sync with browserRef in Single mode, auto-hide when modal is active or view != browser
   useEffect(()=>{
     if(!isElectron()) return;
 
@@ -938,6 +985,9 @@ export default function App(){
     }
     // If a tab is actively being opened but activeTabId hasn't resolved yet, skip hiding
     if(!activeTabId && isOpeningTabRef.current) return;
+
+    // In MULTI mode, multi-view bounds synchronization handles pane positioning
+    if(viewMode === "MULTI") return;
 
     let rafId: number | null = null;
     const syncBounds=()=>{
@@ -973,7 +1023,232 @@ export default function App(){
       window.removeEventListener('focus', syncBounds); 
       if(ro) try{ro.disconnect();}catch{} 
     };
-  },[view, isAnyModalOpen, activeTabId, collapsedSidebar, tabs.length, focusMode, findOpen, appSettings.browserChromeCollapsed]);
+  },[view, isAnyModalOpen, activeTabId, collapsedSidebar, tabs.length, focusMode, viewMode, findOpen, appSettings.browserChromeCollapsed]);
+
+  // Keep Multi View native panes in sync with grid cards
+  useEffect(() => {
+    if (!isElectron() || viewMode !== "MULTI" || transitionState !== "MULTI" || view !== "browser" || isAnyModalOpen) return;
+    let rafId: number | null = null;
+    const sync = () => {
+      if (isDraggingPane || transitionState !== "MULTI") return;
+      if (rafId) cancelAnimationFrame(rafId);
+      rafId = requestAnimationFrame(() => {
+        const boundsMap = computeAllPaneBounds();
+        (window as any).api?.multiViewUpdateBounds?.(boundsMap).catch(() => {});
+      });
+    };
+    const t0 = setTimeout(sync, 0);
+    const t1 = setTimeout(sync, 60);
+    const t2 = setTimeout(sync, 150);
+    const t3 = setTimeout(sync, 300);
+    window.addEventListener("resize", sync);
+    window.addEventListener("focus", sync);
+    const ro = (window as any).ResizeObserver && multiGridRef.current ? new (window as any).ResizeObserver(sync) : null;
+    if (ro && multiGridRef.current) ro.observe(multiGridRef.current);
+    return () => {
+      if (rafId) cancelAnimationFrame(rafId);
+      clearTimeout(t0);
+      clearTimeout(t1);
+      clearTimeout(t2);
+      clearTimeout(t3);
+      window.removeEventListener("resize", sync);
+      window.removeEventListener("focus", sync);
+      if (ro) try { ro.disconnect(); } catch {}
+    };
+  }, [viewMode, transitionState, view, isAnyModalOpen, multiViewOrder, collapsedSidebar, isDraggingPane]);
+
+  // Reconcile open tabs with multiViewOrder
+  useEffect(() => {
+    if (!tabs || tabs.length === 0) {
+      setMultiViewOrder([]);
+      return;
+    }
+    const openIds = tabs.map(t => t.id);
+    setMultiViewOrder(prev => reconcileMultiViewOrder(openIds, prev));
+  }, [tabs]);
+
+  // Load saved multi-view order preference on startup and listen for external mode changes
+  useEffect(() => {
+    if (!isElectron()) return;
+    (window as any).api?.multiViewGetMode?.().then((res: any) => {
+      if (res?.order && Array.isArray(res.order) && res.order.length > 0) {
+        setMultiViewOrder(prev => reconcileMultiViewOrder(tabs.map(t => t.id), res.order));
+      }
+    }).catch(() => {});
+
+    const unsub = (window as any).api?.onMultiViewModeChanged?.((payload: any) => {
+      const mode = typeof payload === "string" ? payload : payload?.mode;
+      if (mode === "SINGLE" || mode === "MULTI") {
+        setViewMode(mode);
+        setTransitionState(mode);
+        if (payload?.order && Array.isArray(payload.order)) {
+          setMultiViewOrder(payload.order);
+        }
+        if (payload?.activeTabId) {
+          setActiveTabId(payload.activeTabId);
+        }
+      }
+    });
+    return () => {
+      if (typeof unsub === "function") unsub();
+    };
+  }, []);
+
+  const exitMultiViewToSingle = async (targetId: string) => {
+    if (!isElectron()) return;
+    const token = ++transitionTokenRef.current;
+    if (isDraggingPane) handleDragCancel();
+
+    // 1. Immediately hide all native views so renderer shells animate cleanly without native painting interference
+    try {
+      await (window as any).api?.multiViewPrepareExit?.();
+    } catch {}
+
+    // 2. Set transition state & target tab
+    setTransitionTargetTabId(targetId);
+    setTransitionState("EXITING_MULTI");
+
+    // 3. Check reduced-motion
+    const prefersReduced = typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches;
+    const duration = prefersReduced ? 0 : 200;
+
+    if (duration > 0) {
+      await new Promise(r => setTimeout(r, duration));
+    }
+
+    if (token !== transitionTokenRef.current) return;
+
+    // 4. Calculate Single bounds from browserRef
+    const rect = browserRef.current?.getBoundingClientRect();
+    const bounds = rect && rect.width > 100 && rect.height > 100
+      ? { x: Math.round(rect.left), y: Math.round(rect.top), width: Math.round(rect.width), height: Math.round(rect.height) }
+      : undefined;
+
+    // 5. Canonical backend exitMultiView execution
+    try {
+      setActiveTabId(targetId);
+      setViewMode("SINGLE");
+      setTransitionState("SINGLE");
+      setTransitionTargetTabId(null);
+      await (window as any).api?.multiViewSetMode?.("SINGLE", targetId, bounds);
+    } catch (e) {
+      console.error("[multiView] exit failed:", e);
+    }
+  };
+
+  const toggleMultiView = async () => {
+    if (!isElectron()) return;
+    if (viewMode === "MULTI" || transitionState === "ENTERING_MULTI") {
+      // MULTI -> SINGLE
+      const targetId = activeTabId || (multiViewOrder.length > 0 ? multiViewOrder[0] : (tabs.length > 0 ? tabs[0].id : ""));
+      await exitMultiViewToSingle(targetId);
+    } else {
+      // SINGLE -> MULTI
+      const token = ++transitionTokenRef.current;
+      if (isDraggingPane) handleDragCancel();
+
+      // 1. Immediately hide single native view
+      (window as any).api?.tabsSetVisible?.(false).catch(() => {});
+
+      // 2. Set transition state to ENTERING_MULTI
+      setTransitionState("ENTERING_MULTI");
+
+      // 3. Compute duration respecting prefers-reduced-motion
+      const prefersReduced = typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches;
+      const duration = prefersReduced ? 0 : 200;
+
+      try {
+        const res = await (window as any).api?.multiViewSetMode?.("MULTI");
+        if (res?.order) setMultiViewOrder(res.order);
+      } catch (e) {
+        console.error("[multiView] enter failed:", e);
+      }
+
+      if (duration > 0) {
+        await new Promise(r => setTimeout(r, duration));
+      }
+
+      if (token !== transitionTokenRef.current) return;
+
+      setViewMode("MULTI");
+      setTransitionState("MULTI");
+
+      // 4. Position and show live native views at settled grid positions
+      requestAnimationFrame(() => {
+        if (token !== transitionTokenRef.current) return;
+        const boundsMap = computeAllPaneBounds();
+        (window as any).api?.multiViewUpdateBounds?.(boundsMap).catch(() => {});
+      });
+    }
+  };
+
+  const expandToSingle = async (tabId: string) => {
+    await exitMultiViewToSingle(tabId);
+  };
+
+  const handleDragStart = (e: React.DragEvent, tabId: string) => {
+    e.dataTransfer.setData("text/plain", tabId);
+    e.dataTransfer.effectAllowed = "move";
+    setIsDraggingPane(true);
+    setDraggedTabId(tabId);
+    setPreDragOrder([...multiViewOrder]);
+    if (isElectron()) {
+      (window as any).api?.multiViewDragStart?.().catch(() => {});
+    }
+  };
+
+  const handleDragOver = (e: React.DragEvent, targetTabId: string) => {
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "move";
+    if (!draggedTabId || draggedTabId === targetTabId) return;
+    const fromIndex = multiViewOrder.indexOf(draggedTabId);
+    const toIndex = multiViewOrder.indexOf(targetTabId);
+    if (fromIndex !== -1 && toIndex !== -1 && fromIndex !== toIndex) {
+      setMultiViewOrder(prev => reorderArray(prev, fromIndex, toIndex));
+    }
+  };
+
+  const handleDrop = (e: React.DragEvent) => {
+    e.preventDefault();
+    if (!draggedTabId) return;
+    const finalOrder = [...multiViewOrder];
+    setIsDraggingPane(false);
+    setDraggedTabId(null);
+    setPreDragOrder(null);
+
+    requestAnimationFrame(() => {
+      const boundsMap = computeAllPaneBounds();
+      if (isElectron()) {
+        (window as any).api?.multiViewDragEnd?.(finalOrder, boundsMap).catch(() => {});
+      }
+    });
+  };
+
+  const handleDragCancel = () => {
+    const fallbackOrder = preDragOrder || multiViewOrder;
+    setMultiViewOrder(fallbackOrder);
+    setIsDraggingPane(false);
+    setDraggedTabId(null);
+    setPreDragOrder(null);
+
+    requestAnimationFrame(() => {
+      const boundsMap = computeAllPaneBounds();
+      if (isElectron()) {
+        (window as any).api?.multiViewDragCancel?.(boundsMap).catch(() => {});
+      }
+    });
+  };
+
+  const handleGridScroll = () => {
+    if (isDraggingPane || viewMode !== "MULTI") return;
+    if (scrollRafRef.current) cancelAnimationFrame(scrollRafRef.current);
+    scrollRafRef.current = requestAnimationFrame(() => {
+      const boundsMap = computeAllPaneBounds();
+      if (isElectron()) {
+        (window as any).api?.multiViewUpdateBounds?.(boundsMap).catch(() => {});
+      }
+    });
+  };
 
   useEffect(()=>{
     if(view!=="browser" || !activeTabId){ setFocusMode(false); setFindOpen(false); return; }
@@ -1041,6 +1316,10 @@ export default function App(){
         e.stopPropagation();
         if(isElectron()) (window as any).api?.toggleFullScreen?.();
         else setFocusMode(prev => !prev);
+      } else if (isEscape && isDraggingPane) {
+        e.preventDefault();
+        e.stopPropagation();
+        handleDragCancel();
       } else if (isEscape && focusMode) {
         e.preventDefault();
         e.stopPropagation();
@@ -1070,7 +1349,7 @@ export default function App(){
     };
     window.addEventListener("keydown", handleKeyDown, true);
     return () => window.removeEventListener("keydown", handleKeyDown, true);
-  },[view, activeTabId, focusMode, collapsedSidebar, tabs, isAnyModalOpen]);
+  },[view, activeTabId, focusMode, collapsedSidebar, tabs, isAnyModalOpen, isDraggingPane]);
 
   async function changeZoom(action:"in"|"out"|"reset"){
     if(!isElectron()) return;
@@ -3016,8 +3295,25 @@ export default function App(){
               })}
               </div>
 
-              {/* Right utility zone: fixed outside the tab scroller — Close Tab, then chevron (right-most). */}
+              {/* Right utility zone: fixed outside the tab scroller — Multi View, Close Tab, then chevron (right-most). */}
               <div className="flex items-center gap-1 pl-2 shrink-0">
+                <button
+                  onClick={() => void toggleMultiView()}
+                  className={`h-7 px-2.5 rounded-input border flex items-center gap-1.5 text-xs font-medium transition-all ${
+                    viewMode === "MULTI"
+                      ? "bg-accent/20 border-accent text-accent shadow-gold-glow font-bold"
+                      : "bg-surface border-border text-text-secondary hover:text-text-primary hover:border-accent/30"
+                  }`}
+                  title={
+                    viewMode === "MULTI"
+                      ? (t.singleViewTooltip || "Kembali ke Tampilan Tunggal (Single View)")
+                      : (t.multiViewTooltip || "Tampilkan semua tab dalam Multi View")
+                  }
+                  aria-label="Multi View"
+                >
+                  <LayoutGrid size={13} className={viewMode === "MULTI" ? "text-accent" : ""} />
+                  <span className="hidden sm:inline">Multi View</span>
+                </button>
                 <button 
                   onClick={()=>{ if(tabs.length>0 && activeTabId) closeTab(activeTabId); }} 
                   className="text-xs text-text-muted hover:text-danger px-2 flex items-center gap-1 shrink-0 whitespace-nowrap"
@@ -3333,6 +3629,7 @@ export default function App(){
                 )}
 
                 {/* Active Browser Placeholder & Interactive Guidance Screen */}
+                {viewMode === "SINGLE" && (
                 <div className="absolute inset-0 flex items-center justify-center p-6 z-10">
                   <div className="text-center max-w-lg w-full flex flex-col items-center">
                     
@@ -3424,6 +3721,171 @@ export default function App(){
 
                   </div>
                 </div>
+                )}
+
+                {/* Multi View Responsive Ordered Grid */}
+                {(viewMode === "MULTI" || transitionState === "ENTERING_MULTI" || transitionState === "EXITING_MULTI") && (
+                  <div
+                    ref={multiGridRef}
+                    onScroll={handleGridScroll}
+                    className="absolute inset-0 overflow-y-auto overflow-x-hidden p-4 z-20"
+                  >
+                    {multiViewOrder.length === 0 ? (
+                      <div className="h-full flex flex-col items-center justify-center text-center p-6">
+                        <div className="w-14 h-14 rounded-2xl bg-surface border border-border flex items-center justify-center text-text-muted mb-3 shadow-card">
+                          <LayoutGrid size={28} />
+                        </div>
+                        <h3 className="text-sm font-bold text-text-primary">Tidak Ada Tab Terbuka</h3>
+                        <p className="text-xs text-text-muted mt-1 max-w-sm">
+                          Buka akun dari bilah samping untuk menampilkan halaman di Multi View.
+                        </p>
+                      </div>
+                    ) : (
+                      <div className="grid grid-cols-[repeat(auto-fill,minmax(280px,1fr))] gap-5 max-w-full pb-8 justify-items-center">
+                        {multiViewOrder.map(tabId => {
+                          const tab = tabs.find(t => t.id === tabId);
+                          if (!tab) return null;
+                          const acc = accounts.find(a => a.id === tab.accountId);
+                          const grp = groups.find(g => g.id === tab.groupId);
+                          const fav = tab.favicon || faviconFor(grp?.url || "");
+                          const isFocused = tab.id === activeTabId;
+                          const isBeingDragged = tab.id === draggedTabId;
+                          const isTarget = tab.id === transitionTargetTabId;
+                          const isExiting = transitionState === "EXITING_MULTI";
+                          const isEntering = transitionState === "ENTERING_MULTI";
+
+                          let cardTransitionClasses = "transition-all duration-200 ease-out";
+                          if (isExiting) {
+                            if (isTarget) {
+                              cardTransitionClasses += " scale-[1.04] opacity-100 z-30 shadow-2xl ring-2 ring-accent";
+                            } else {
+                              cardTransitionClasses += " scale-90 opacity-0 pointer-events-none";
+                            }
+                          } else if (isEntering) {
+                            cardTransitionClasses += " animate-multi-enter";
+                          } else if (isBeingDragged) {
+                            cardTransitionClasses += " opacity-40 scale-[0.98]";
+                          } else {
+                            cardTransitionClasses += " opacity-100";
+                          }
+
+                          return (
+                            <div
+                              key={tab.id}
+                              onDragOver={(e) => handleDragOver(e, tab.id)}
+                              onDrop={handleDrop}
+                              onClick={() => {
+                                if (transitionState !== "MULTI") return;
+                                if (activeTabId !== tab.id) {
+                                  switchTab(tab.id);
+                                }
+                              }}
+                              className={`w-full max-w-[420px] min-w-[260px] flex flex-col rounded-2xl border overflow-hidden shadow-lg select-none ${
+                                isFocused
+                                  ? "border-accent ring-2 ring-accent/30 shadow-gold-glow"
+                                  : "border-border hover:border-accent/40"
+                              } ${cardTransitionClasses}`}
+                            >
+                              {/* Desktop-owned Pane Header (36px, strictly OUTSIDE website bounds) */}
+                              <div
+                                className={`h-9 px-3 flex items-center justify-between gap-2 border-b select-none shrink-0 ${
+                                  isFocused ? "bg-accent/15 border-accent/30 text-text-primary" : "bg-surface/90 border-border text-text-secondary"
+                                }`}
+                              >
+                                {/* Left: Drag Handle, Favicon, Title, Group */}
+                                <div className="flex items-center gap-2 min-w-0 flex-1">
+                                  <button
+                                    draggable
+                                    onDragStart={(e) => handleDragStart(e, tab.id)}
+                                    onDragEnd={() => {
+                                      if (isDraggingPane) handleDragCancel();
+                                    }}
+                                    className="cursor-grab active:cursor-grabbing text-text-muted hover:text-accent p-0.5 rounded shrink-0 focus:outline-none"
+                                    title="Seret untuk mengubah urutan tab (Drag to reorder)"
+                                    aria-label="Seret untuk mengubah urutan tab"
+                                  >
+                                    <GripVertical size={14} />
+                                  </button>
+                                  <img
+                                    src={fav}
+                                    alt=""
+                                    className="w-4 h-4 rounded object-contain shrink-0"
+                                    onError={(e) => { (e.target as HTMLElement).style.display = "none"; }}
+                                  />
+                                  <span className="font-semibold text-xs text-text-primary truncate">
+                                    {acc?.name || tab.title || "Tab"}
+                                  </span>
+                                  {grp?.name && (
+                                    <span className="text-[10px] text-text-muted px-1.5 py-0.5 rounded bg-bg/70 border border-border/60 truncate shrink-0">
+                                      {grp.name}
+                                    </span>
+                                  )}
+                                  {tab.isLoading && (
+                                    <RotateCw size={11} className="animate-spin text-accent shrink-0" />
+                                  )}
+                                </div>
+
+                                {/* Right: Expand to Single, Close Tab */}
+                                <div className="flex items-center gap-1 shrink-0">
+                                  <button
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      expandToSingle(tab.id);
+                                    }}
+                                    className="p-1 rounded-lg text-text-muted hover:text-accent hover:bg-surface transition-colors"
+                                    title={t.expandToSingle || "Perbesar ke Tampilan Penuh (Single View)"}
+                                    aria-label={t.expandToSingle || "Perbesar ke Tampilan Penuh (Single View)"}
+                                  >
+                                    <Maximize2 size={13} />
+                                  </button>
+                                  <button
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      closeTab(tab.id);
+                                    }}
+                                    className="p-1 rounded-lg text-text-muted hover:text-danger hover:bg-surface transition-colors"
+                                    title="Tutup tab"
+                                    aria-label="Tutup tab"
+                                  >
+                                    <X size={13} />
+                                  </button>
+                                </div>
+                              </div>
+
+                              {/* 9:16 Content Area: Native WebContentsView bounds attach strictly here */}
+                              <div
+                                ref={(el) => {
+                                  if (el) paneRefs.current.set(tab.id, el);
+                                  else paneRefs.current.delete(tab.id);
+                                }}
+                                className="w-full aspect-[9/16] bg-bg relative overflow-hidden flex flex-col items-center justify-center"
+                              >
+                                {/* Desktop-owned Lightweight Shell Content (shown during drag, transitions, or sleeping) */}
+                                {(isDraggingPane || transitionState !== "MULTI" || tab.isSleeping) && (
+                                  <div className="absolute inset-0 bg-surface/90 backdrop-blur-sm flex flex-col items-center justify-center p-4 text-center z-10 pointer-events-none">
+                                    <div className="w-12 h-12 rounded-2xl bg-surface-2 border border-border flex items-center justify-center text-text-muted mb-2 shadow-card">
+                                      {fav ? (
+                                        <img src={fav} alt="" className="w-6 h-6 object-contain" onError={(e) => { (e.target as HTMLElement).style.display = "none"; }} />
+                                      ) : (
+                                        <Globe size={24} className="text-accent" />
+                                      )}
+                                    </div>
+                                    <span className="text-xs font-semibold text-text-primary max-w-[200px] truncate">
+                                      {acc?.name || tab.title}
+                                    </span>
+                                    <span className="text-[11px] text-text-muted mt-0.5 max-w-[180px] truncate">
+                                      {isDraggingPane ? "Memindahkan posisi..." : (tab.isSleeping ? "Tab sedang tidur" : (grp?.name || "Memuat tampilan..."))}
+                                    </span>
+                                  </div>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
             </>
           ) : (

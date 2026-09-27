@@ -131,6 +131,7 @@ interface JsonDbStructure {
   accounts: Account[];
   presets: Preset[];
   currentUser?: UserProfile | null;
+  multiViewOrder?: string[];
 }
 
 function escapeRegExp(value:string){ return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"); }
@@ -189,7 +190,8 @@ function validateAndParseDb(raw: string): JsonDbStructure {
     groups: parsed.groups || [],
     accounts: rawAccounts,
     presets: parsed.presets || [],
-    currentUser: parsed.currentUser || null
+    currentUser: parsed.currentUser || null,
+    multiViewOrder: Array.isArray(parsed.multiViewOrder) ? parsed.multiViewOrder.filter((x: any) => typeof x === "string") : []
   };
 }
 
@@ -277,7 +279,7 @@ function ensureJsonDb(): JsonDbStructure {
     createdAt: now + i,
     updatedAt: now + i
   }));
-  const dbJson: JsonDbStructure = { groups, accounts: [] as Account[], presets: [] as Preset[] };
+  const dbJson: JsonDbStructure = { groups, accounts: [] as Account[], presets: [] as Preset[], multiViewOrder: [] };
   try {
     fs.mkdirSync(path.dirname(p), { recursive: true });
     saveJsonDb(dbJson);
@@ -946,7 +948,8 @@ export const store = {
           profile_path: a.profile_path || profilePathFor(pid),
         };
       }),
-      presets: data.presets || []
+      presets: data.presets || [],
+      multiViewOrder: Array.isArray(data.multiViewOrder) ? data.multiViewOrder : []
     };
     saveJsonDb(norm as any);
     return norm;
@@ -989,5 +992,18 @@ export const store = {
     ensureDb();
     const j = ensureJsonDb();
     return evaluateResourceEntitlement(j.groups, j.accounts, j.presets || [], limits);
+  },
+  getMultiViewOrder(): string[] {
+    ensureDb();
+    const j = ensureJsonDb();
+    return Array.isArray(j.multiViewOrder) ? j.multiViewOrder : [];
+  },
+  setMultiViewOrder(order: string[]): boolean {
+    if (!Array.isArray(order)) return false;
+    ensureDb();
+    const j = ensureJsonDb();
+    j.multiViewOrder = order.filter(x => typeof x === "string");
+    saveJsonDb(j as any);
+    return true;
   }
 };

@@ -103,3 +103,27 @@
   height: 1px;
   background: linear-gradient(90deg, transparent, rgba(212,175,55,0.3), transparent);
 }
+
+/* Multi View Enter/Exit Transitions (Compositor-only: transform & opacity) */
+@keyframes multiPaneEnter {
+  0% {
+    opacity: 0;
+    transform: scale(0.92) translate3d(0, 8px, 0);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) translate3d(0, 0, 0);
+  }
+}
+
+.animate-multi-enter {
+  animation: multiPaneEnter 200ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-multi-enter {
+    animation: none !important;
+    transition: none !important;
+  }
+}
+
