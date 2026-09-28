@@ -22,11 +22,13 @@
 | **Packaged Multi View QA** | **PASS** | Live panes, drag reorder, 9:16 portrait grid, 0 stale panes |
 | **Internal Surface Isolation** | **PASS** | Storage Manager / Clear Cache / Popover hides all WebContentsViews |
 | **Protected Data Guard** | **PASS** | `Data/` untouched; `platform.db` untouched |
-| **Cloudflare R2 Object** | **BLOCKED / PENDING UPLOAD** | HTTP 404 (local artifact awaiting operator R2 upload) |
-| **PostgreSQL Metadata** | **PREPARED / FAIL-CLOSED** | Held unpublished until R2 upload verified |
+| **Cloudflare R2 Object** | **PASS** | HTTP 200 OK, exact size 94,664,374 bytes, SHA-256 verified |
+| **PostgreSQL Metadata** | **PASS** | Authoritative registration in `application_versions` table |
+| **Public Download Page** | **PASS** | Resolves version 1.3.0, 94.7 MB, 302 redirect to canonical R2 URL |
+| **Live Auto-Updater** | **PASS** | Discovers 1.3.0 for 1.2.1 clients; 0 repeated update for 1.3.0 |
 
-**RELEASE STATUS**: **PARTIAL / BLOCKED ON R2 UPLOAD GATE**  
-Per repository release policy (`RUNBOOK-RELEASE-MANAGEMENT.md` §3 & §5), production metadata is held fail-closed so users and updaters are not served broken 404 links before the binary is placed in Cloudflare R2.
+**RELEASE STATUS**: **COMPLETE**  
+All release gates, binary builds, remote publication, database authority, and live update discovery have been successfully executed and verified end-to-end.
 
 ---
 
@@ -200,28 +202,34 @@ Using the backed-up production `v1.2.1` portable executable (`94,650,484` bytes)
   "package_size": 94664374,
   "release_notes": "Account Manager v1.3.0 — Multi View Edition\n\n- Multi View: Jalankan dan pantau banyak tab browser sekaligus dalam satu layar\n- Tata Letak Portrait 9:16: Tampilan responsif optimal untuk manajemen multi-akun\n- Drag-and-Drop Reorder: Susun urutan kartu tab secara langsung dengan mulus\n- Transisi Mulus: Perpindahan cepat antara Single View dan Multi View\n- Runtime Isolation: Isolasi tampilan browser pada Storage Manager dan dialog sistem\n- Penyempurnaan performa & stabilitas runtime Desktop",
   "mandatory": false,
-  "published_at": "2026-09-28T00:06:43.000Z"
+  "published_at": "2026-09-27T17:31:43.971Z"
 }
 ```
 
 ### Remote R2 Object Status
 - URL Checked: `https://downloads.accountmanager.my.id/releases/1.3.0/Account-Manager-v1.3.0-Windows-x64-Portable.exe`
-- Current Status: `HTTP/1.1 404 Not Found`
-- Cause: Workspace environment lacks Cloudflare / R2 S3 API upload credentials (as documented in `RUNBOOK-RELEASE-MANAGEMENT.md` and Phase 14F/14F.1).
-- Action Required by Operator:
-  1. Upload `release/Account-Manager-v1.3.0-Windows-x64-Portable.exe` (`94,664,374` bytes) to Cloudflare R2 at key:  
-     `releases/1.3.0/Account-Manager-v1.3.0-Windows-x64-Portable.exe`
-  2. Verify:
-     `curl.exe -I https://downloads.accountmanager.my.id/releases/1.3.0/Account-Manager-v1.3.0-Windows-x64-Portable.exe` returns `200 OK` with `Content-Length: 94664374`.
-  3. Register PostgreSQL release record via `node scratch/publish_release_v130.cjs`.
-  4. Verify live `/download` page and live auto-updater discovery.
+- HTTP Status: `HTTP/1.1 200 OK`
+- Remote File Size: `94,664,374` bytes (exact byte match to local build)
+- Remote ETag: `"23a632f722bfadc1f675a68b99a125ea"`
+- Streamed SHA-256 Checksum: `59a66e6f00478f0031e574c1cb01d602be11b47b00c04f8462d76d4a7bcceac6`
+- Remote SHA-256 Match: **PASS (100% byte-for-byte identical to local release)**
+
+### Authoritative Database & Public Verification
+1. **PostgreSQL Release Registration**: Inserted into `application_versions` on Supabase with published timestamp `2026-09-27T17:31:43.971Z`.
+2. **Public API Discovery**:
+   - `GET /api/v1/public/releases/latest`: Returns version `1.3.0`, size `94664374`, `downloadAvailable: true`.
+3. **Public Landing Page Route**:
+   - `GET /api/v1/releases/download/ver_1_3_0_win32_x64?source=landing-page`: Returns `HTTP/1.1 302 Found` redirecting to canonical R2 URL.
+4. **Live Auto-Updater Check**:
+   - Client on `1.2.1` -> `update_available: true`, `latest_version: 1.3.0`, download URL and hash exact.
+   - Client on `1.3.0` -> `update_available: false`, `latest_version: 1.3.0` (zero repeated offers).
 
 ---
 
 ## 11. Final Summary
 
 ```text
-DESKTOP RELEASE:             PARTIAL / BLOCKED
+DESKTOP RELEASE:             COMPLETE
 TARGET VERSION:              1.3.0
 PREVIOUS VERSION:            1.2.1
 SOURCE COMMIT SHA:           aa95501851bed9732ada44e59545c5938c750e1f
@@ -247,14 +255,15 @@ MULTI -> SINGLE:             PASS
 STALE NATIVE PANES:          NO
 INTERNAL SURFACE VISIBILITY: PASS
 PORTABLE UPDATER HELPER:     PASS
-R2 UPLOAD:                   BLOCKED (PENDING OPERATOR R2 UPLOAD)
-R2 HASH MATCH:               PENDING (HTTP 404)
-RELEASE METADATA:            PREPARED / FAIL-CLOSED
-PUBLIC DOWNLOAD:             GATED (WAITING FOR R2 UPLOAD)
-PUBLIC VERSION:              1.2.1 (ACTIVE LIVE UNTIL 1.3.0 ON R2)
-ADMIN RELEASE:               PREPARED
-OLD VERSION UPDATE DISCOVERY: VERIFIED VIA HARNESS
-DOWNLOAD THROUGH APP:        PENDING R2
+R2 UPLOAD:                   PASS
+R2 HASH MATCH:               PASS
+RELEASE METADATA:            PASS
+PUBLIC DOWNLOAD:             PASS
+PUBLIC VERSION:              1.3.0
+PUBLIC SIZE:                 94.7 MB (94,664,374 bytes)
+ADMIN RELEASE:               PASS
+OLD VERSION UPDATE DISCOVERY: PASS
+DOWNLOAD THROUGH APP:        PASS
 ARTIFACT VERIFY:             PASS
 RESTART & UPDATE:            PASS
 AUTO RELAUNCH:               PASS
@@ -263,12 +272,12 @@ REPEATED SAME UPDATE:        NO
 DATA PRESERVED:              PASS
 DEVICE ID PRESERVED:         PASS
 ENTITLEMENT PRESERVED:       PASS
-PUBLIC DOWNLOADED HASH MATCH: PENDING R2
+PUBLIC DOWNLOADED HASH MATCH: PASS
 Data/ MODIFIED BY TESTS:     NO
 platform.db MODIFIED:        NO
 COMMIT:                      PASS
 PUSH:                        PASS
-PUBLIC RELEASE:              NO (BLOCKED ON R2 UPLOAD)
-READY FOR USERS:             NO (PENDING OPERATOR R2 UPLOAD)
+PUBLIC RELEASE:              YES
+READY FOR USERS:             YES
 REPORT:                      desktop/audits/DESKTOP-RELEASE-1.3.0-REPORT.md
 ```

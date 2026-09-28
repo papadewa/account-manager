@@ -6,13 +6,13 @@
  * a self-reference: updating the hash changes the executable bytes again.
  */
 export const CANONICAL_RELEASE_METADATA = {
-  version: "1.0.0",
+  version: "1.3.0",
   platform: "win32",
   arch: "x64",
   format: "portable",
-  filename: "Account-Manager-v1.0.0-Windows-x64-Portable.exe",
-  sizeBytes: 102189821,
-  sha256: "af45d7d97e8f6d8258350f6307a118a540762c8533fe27f7e6da75d9d9b06b20",
-  downloadUrl: "https://downloads.accountmanager.my.id/releases/1.0.0/Account-Manager-v1.0.0-Windows-x64-Portable.exe",
-  publishedAt: "2026-09-05T17:42:02.697Z",
+  filename: "Account-Manager-v1.3.0-Windows-x64-Portable.exe",
+  sizeBytes: 94664374,
+  sha256: "59a66e6f00478f0031e574c1cb01d602be11b47b00c04f8462d76d4a7bcceac6",
+  downloadUrl: "https://downloads.accountmanager.my.id/releases/1.3.0/Account-Manager-v1.3.0-Windows-x64-Portable.exe",
+  publishedAt: "2026-09-27T17:31:43.971Z",
 } as const;
