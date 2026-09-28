@@ -1,6 +1,8 @@
 import { describe, it, expect } from "vitest";
 import fs from "fs";
 import path from "path";
+import os from "os";
+import { execFileSync } from "child_process";
 
 // Portable spec compliance checks — no runtime Electron required, just code inspection
 describe("Portable Architecture", () => {
@@ -81,6 +83,89 @@ describe("Portable Architecture", () => {
       expect(fs.existsSync(path.join(process.cwd(), "release/win-unpacked/Account Manager.exe"))).toBe(true);
     } else {
       expect(fs.statSync(zipPath).size).toBeGreaterThan(10 * 1024 * 1024); // >10MB
+    }
+  });
+});
+
+describe("Packaged Startup & Dev Module Exclusion", () => {
+  it("package.json explicitly excludes dist-electron dev modules from packaging", () => {
+    const pkg = JSON.parse(fs.readFileSync(path.join(process.cwd(), "package.json"), "utf-8"));
+    const files: string[] = pkg.build?.files ?? [];
+    expect(files).toContain("!dist-electron/desktop/electron/dev/**");
+  });
+
+  it("compiled apiClient.js has no unconditional static dependency on localEntitlementOverride", () => {
+    const apiClientJsPath = path.join(process.cwd(), "dist-electron/desktop/electron/services/apiClient.js");
+    expect(fs.existsSync(apiClientJsPath)).toBe(true);
+    const content = fs.readFileSync(apiClientJsPath, "utf-8");
+    // Must NOT have static import of localEntitlementOverride
+    expect(content).not.toMatch(/^import\s+.*from\s+["'].*localEntitlementOverride.*["']/m);
+  });
+
+  it("packaged simulation: apiClient initializes and evaluates without dev module present", () => {
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "am-pkg-sim-"));
+    try {
+      const distSrc = path.join(process.cwd(), "dist-electron");
+      const target = path.join(tempDir, "dist-electron");
+
+      // Recursively copy dist-electron excluding any dev directory
+      function copyExcludingDev(src: string, dest: string) {
+        const base = path.basename(src);
+        if (base === "dev") return;
+        const stat = fs.statSync(src);
+        if (stat.isDirectory()) {
+          fs.mkdirSync(dest, { recursive: true });
+          for (const item of fs.readdirSync(src)) {
+            copyExcludingDev(path.join(src, item), path.join(dest, item));
+          }
+        } else {
+          fs.copyFileSync(src, dest);
+        }
+      }
+      copyExcludingDev(distSrc, target);
+
+      // Verify dev folder was indeed excluded
+      expect(fs.existsSync(path.join(target, "desktop/electron/dev"))).toBe(false);
+
+      // Package type module and mock electron package
+      fs.writeFileSync(path.join(tempDir, "package.json"), JSON.stringify({ type: "module" }));
+      const electronDir = path.join(tempDir, "node_modules", "electron");
+      fs.mkdirSync(electronDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(electronDir, "package.json"),
+        JSON.stringify({ name: "electron", type: "module", exports: "./index.js" })
+      );
+      fs.writeFileSync(
+        path.join(electronDir, "index.js"),
+        'export const app = { isPackaged: true, getPath: () => "." };\nexport const safeStorage = { isEncryptionAvailable: () => false };\n'
+      );
+
+      // Script that loads apiClient and runs getEffectiveEntitlement()
+      const runnerCode = [
+        'import { apiClient } from "./dist-electron/desktop/electron/services/apiClient.js";',
+        'const eff = apiClient.getEffectiveEntitlement();',
+        'if (!eff || eff.license.plan !== "FREE") process.exit(2);',
+        'process.exit(0);',
+      ].join("\n");
+      const runnerPath = path.join(tempDir, "run-check.js");
+      fs.writeFileSync(runnerPath, runnerCode, "utf-8");
+
+      // Run with node in production environment without opt-in
+      const nodeModules = path.join(process.cwd(), "node_modules");
+      execFileSync(process.execPath, [runnerPath], {
+        cwd: tempDir,
+        encoding: "utf8",
+        env: { ...process.env, NODE_PATH: nodeModules, NODE_ENV: "production", ACCOUNT_MANAGER_DEV_PRO: undefined },
+      });
+
+      // Run with node even if ACCOUNT_MANAGER_DEV_PRO=1 is present (must not crash, must return FREE)
+      execFileSync(process.execPath, [runnerPath], {
+        cwd: tempDir,
+        encoding: "utf8",
+        env: { ...process.env, NODE_PATH: nodeModules, NODE_ENV: "production", ACCOUNT_MANAGER_DEV_PRO: "1" },
+      });
+    } finally {
+      fs.rmSync(tempDir, { recursive: true, force: true });
     }
   });
 });

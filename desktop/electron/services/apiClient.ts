@@ -15,11 +15,62 @@ import {
   ElectronSafeStorageAdapter,
 } from "./deviceIdentityService.js";
 import { AntiRollbackService } from "./antiRollbackService.js";
-import {
-  applyLocalDevProCapability,
-  isLocalDevOptedIn,
-  readLocalDevEntitlementOverride,
+import { createRequire } from "module";
+import type {
+  LocalDevOverrideGate,
+  LocalDevOverride,
 } from "../dev/localEntitlementOverride.js";
+
+type LocalDevOverrideModule = {
+  isLocalDevOptedIn: (env?: NodeJS.ProcessEnv) => boolean;
+  readLocalDevEntitlementOverride: (gate: LocalDevOverrideGate, rootDir?: string) => LocalDevOverride | undefined;
+  applyLocalDevProCapability: (base: EntitlementPayload) => EntitlementPayload;
+};
+
+let cachedLocalDevModule: LocalDevOverrideModule | null | undefined = undefined;
+
+function getLocalDevOverrideModule(): LocalDevOverrideModule | null {
+  if (cachedLocalDevModule !== undefined) {
+    return cachedLocalDevModule;
+  }
+  try {
+    const req = createRequire(import.meta.url);
+    try {
+      cachedLocalDevModule = req("../dev/localEntitlementOverride.js") as LocalDevOverrideModule;
+    } catch {
+      cachedLocalDevModule = req("../../../dist-electron/desktop/electron/dev/localEntitlementOverride.js") as LocalDevOverrideModule;
+    }
+  } catch {
+    cachedLocalDevModule = null;
+  }
+  return cachedLocalDevModule;
+}
+
+function isLocalDevOptedIn(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.ACCOUNT_MANAGER_DEV_PRO === "1";
+}
+
+function readLocalDevEntitlementOverride(
+  gate: LocalDevOverrideGate,
+  rootDir?: string,
+): LocalDevOverride | undefined {
+  if (!gate.devRuntime || !gate.optIn || gate.nodeEnv === "production") {
+    return undefined;
+  }
+  const mod = getLocalDevOverrideModule();
+  if (!mod || typeof mod.readLocalDevEntitlementOverride !== "function") {
+    return undefined;
+  }
+  return mod.readLocalDevEntitlementOverride(gate, rootDir);
+}
+
+function applyLocalDevProCapability(base: EntitlementPayload): EntitlementPayload {
+  const mod = getLocalDevOverrideModule();
+  if (!mod || typeof mod.applyLocalDevProCapability !== "function") {
+    return base;
+  }
+  return mod.applyLocalDevProCapability(base);
+}
 
 let devOverrideNoticeLogged = false;
 

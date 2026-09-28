@@ -48,6 +48,21 @@ Verify:
 - Zero installer artifacts in `release/`.
 - Embedded Ed25519 public key in resources: `e2d06318deebc6827bd485dce5d1c10b91445aaa9c064f8a3e909fbac2a09ef0`.
 
+### Step 2b: Real Packaged Startup Smoke Gate (MANDATORY)
+> [!IMPORTANT]
+> **A green build/test suite alone is NO LONGER SUFFICIENT.**
+> EVERY future Desktop release MUST include real packaged startup smoke testing on the exact generated binary before publication.
+> 
+> **Required Sequence**:
+> 1. Build actual Portable EXE (`npm run dist:portable`).
+> 2. Launch exact generated EXE in an isolated test folder (outside production Data/).
+> 3. Verify main process survives (no early process exit / crash).
+> 4. Verify main window appears and responds.
+> 5. Verify renderer loads completely.
+> 6. Verify zero module loader errors (`ERR_MODULE_NOT_FOUND`, `ERR_REQUIRE_ESM`, dev-module leakage).
+> 7. Verify `app.getVersion()` equals the target release version.
+> 8. Verify basic UI features (Dashboard, Group/Akun, Multi View, Storage Manager, Update UI).
+
 ### Step 3: Cloudflare R2 Upload
 Upload the executable to Cloudflare R2 under canonical object key:
 ```
