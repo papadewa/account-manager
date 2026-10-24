@@ -1,5 +1,5 @@
 # Build and production container for Account Manager (Render deployment)
-FROM node:22-alpine AS node-base
+FROM node:24-alpine AS node-base
 
 # node-gyp otherwise downloads headers during better-sqlite3 installation.
 # The official Node image already includes headers matching its runtime.
