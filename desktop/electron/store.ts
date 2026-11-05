@@ -90,7 +90,7 @@ const DEFAULT_GROUPS = [
 ];
 
 export interface Group { id:string; name:string; url:string; icon?:string; description?:string; sort_order:number; createdAt:number; updatedAt:number; status?:string; accountNameSequence?:number; }
-export interface Account { id:string; groupId:string; name:string; profileId:string; profile_path?:string; notes?:string; icon?:string; status?:string; createdAt:number; updatedAt?:number; lastAccessedAt?:number; lastOpenedAt?:number; }
+export interface Account { id:string; groupId:string; name:string; profileId:string; profile_path?:string; notes?:string; icon?:string; status?:string; createdAt:number; updatedAt?:number; lastAccessedAt?:number; lastOpenedAt?:number; proxyConfig?:any; }
 export interface UserProfile { id:string; name:string; email:string; avatar?:string; provider:"google"|"email"; createdAt:number; lastLoginAt:number; }
 
 export interface PresetItem {

@@ -10,6 +10,19 @@ export interface Group {
   status?: string;
   accountNameSequence?: number;
 }
+export interface AccountProxyConfig {
+  enabled: boolean;
+  countryCode: string; // "DIRECT" | "US" | "SG" | "JP" | "DE" | "GB" | "FR" | "CA" | "ID" | "CUSTOM"
+  countryName?: string;
+  type?: "http" | "https" | "socks5" | "direct";
+  host?: string;
+  port?: number;
+  username?: string;
+  password?: string;
+  lastTestedIp?: string;
+  lastTestedAt?: number;
+}
+
 export interface Account {
   id: string;
   groupId: string;
@@ -23,6 +36,7 @@ export interface Account {
   updatedAt?: number;
   lastAccessedAt?: number; // alias lastOpenedAt
   lastOpenedAt?: number;
+  proxyConfig?: AccountProxyConfig;
 }
 
 export interface PresetItem {
@@ -171,6 +185,10 @@ declare global {
       extensionsOpenPopup?: (installId: string, anchorBounds?: any) => Promise<{ success: boolean }>;
       extensionsClosePopup?: () => Promise<{ success: boolean }>;
       extensionsSelectFolder?: () => Promise<{ canceled: boolean; folderPath?: string }>;
+      // Proxy & VPN
+      proxyGetCountries?: () => Promise<Array<{ code: string; name: string; flag: string }>>;
+      proxyTestCountry?: (countryCode: string) => Promise<{ success: boolean; ip?: string; latency?: number; error?: string }>;
+      proxyGetCurrentIp?: (profileId: string) => Promise<{ ip?: string; country?: string; direct?: boolean; error?: string }>;
     }
   }
 }

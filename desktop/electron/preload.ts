@@ -161,6 +161,10 @@ contextBridge.exposeInMainWorld("api", {
   extensionsOpenPopup: (installId: string, anchorBounds?: any) => ipcRenderer.invoke("extensions:openPopup", installId, anchorBounds),
   extensionsClosePopup: () => ipcRenderer.invoke("extensions:closePopup"),
   extensionsSelectFolder: () => ipcRenderer.invoke("extensions:selectFolder"),
+  // Proxy & VPN
+  proxyGetCountries: () => ipcRenderer.invoke("proxy:getCountries"),
+  proxyTestCountry: (countryCode: string) => ipcRenderer.invoke("proxy:testCountry", countryCode),
+  proxyGetCurrentIp: (profileId: string) => ipcRenderer.invoke("proxy:getCurrentIp", profileId),
   // Feedback & In-App Rating (Phase 15)
   feedbackSubmit: (payload: { rating: number; comment?: string; display_name?: string }) => ipcRenderer.invoke("feedback:submit", payload),
   // Bug Reporter (Phase J) — minimal surface: preview, submit, sanitized error forward

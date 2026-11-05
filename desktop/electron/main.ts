@@ -88,6 +88,7 @@ import { apiClient } from "./services/apiClient.js";
 import { authService } from "./services/authService.js";
 import { PortableUpdateManager, clearPendingUpdateState, decidePendingUpdateOutcome, readHelperLogOutcome, readPendingUpdateState, resolveUpdateAppRoot } from "./services/updaterService.js";
 import { extensionService } from "./services/extensionService.js";
+import { proxyService } from "./services/proxyService.js";
 import { extensionRegistry } from "./extensions/registry.js";
 import { extensionPopupHost } from "./extensions/popupHost.js";
 import { getDesktopEndpoints } from "./config/desktopEndpoints.js";
@@ -1246,6 +1247,13 @@ function setupProfileSession(partition: string) {
   // Lazy per-session load keeps Phase P startup behavior (no startup provisioning cost).
   const profileId = partition.replace(/^persist:account_/, "");
   if (profileId && profileId !== partition) {
+    try {
+      const acc = store.getAccounts().find((a) => a.profileId === profileId);
+      proxyService.applyProxyToSession(ses, acc?.proxyConfig, partition).catch((err: any) => {
+        console.warn(`[proxy] Session proxy routing error for profileId "${profileId}":`, err?.message);
+      });
+    } catch {}
+
     extensionService.provisionSession(ses, profileId).catch((err: any) => {
       console.warn(`[extensions] Session provisioning error for profileId "${profileId}":`, err?.message);
     });
@@ -2972,6 +2980,44 @@ ipcMain.handle("platform:openAccountPortal", async () => {
   const target = `${endpoints.PORTAL}/devices`;
   await shell.openExternal(validateUrl(target));
   return { success: true };
+});
+
+// Proxy & VPN Service IPC
+ipcMain.handle("proxy:getCountries", () => proxyService.getCountries());
+ipcMain.handle("proxy:testCountry", async (_e: any, countryCode: string) => {
+  const result = await proxyService.getWorkingProxy(countryCode, true);
+  if (result) {
+    return { success: true, ip: result.ip, latency: result.latency };
+  }
+  return { success: false, error: "No working proxy found for this country." };
+});
+ipcMain.handle("proxy:getCurrentIp", async (_e: any, profileId: string) => {
+  try {
+    const partition = partitionFor(profileId);
+    const ses = session.fromPartition(partition);
+    const res = await (net as any).fetch("http://api.ipify.org?format=json");
+    if (res.ok) {
+      const data: any = await res.json();
+      return { ip: data?.ip, direct: false };
+    }
+  } catch (err: any) {
+    return { error: err?.message };
+  }
+  return { error: "Failed to query IP" };
+});
+
+// Authenticated Proxy Login Hook
+app.on("login", (event, webContents, _request, authInfo, callback) => {
+  if (authInfo.isProxy) {
+    event.preventDefault();
+    const partition = (webContents?.session as any)?._partition || "";
+    const creds = proxyService.getCredentialsForPartition(partition);
+    if (creds) {
+      callback(creds.username, creds.password);
+    } else {
+      callback("", "");
+    }
+  }
 });
 
 // Feedback & In-App Rating (Phase 15)

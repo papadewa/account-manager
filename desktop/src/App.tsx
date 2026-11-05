@@ -73,6 +73,7 @@ import { PRESET_COLOR_TOKENS, PRESET_COLOR_STYLES, defaultPresetColorFor, isPres
 
 import { FeedbackCard } from "./components/FeedbackCard";
 import { ManageExtensionsModal } from "./components/extensions/ManageExtensionsModal";
+import { AccountProxySelector } from "./components/AccountProxySelector";
 import type { ExtensionRecord } from "./types";
 
 
@@ -2357,6 +2358,24 @@ export default function App(){
               <Settings size={14} />
             </button>
 
+            {/* Active Tab Proxy Indicator */}
+            {(() => {
+              const activeTab = tabs.find(t => t.id === activeTabId);
+              const activeAcc = accounts.find(a => a.id === activeTab?.accountId);
+              if (!activeAcc) return null;
+              return (
+                <div className="flex items-center">
+                  <AccountProxySelector
+                    account={activeAcc}
+                    onUpdate={async (proxyConfig) => {
+                      await store.updateAccount(activeAcc.id, { proxyConfig });
+                      refresh();
+                    }}
+                  />
+                </div>
+              );
+            })()}
+
             {/* Extensions Button & Menu (restored for v1.4.0) */}
             <div className="relative">
               <button
@@ -4128,6 +4147,18 @@ export default function App(){
                                   <div className="text-xs text-text-muted truncate">{g?.name}</div>
                                 </div>
                               </div>
+                              <div className="mt-2.5 flex items-center justify-between gap-1">
+                                <span className="text-[11px] text-text-muted font-medium flex items-center gap-1 font-mono">
+                                  <Globe size={11} className="text-accent" /> Lokasi IP:
+                                </span>
+                                <AccountProxySelector
+                                  account={a}
+                                  onUpdate={async (proxyConfig) => {
+                                    await store.updateAccount(a.id, { proxyConfig });
+                                    refresh();
+                                  }}
+                                />
+                              </div>
                               <button 
                                 onClick={()=>openAccount(a)} 
                                 className="mt-3 w-full h-8 rounded-input bg-accent text-sidebar font-semibold text-sm hover:brightness-110 flex items-center justify-center gap-1.5 transition-all shadow-gold-glow"
@@ -4328,6 +4359,19 @@ export default function App(){
 
                                     <div className="mt-2 text-[11px] text-text-muted font-mono tabular-nums">
                                       Last: {timeAgo(a.lastAccessedAt||a.lastOpenedAt)} {tabForAcc && "• (Tab Open)"}
+                                    </div>
+
+                                    <div className="mt-2.5 flex items-center justify-between gap-1">
+                                      <span className="text-[11px] text-text-muted font-medium flex items-center gap-1 font-mono">
+                                        <Globe size={11} className="text-accent" /> Lokasi IP:
+                                      </span>
+                                      <AccountProxySelector
+                                        account={a}
+                                        onUpdate={async (proxyConfig) => {
+                                          await store.updateAccount(a.id, { proxyConfig });
+                                          refresh();
+                                        }}
+                                      />
                                     </div>
 
                                     <div className="mt-3 grid grid-cols-2 gap-2">
