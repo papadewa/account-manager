@@ -41,7 +41,13 @@ export const AccountProxySelector: React.FC<Props> = ({ account, onUpdate }) => 
 
   const popoverRef = useRef<HTMLDivElement>(null);
 
-  const currentConfig = account.proxyConfig;
+  const [selectedConfig, setSelectedConfig] = useState<AccountProxyConfig | undefined>(account.proxyConfig);
+
+  useEffect(() => {
+    setSelectedConfig(account.proxyConfig);
+  }, [account.proxyConfig]);
+
+  const currentConfig = selectedConfig || account.proxyConfig;
   const currentCode = (currentConfig?.enabled && currentConfig?.countryCode) ? currentConfig.countryCode : "DIRECT";
   const activeCountry = COUNTRIES.find((c) => c.code === currentCode) || COUNTRIES[0];
 
@@ -80,9 +86,15 @@ export const AccountProxySelector: React.FC<Props> = ({ account, onUpdate }) => 
       type: "http",
     };
 
+    setSelectedConfig(newConfig);
     setIsOpen(false);
     setTestResult(null);
-    await onUpdate(newConfig);
+    try {
+      await onUpdate(newConfig);
+    } catch (err: any) {
+      console.error("Gagal menyimpan pilihan proxy:", err);
+      setSelectedConfig(account.proxyConfig);
+    }
   };
 
   const handleSaveCustom = async (e: React.FormEvent) => {
@@ -100,8 +112,14 @@ export const AccountProxySelector: React.FC<Props> = ({ account, onUpdate }) => 
       password: customPass.trim() || undefined,
     };
 
+    setSelectedConfig(newConfig);
     setShowCustomModal(false);
-    await onUpdate(newConfig);
+    try {
+      await onUpdate(newConfig);
+    } catch (err: any) {
+      console.error("Gagal menyimpan custom proxy:", err);
+      setSelectedConfig(account.proxyConfig);
+    }
   };
 
   const handleQuickTest = async (code: string) => {
@@ -135,7 +153,7 @@ export const AccountProxySelector: React.FC<Props> = ({ account, onUpdate }) => 
   };
 
   return (
-    <div className="relative inline-block" ref={popoverRef} onClick={(e) => e.stopPropagation()}>
+    <div className={`relative inline-block ${isOpen ? "z-50" : ""}`} ref={popoverRef} onClick={(e) => e.stopPropagation()}>
       {/* Trigger Button */}
       <button
         type="button"
@@ -157,15 +175,15 @@ export const AccountProxySelector: React.FC<Props> = ({ account, onUpdate }) => 
 
       {/* Dropdown Menu */}
       {isOpen && (
-        <div className="absolute left-0 mt-1.5 w-60 rounded-xl bg-surface/95 backdrop-blur-md border border-accent/30 shadow-2xl z-50 p-2 text-left animate-in fade-in zoom-in-95 duration-100">
+        <div className="absolute right-0 mt-1.5 w-64 rounded-xl bg-surface/95 backdrop-blur-md border border-accent/40 shadow-2xl z-50 p-2 text-left animate-in fade-in zoom-in-95 duration-100">
           <div className="px-2 py-1 text-[10px] font-semibold tracking-wider text-accent uppercase flex items-center justify-between border-b border-border/40 pb-1.5 mb-1">
             <span className="flex items-center gap-1">
-              <Globe size={11} /> Lokasi Server IP
+              <Globe size={11} /> Lokasi Server IP ({COUNTRIES.length} Pilihan)
             </span>
             <span className="text-[9px] font-normal text-text-muted">Auto-Rotate</span>
           </div>
 
-          <div className="max-h-52 overflow-y-auto space-y-0.5 py-1 pr-0.5">
+          <div className="max-h-72 overflow-y-auto space-y-0.5 py-1 pr-1">
             {COUNTRIES.map((c) => {
               const isSelected = c.code === currentCode;
               return (

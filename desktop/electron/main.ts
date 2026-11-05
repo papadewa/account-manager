@@ -2126,7 +2126,7 @@ ipcMain.handle("db:addAccount", (_e:any,a:any)=>{
   profileManager.ensureProfileDir(a.profileId);
   return store.addAccount(a);
 });
-ipcMain.handle("db:updateAccount", (_e:any,id:string,patch:any)=>{
+ipcMain.handle("db:updateAccount", async (_e:any,id:string,patch:any)=>{
   validateId(id);
   if(patch.name) validateAccountName(patch.name);
   if(patch.profileId) {
@@ -2135,9 +2135,19 @@ ipcMain.handle("db:updateAccount", (_e:any,id:string,patch:any)=>{
   }
   if(patch.id && patch.id !== id) throw new Error("ID mismatch");
   if(patch.groupId) validateId(patch.groupId);
-  const allowed = new Set(["name","groupId","group_id","profileId","profile_id","profile_path","notes","icon","status","lastAccessedAt","lastOpenedAt"]);
+  const allowed = new Set(["name","groupId","group_id","profileId","profile_id","profile_path","notes","icon","status","lastAccessedAt","lastOpenedAt","proxyConfig"]);
   for(const k of Object.keys(patch)) if(!allowed.has(k)) throw new Error("Invalid patch key: "+k);
-  return store.updateAccount(id,patch);
+  const updated = store.updateAccount(id,patch);
+  if (patch.proxyConfig && updated.profileId) {
+    try {
+      const partition = partitionFor(updated.profileId);
+      const ses = session.fromPartition(partition);
+      await proxyService.applyProxyToSession(ses, patch.proxyConfig, partition);
+    } catch (err: any) {
+      console.warn(`[proxy] Error live-updating proxy for "${updated.profileId}":`, err?.message);
+    }
+  }
+  return updated;
 });
 ipcMain.handle("db:deleteAccount", async (_e:any,id:string)=>{
   validateId(id);
