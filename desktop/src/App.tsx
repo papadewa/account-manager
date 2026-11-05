@@ -22,6 +22,7 @@ import {
   Pin,
   PinOff,
   Copy,
+  Puzzle,
   ChevronDown,
   ChevronUp,
   ChevronRight,
@@ -57,6 +58,7 @@ import {
   WifiOff,
   Bug,
   LayoutGrid,
+  Settings as SettingsIcon,
   Maximize2
 } from "lucide-react";
 import { reconcileMultiViewOrder, reorderArray, calculatePaneNativeBounds } from "./lib/multiView";
@@ -70,6 +72,8 @@ import { evaluateResourceEntitlement } from "../../shared/api-types";
 import { PRESET_COLOR_TOKENS, PRESET_COLOR_STYLES, defaultPresetColorFor, isPresetColorToken, resolvePresetColor, type PresetColorToken } from "../../shared/presetColor";
 
 import { FeedbackCard } from "./components/FeedbackCard";
+import { ManageExtensionsModal } from "./components/extensions/ManageExtensionsModal";
+import type { ExtensionRecord } from "./types";
 
 
 function api(){ return isElectron() ? (window as any).api : (fallbackStore as any); }
@@ -290,7 +294,8 @@ export default function App(){
       unlimited_accounts: false,
       unlimited_presets: false,
       unlimited_devices: false,
-      extension_management: false,
+      // v1.4.0: Extension management is FREE for all users
+      extension_management: true,
       max_groups: 5,
       max_accounts: 10,
       max_presets: 1,
@@ -299,7 +304,7 @@ export default function App(){
     verified_at: Date.now(),
   };
 
-  const [settingsTab,setSettingsTab] = useState<"general"|"storage"|"privacy"|"backup"|"license"|"about">("general");
+  const [settingsTab,setSettingsTab] = useState<"general"|"storage"|"privacy"|"backup"|"license"|"about"|"extensions">("general");
   const [currentUser, setCurrentUser] = useState<any>(null);
   const [entitlement, setEntitlement] = useState<any>(DEFAULT_FREE_ENTITLEMENT);
   const [isEntitlementResolving, setIsEntitlementResolving] = useState(false);
@@ -311,6 +316,20 @@ export default function App(){
 
   // In-App Rating & Feedback (Phase 15)
   const [showFeedbackCard, setShowFeedbackCard] = useState(false);
+  // Extensions (Phase 12.2, restored for v1.4.0)
+  const [showManageExtensions, setShowManageExtensions] = useState(false);
+  const [showExtensionsMenu, setShowExtensionsMenu] = useState(false);
+  const [installedExtensions, setInstalledExtensions] = useState<ExtensionRecord[]>([]);
+
+  const refreshExtensions = async () => {
+    if (isElectron() && (window as any).api?.extensionsList) {
+      try {
+        const list = await (window as any).api.extensionsList();
+        setInstalledExtensions(list || []);
+      } catch {}
+    }
+  };
+
   // Bug Reporter (Phase J)
   const [showBugReporter, setShowBugReporter] = useState(false);
   const [bugInitialCategory, setBugInitialCategory] = useState<BugCategory>("BUG");
@@ -683,6 +702,8 @@ export default function App(){
   };
 
   useEffect(() => {
+    // Extensions (restored for v1.4.0): preload installed list.
+    refreshExtensions();
     // Phase J: narrow renderer error hooks (sanitized, bounded, memory-only).
     installRendererErrorHooks();
   }, []);
@@ -701,6 +722,12 @@ export default function App(){
     showBulkAddToPreset ||
     bulkResultModal ||
     groupToDelete ||
+    showManageExtensions ||
+    // Extensions dropdown: native WebContentsView paints above ALL renderer DOM
+    // (no CSS z-index can overlay it), so the browser view must be hidden
+    // while the dropdown is open. The placeholder is suppressed separately
+    // so only a plain dark background shows behind the dropdown.
+    showExtensionsMenu ||
     // Update popover: native WebContentsView paints above ALL renderer DOM
     // (no CSS z-index can overlay it), so the popover must hide browser
     // views via the existing bounds-sync effect while open.
@@ -1838,6 +1865,8 @@ export default function App(){
     setShowA(false);
     setShowSet(false);
     setShowCreatePreset(false);
+    setShowManageExtensions(false);
+    setShowExtensionsMenu(false);
     setBulkResultModal(null);
     setGroupToDelete(null);
 
@@ -2327,6 +2356,98 @@ export default function App(){
             >
               <Settings size={14} />
             </button>
+
+            {/* Extensions Button & Menu (restored for v1.4.0) */}
+            <div className="relative">
+              <button
+                onClick={() => {
+                  setShowExtensionsMenu(!showExtensionsMenu);
+                  refreshExtensions();
+                }}
+                title="Extensions"
+                className={`w-7 h-7 rounded-md bg-surface border flex items-center justify-center transition-colors ${
+                  showExtensionsMenu
+                    ? "bg-accent/20 border-accent/40 text-accent"
+                    : "border-border text-text-muted hover:text-text-primary hover:border-accent/30"
+                }`}
+              >
+                <Puzzle size={14} />
+              </button>
+
+              {showExtensionsMenu && (
+                <div
+                  className="absolute right-0 top-9 w-64 rounded-xl bg-surface border border-border shadow-card p-2 z-50 animate-slide-up text-left"
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  <div className="px-2 py-1.5 text-xs font-semibold text-text-primary flex items-center justify-between border-b border-border/50 pb-2">
+                    <span className="flex items-center gap-1.5">
+                      <Puzzle size={14} className="text-accent" /> Extensions
+                    </span>
+                    <span className="text-[10px] uppercase font-mono px-1.5 py-0.2 rounded bg-accent/15 text-accent font-medium">
+                      Global
+                    </span>
+                  </div>
+
+                  <div className="py-1 max-h-56 overflow-y-auto space-y-1">
+                    {installedExtensions.filter((e) => e.enabled).length === 0 ? (
+                      <div className="p-3 text-center text-xs text-text-muted">
+                        No extensions enabled
+                      </div>
+                    ) : (
+                      installedExtensions
+                        .filter((e) => e.enabled)
+                        .map((ext) => (
+                          <button
+                            key={ext.installId}
+                            onClick={async (e) => {
+                              setShowExtensionsMenu(false);
+                              if (ext.action?.defaultPopup && isElectron()) {
+                                const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+                                await (window as any).api.extensionsOpenPopup(ext.installId, {
+                                  x: Math.round(rect.left),
+                                  y: Math.round(rect.top),
+                                  width: Math.round(rect.width),
+                                  height: Math.round(rect.height),
+                                });
+                              } else {
+                                setShowManageExtensions(true);
+                              }
+                            }}
+                            className="w-full text-left p-2 rounded-lg hover:bg-surface-2 transition-colors flex items-center justify-between gap-2 text-xs"
+                          >
+                            <div className="min-w-0 flex-1">
+                              <div className="font-medium text-text-primary truncate">{ext.name}</div>
+                              <div className="text-[10px] text-text-muted font-mono">v{ext.version}</div>
+                            </div>
+                            {ext.action?.defaultPopup && (
+                              <span className="text-[10px] px-1.5 py-0.5 rounded bg-accent/20 text-accent font-medium shrink-0">
+                                Popup
+                              </span>
+                            )}
+                          </button>
+                        ))
+                    )}
+                  </div>
+
+                  <div className="border-t border-border/50 pt-1.5 mt-1">
+                    <button
+                      onClick={() => {
+                        setShowExtensionsMenu(false);
+                        setShowManageExtensions(true);
+                      }}
+                      className="w-full py-1.5 px-2 rounded-lg text-xs text-accent hover:bg-accent/10 font-medium flex items-center justify-between gap-1.5 transition-colors"
+                    >
+                      <span className="flex items-center gap-1.5">
+                        <SettingsIcon size={12} /> Manage Extensions
+                      </span>
+                      <span className="text-[9px] px-1.5 py-0.2 rounded bg-accent/20 text-accent font-bold border border-accent/30">
+                        ID
+                      </span>
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
 
             {currentUser ? (
               <div className="relative">
@@ -3629,7 +3750,9 @@ export default function App(){
                 )}
 
                 {/* Active Browser Placeholder & Interactive Guidance Screen */}
-                {viewMode === "SINGLE" && (
+                {/* Suppressed when showExtensionsMenu is true so the dropdown */}
+                {/* can float over a plain dark background without the placeholder */}
+                {viewMode === "SINGLE" && !showExtensionsMenu && (
                 <div className="absolute inset-0 flex items-center justify-center p-6 z-10">
                   <div className="text-center max-w-lg w-full flex flex-col items-center">
                     
@@ -4621,6 +4744,9 @@ export default function App(){
                 <button onClick={()=>{ setSettingsTab("license"); loadLicenseInfo(); }} className={`w-full text-left px-3 py-2 rounded-xl text-xs font-semibold transition-colors flex items-center gap-2 ${settingsTab==="license"?"bg-surface border border-accent/30 text-accent":"text-text-muted hover:bg-surface hover:text-text-primary"}`}>
                   <ShieldCheck size={14} /> {t.licenseTab || "LISENSI"}
                 </button>
+                <button onClick={()=>{ setSettingsTab("extensions"); refreshExtensions(); }} className={`w-full text-left px-3 py-2 rounded-xl text-xs font-semibold transition-colors flex items-center gap-2 ${settingsTab==="extensions"?"bg-surface border border-accent/30 text-accent":"text-text-muted hover:bg-surface hover:text-text-primary"}`}>
+                  <Puzzle size={14} /> {t.extensionsTab || "EKSTENSI"}
+                </button>
                 <button onClick={()=>setSettingsTab("about")} className={`w-full text-left px-3 py-2 rounded-xl text-xs font-semibold transition-colors flex items-center gap-2 ${settingsTab==="about"?"bg-surface border border-accent/30 text-accent":"text-text-muted hover:bg-surface hover:text-text-primary"}`}>
                   <Info size={14} /> {t.aboutTab}
                 </button>
@@ -5109,6 +5235,121 @@ export default function App(){
                       * Sistem lisensi bersifat server-authoritative. Seluruh data grup, akun, dan profil browser lokal tetap tersimpan aman di komputer Anda tanpa terhapus saat lisensi kedaluwarsa.
                     </div>
                     </>)}
+                  </div>
+                )}
+
+                {settingsTab==="extensions" && (
+                  <div className="space-y-4">
+                    <div className="flex items-center justify-between pb-3 border-b border-border">
+                      <div>
+                        <div className="font-semibold text-text-primary text-sm flex items-center gap-2">
+                          <Puzzle size={16} className="text-accent" />
+                          <span>{t.extensions || "Ekstensi Browser"}</span>
+                          <span className="px-1.5 py-0.2 rounded-full text-[10px] font-bold bg-accent/20 text-accent border border-accent/40">
+                            FREE
+                          </span>
+                        </div>
+                        <div className="text-xs text-text-muted mt-0.5">
+                          {t.extensionsDesc || "Kelola ekstensi Chrome yang terpasang secara global untuk semua profil akun."}
+                        </div>
+                      </div>
+                      <button
+                        onClick={() => {
+                          setShowSet(false);
+                          setShowManageExtensions(true);
+                        }}
+                        className="h-8 px-3 rounded-input font-semibold text-xs flex items-center gap-1.5 bg-accent text-sidebar shadow-gold-glow hover:brightness-110 transition-all"
+                      >
+                        <Plus size={13} /> Pasang Ekstensi
+                      </button>
+                    </div>
+
+                    {/* Stats summary */}
+                    <div className="grid grid-cols-2 gap-3">
+                      <div className="p-3 rounded-xl bg-surface border border-border">
+                        <div className="text-xs text-text-muted">Total Terpasang</div>
+                        <div className="text-lg font-bold text-text-primary mt-0.5">{installedExtensions.length}</div>
+                      </div>
+                      <div className="p-3 rounded-xl bg-surface border border-border">
+                        <div className="text-xs text-text-muted">Ekstensi Aktif</div>
+                        <div className="text-lg font-bold text-accent mt-0.5">
+                          {installedExtensions.filter((e) => e.enabled).length}
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Extension List */}
+                    <div className="space-y-2">
+                      <div className="text-xs font-semibold text-text-primary">Daftar Ekstensi</div>
+                      {installedExtensions.length === 0 ? (
+                        <div className="p-6 rounded-xl bg-surface/50 border border-border border-dashed text-center space-y-2">
+                          <Puzzle size={24} className="mx-auto text-text-muted opacity-40" />
+                          <div className="text-xs font-medium text-text-secondary">Belum ada ekstensi yang terpasang</div>
+                          <div className="text-[11px] text-text-muted max-w-sm mx-auto">
+                            Anda dapat mengimpor folder ekstensi Chrome (unpacked) untuk digunakan di semua profil akun Anda secara terisolasi.
+                          </div>
+                          <button
+                            onClick={() => {
+                              setShowSet(false);
+                              setShowManageExtensions(true);
+                            }}
+                            className="mt-2 h-8 px-3 rounded-input bg-surface border border-accent/40 text-accent font-semibold text-xs inline-flex items-center gap-1.5 hover:bg-accent/10"
+                          >
+                            <Plus size={12} /> Buka Pengelola Ekstensi
+                          </button>
+                        </div>
+                      ) : (
+                        <div className="space-y-2 max-h-60 overflow-y-auto pr-1">
+                          {installedExtensions.map((ext) => (
+                            <div
+                              key={ext.installId}
+                              className="p-3 rounded-xl bg-surface border border-border flex items-center justify-between gap-3 text-xs"
+                            >
+                              <div className="min-w-0 flex-1">
+                                <div className="font-semibold text-text-primary flex items-center gap-2">
+                                  <span className="truncate">{ext.name}</span>
+                                  <span className="text-[10px] font-mono px-1.5 py-0.2 rounded bg-surface-2 text-text-muted">
+                                    v{ext.version}
+                                  </span>
+                                  <span className="text-[10px] font-mono px-1.5 py-0.2 rounded bg-surface-2 text-text-muted">
+                                    MV{ext.manifestVersion}
+                                  </span>
+                                  {ext.compatibilityStatus !== "COMPATIBLE" && (
+                                    <span className="text-[10px] font-mono px-1.5 py-0.2 rounded bg-accent/20 text-accent">
+                                      {ext.compatibilityStatus === "PARTIAL" ? "Partial" : "Unsupported"}
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="text-[11px] text-text-muted truncate mt-0.5">
+                                  {ext.description || "Tanpa deskripsi"}
+                                </div>
+                              </div>
+                              <div className="flex items-center gap-2 shrink-0">
+                                <span
+                                  className={`px-2 py-0.5 rounded-full text-[10px] font-medium ${
+                                    ext.enabled
+                                      ? "bg-emerald-500/10 text-emerald-400 border border-emerald-500/20"
+                                      : "bg-surface-2 text-text-muted border border-border"
+                                  }`}
+                                >
+                                  {ext.enabled ? "Aktif" : "Nonaktif"}
+                                </span>
+                              </div>
+                            </div>
+                          ))}
+
+                          <button
+                            onClick={() => {
+                              setShowSet(false);
+                              setShowManageExtensions(true);
+                            }}
+                            className="w-full py-2 rounded-xl bg-surface border border-accent/30 text-accent font-semibold text-xs hover:bg-accent/10 transition-colors flex items-center justify-center gap-1.5 mt-2"
+                          >
+                            <Puzzle size={13} /> Kelola Seluruh Ekstensi (Tambah / Hapus / Update)
+                          </button>
+                        </div>
+                      )}
+                    </div>
                   </div>
                 )}
 
@@ -5753,6 +5994,14 @@ export default function App(){
       )}
 
       {/* 8. Floating Feedback & Rating Toast / Mini Card on Dashboard (Phase 15) */}
+      {/* Manage Extensions Modal (Phase 12.2, restored for v1.4.0) */}
+      <ManageExtensionsModal
+        isOpen={showManageExtensions}
+        onClose={() => setShowManageExtensions(false)}
+        onExtensionsChanged={refreshExtensions}
+        isPro={isPro}
+      />
+
       {view === "dashboard" && showFeedbackCard && (
         <FeedbackCard
           onClose={() => {

@@ -87,6 +87,9 @@ import { profileManager, partitionFor } from "./browser/profileManager.js";
 import { apiClient } from "./services/apiClient.js";
 import { authService } from "./services/authService.js";
 import { PortableUpdateManager, clearPendingUpdateState, decidePendingUpdateOutcome, readHelperLogOutcome, readPendingUpdateState, resolveUpdateAppRoot } from "./services/updaterService.js";
+import { extensionService } from "./services/extensionService.js";
+import { extensionRegistry } from "./extensions/registry.js";
+import { extensionPopupHost } from "./extensions/popupHost.js";
 import { getDesktopEndpoints } from "./config/desktopEndpoints.js";
 import {
   buildDiagnosticsSnapshot,
@@ -1098,6 +1101,9 @@ function showTab(tabId:string, bounds?:any){
   }
 
   activeTabId=tabId;
+  if (entry.state.profileId) {
+    extensionPopupHost.onActiveAccountChanged(entry.state.profileId);
+  }
   try{
     if(!mainWindow.contentView.children.includes(entry.view)){
       mainWindow.contentView.addChildView(entry.view);
@@ -1236,7 +1242,14 @@ function setupProfileSession(partition: string) {
   }
   handleDownloadForSession(ses);
 
-  // Phase P: extension provisioning removed (no per-session loadExtension cost).
+  // Phase 12.2 (restored for v1.4.0): Canonical Session Extension Provisioning Hook.
+  // Lazy per-session load keeps Phase P startup behavior (no startup provisioning cost).
+  const profileId = partition.replace(/^persist:account_/, "");
+  if (profileId && profileId !== partition) {
+    extensionService.provisionSession(ses, profileId).catch((err: any) => {
+      console.warn(`[extensions] Session provisioning error for profileId "${profileId}":`, err?.message);
+    });
+  }
   return ses;
 }
 
@@ -1846,6 +1859,11 @@ function closeTab(tabId:string){
   const entry=tabs.get(tabId);
   if(!entry) return { success:false };
 
+  // Close extension popup when the account tab goes away (restored for v1.4.0)
+  if(activeTabId===tabId){
+    extensionPopupHost.closePopup();
+  }
+
   // Multi View cleanup: remove from runtime order, bounds, and pre-multi tracking
   multiViewOrder = multiViewOrder.filter(id => id !== tabId);
   store.setMultiViewOrder(multiViewOrder);
@@ -2135,11 +2153,170 @@ ipcMain.handle("db:profilePath", (_e:any,pid:string)=> { validateProfileId(pid);
 ipcMain.handle("db:validateProfileIsolation", ()=> store.validateProfileIsolation());
 ipcMain.handle("db:getProfileConflicts", ()=> store.getProfileConflicts());
 
-// Phase P: extension support removed (OPTIONAL_SELF_CONTAINED audit).
-// The extension-only IPC surface, cookie bridge, and popup host
-// (chrome-extension scheme callers) are gone. Generic website popups
-// (OAuth via system browser, window.open flows) are handled elsewhere
-// and are untouched.
+// Extensions (Phase 12.2, restored for v1.4.0 — Extension management is FREE for all users)
+ipcMain.handle("extensions:list", () => extensionRegistry.list());
+ipcMain.handle("extensions:inspectFolder", (_e: any, folderPath: string) => {
+  return extensionService.inspectFolder(folderPath);
+});
+ipcMain.handle("extensions:confirmInstall", (_e: any, stagingId: string, globalConfirmed: boolean) => {
+  return extensionService.confirmInstall(stagingId, globalConfirmed);
+});
+ipcMain.handle("extensions:toggleEnable", async (_e: any, installId: string, enabled: boolean) => {
+  if (enabled) {
+    return await extensionService.enableExtension(installId);
+  } else {
+    return await extensionService.disableExtension(installId);
+  }
+});
+ipcMain.handle("extensions:remove", async (_e: any, installId: string) => {
+  return await extensionService.removeExtension(installId);
+});
+ipcMain.handle("extensions:updateManual", async (_e: any, installId: string, folderPath: string, allowDowngrade?: boolean) => {
+  return await extensionService.manualUpdateExtension(installId, folderPath, allowDowngrade);
+});
+ipcMain.handle("extensions:openPopup", async (_e: any, installId: string, anchorBounds?: any) => {
+  const record = extensionRegistry.get(installId);
+  if (!record) throw new Error("Extension not found");
+  if (!record.action?.defaultPopup) throw new Error("Extension does not declare a default_popup");
+
+  const activeTab = getActiveTab();
+  if (!activeTab || !activeTab.profileId) {
+    throw new Error("No active account tab found to anchor extension popup");
+  }
+
+  // If extension is not yet loaded into active session, provision now
+  if (!record.extensionId) {
+    const partition = partitionFor(activeTab.profileId);
+    const ses = session.fromPartition(partition);
+    await extensionService.provisionSession(ses, activeTab.profileId);
+    const updated = extensionRegistry.get(installId);
+    if (updated?.extensionId) {
+      record.extensionId = updated.extensionId;
+    }
+  }
+
+  if (!record.extensionId) {
+    throw new Error("Extension could not be loaded into active session");
+  }
+
+  extensionPopupHost.openPopup({
+    extensionId: record.extensionId,
+    popupPath: record.action.defaultPopup,
+    activeProfileId: activeTab.profileId,
+    anchorBounds,
+    parentWindow: mainWindow || undefined,
+  });
+  return { success: true };
+});
+ipcMain.handle("extensions:closePopup", async () => {
+  extensionPopupHost.closePopup();
+  return { success: true };
+});
+ipcMain.handle("extensions:selectFolder", async () => {
+  if (!mainWindow) throw new Error("No window");
+  const { canceled, filePaths } = await dialog.showOpenDialog(mainWindow, {
+    title: "Select Unpacked Extension Directory",
+    properties: ["openDirectory"],
+  });
+  if (canceled || !filePaths[0]) return { canceled: true };
+  return { canceled: false, folderPath: filePaths[0] };
+});
+
+// Extension Cookies Bridge IPC handlers (bridges popup chrome.cookies to active partition session.cookies)
+ipcMain.handle("extensions:cookies:get", async (event: any, details: any) => {
+  try {
+    const callerUrl = event.sender.getURL();
+    if (!callerUrl.startsWith("chrome-extension://")) {
+      throw new Error("Unauthorized cookie access: caller is not an extension page");
+    }
+    const filter: any = {};
+    if (details && typeof details === "object") {
+      if (typeof details.url === "string" && details.url.trim()) filter.url = details.url.trim();
+      if (typeof details.name === "string") filter.name = details.name;
+      if (typeof details.domain === "string") filter.domain = details.domain;
+      if (typeof details.path === "string") filter.path = details.path;
+    }
+    const cookies = await event.sender.session.cookies.get(filter);
+    const cookie = cookies && cookies.length > 0 ? cookies[0] : null;
+    return cookie ? { ...cookie, storeId: details?.storeId || "0" } : null;
+  } catch (err: any) {
+    console.warn("[IPC:extensions:cookies:get] error:", err?.message);
+    return null;
+  }
+});
+
+ipcMain.handle("extensions:cookies:getAll", async (event: any, details: any) => {
+  try {
+    const callerUrl = event.sender.getURL();
+    if (!callerUrl.startsWith("chrome-extension://")) {
+      throw new Error("Unauthorized cookie access: caller is not an extension page");
+    }
+    const filter: any = {};
+    if (details && typeof details === "object") {
+      if (typeof details.url === "string" && details.url.trim()) filter.url = details.url.trim();
+      if (typeof details.name === "string") filter.name = details.name;
+      if (typeof details.domain === "string") filter.domain = details.domain;
+      if (typeof details.path === "string") filter.path = details.path;
+      if (typeof details.secure === "boolean") filter.secure = details.secure;
+      if (typeof details.session === "boolean") filter.session = details.session;
+    }
+    const cookies = await event.sender.session.cookies.get(filter);
+    const storeId = details?.storeId || "0";
+    return (cookies || []).map((c: any) => ({ ...c, storeId }));
+  } catch (err: any) {
+    console.warn("[IPC:extensions:cookies:getAll] error:", err?.message);
+    return [];
+  }
+});
+
+ipcMain.handle("extensions:cookies:set", async (event: any, details: any) => {
+  try {
+    const callerUrl = event.sender.getURL();
+    if (!callerUrl.startsWith("chrome-extension://")) {
+      throw new Error("Unauthorized cookie access: caller is not an extension page");
+    }
+    if (!details || typeof details !== "object" || !details.url) {
+      throw new Error("Invalid cookie details: 'url' is required");
+    }
+    const { storeId, ...cookieData } = details;
+    await event.sender.session.cookies.set(cookieData);
+    const cookies = await event.sender.session.cookies.get({
+      url: details.url,
+      name: details.name,
+    });
+    const saved = cookies && cookies.length > 0 ? cookies[0] : null;
+    return saved ? { ...saved, storeId: storeId || "0" } : null;
+  } catch (err: any) {
+    console.warn("[IPC:extensions:cookies:set] error:", err?.message);
+    return null;
+  }
+});
+
+ipcMain.handle("extensions:cookies:remove", async (event: any, details: any) => {
+  try {
+    const callerUrl = event.sender.getURL();
+    if (!callerUrl.startsWith("chrome-extension://")) {
+      throw new Error("Unauthorized cookie access: caller is not an extension page");
+    }
+    if (!details || typeof details !== "object" || !details.url || !details.name) {
+      throw new Error("Invalid cookie details: 'url' and 'name' are required");
+    }
+    await event.sender.session.cookies.remove(details.url, details.name);
+    return {
+      url: details.url,
+      name: details.name,
+      storeId: details.storeId || "0",
+    };
+  } catch (err: any) {
+    console.warn("[IPC:extensions:cookies:remove] error:", err?.message);
+    return null;
+  }
+});
+
+ipcMain.handle("extensions:cookies:getAllCookieStores", async (_event: any) => {
+  return [{ id: "0", tabIds: [] }];
+});
+
 
 
 // Settings

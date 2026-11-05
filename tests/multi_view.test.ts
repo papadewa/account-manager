@@ -516,11 +516,14 @@ describe("PART AJ — MULTI VIEW COMPREHENSIVE TESTS (1 to 74)", () => {
       expect(st).toContain("flushWorkspaceSave(): boolean");
     });
 
-    it("66. extension code not reintroduced", () => {
+    it("66. extension provisioning stays lazy, delegated and guarded (v1.4.0)", () => {
       const src = mainSrc();
+      // main never loads extensions directly — provisioning is per-session via the service.
       expect(src).not.toContain("ses.loadExtension");
       expect(src).not.toContain("session.defaultSession.loadExtension");
-      expect(src).not.toContain("chrome-extension://");
+      expect(src).toContain("extensionService.provisionSession");
+      // chrome-extension:// URLs appear only inside the guarded cookie bridge.
+      expect(src).toContain('startsWith("chrome-extension://")');
     });
   });
 

@@ -112,6 +112,7 @@ function copyAssetsDirect() {
     const copies = [
       ["desktop/electron/preload.cjs", "dist-electron/desktop/electron/preload.cjs"],
       ["desktop/electron/tabPreload.cjs", "dist-electron/desktop/electron/tabPreload.cjs"],
+      ["desktop/electron/extensionPopupPreload.cjs", "dist-electron/desktop/electron/extensionPopupPreload.cjs"],
       ["desktop/build/icon.ico", "dist-electron/desktop/electron/icon.ico"],
       ["desktop/build/icon.png", "dist-electron/desktop/electron/icon.png"],
     ];

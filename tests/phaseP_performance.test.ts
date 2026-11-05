@@ -13,24 +13,27 @@ vi.mock("electron", () => ({
 const read = (relativePath: string) => fs.readFileSync(path.join(process.cwd(), relativePath), "utf8");
 const exists = (relativePath: string) => fs.existsSync(path.join(process.cwd(), relativePath));
 
-describe("Phase P — extension removal proof", () => {
-  it("main process has no extension runtime references", () => {
+describe("Phase P — extension provisioning stays lazy (restored for v1.4.0)", () => {
+  // v1.4.0 reverses the Phase P removal decision: the extension system is restored.
+  // The Phase P performance contract still holds in modified form: provisioning is
+  // per-session and lazy — never at app startup.
+  it("main process wires the extension runtime through the service (lazy per-session)", () => {
     const main = read("desktop/electron/main.ts");
     for (const token of [
       "extensionService",
       "extensionRegistry",
       "extensionPopupHost",
-      "provisionSession",
+      "extensionService.provisionSession",
       'handle("extensions:',
-      "chrome-extension://",
-      "checkExtensionProEntitlement",
-      "setActiveProfileIdsProvider",
+      "extensions:cookies:",
     ]) {
-      expect(main).not.toContain(token);
+      expect(main).toContain(token);
     }
+    // No direct loadExtension in main — provisioning is delegated per session.
+    expect(main).not.toContain("loadExtension");
   });
 
-  it("extension-only modules are deleted", () => {
+  it("extension modules are present again", () => {
     for (const f of [
       "desktop/electron/services/extensionService.ts",
       "desktop/electron/extensions/registry.ts",
@@ -40,17 +43,17 @@ describe("Phase P — extension removal proof", () => {
       "desktop/electron/extensionPopupPreload.cjs",
       "desktop/src/components/extensions/ManageExtensionsModal.tsx",
     ]) {
-      expect(exists(f)).toBe(false);
+      expect(exists(f)).toBe(true);
     }
   });
 
-  it("preload bridges expose no extension channels", () => {
+  it("preload bridges expose extension channels", () => {
     for (const f of ["desktop/electron/preload.ts", "desktop/electron/preload.cjs"]) {
-      expect(read(f)).not.toContain('invoke("extensions:');
+      expect(read(f)).toContain('invoke("extensions:');
     }
   });
 
-  it("renderer has no extension UI or API usage", () => {
+  it("renderer exposes the extension UI and API usage", () => {
     const app = read("desktop/src/App.tsx");
     for (const token of [
       "ManageExtensionsModal",
@@ -59,7 +62,7 @@ describe("Phase P — extension removal proof", () => {
       "showManageExtensions",
       "installedExtensions",
     ]) {
-      expect(app).not.toContain(token);
+      expect(app).toContain(token);
     }
   });
 

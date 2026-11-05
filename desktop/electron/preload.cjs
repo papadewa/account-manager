@@ -145,6 +145,16 @@ contextBridge.exposeInMainWorld("api", {
   bulkArchiveGroups: (groupIds) => ipcRenderer.invoke("bulk:archiveGroups", groupIds),
   bulkClearSessions: (accountIds) => ipcRenderer.invoke("bulk:clearSessions", accountIds),
   bulkDeleteProfiles: (profileIds) => ipcRenderer.invoke("bulk:deleteProfiles", profileIds),
+  // Extensions (Phase 12.2, restored for v1.4.0)
+  extensionsList: () => ipcRenderer.invoke("extensions:list"),
+  extensionsInspectFolder: (folderPath) => ipcRenderer.invoke("extensions:inspectFolder", folderPath),
+  extensionsConfirmInstall: (stagingId, globalConfirmed) => ipcRenderer.invoke("extensions:confirmInstall", stagingId, globalConfirmed),
+  extensionsToggleEnable: (installId, enabled) => ipcRenderer.invoke("extensions:toggleEnable", installId, enabled),
+  extensionsRemove: (installId) => ipcRenderer.invoke("extensions:remove", installId),
+  extensionsUpdateManual: (installId, folderPath, allowDowngrade) => ipcRenderer.invoke("extensions:updateManual", installId, folderPath, allowDowngrade),
+  extensionsOpenPopup: (installId, anchorBounds) => ipcRenderer.invoke("extensions:openPopup", installId, anchorBounds),
+  extensionsClosePopup: () => ipcRenderer.invoke("extensions:closePopup"),
+  extensionsSelectFolder: () => ipcRenderer.invoke("extensions:selectFolder"),
   // Feedback & In-App Rating (Phase 15)
   feedbackSubmit: (payload) => ipcRenderer.invoke("feedback:submit", payload),
   // Bug Reporter (Phase J) — minimal surface: preview, submit, sanitized error forward

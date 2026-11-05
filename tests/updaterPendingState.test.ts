@@ -115,7 +115,9 @@ describe("pending update state + boot reconcile decisions", () => {
 describe("staged adoption re-verifies before use", () => {
   it("adopts intact payloads and rejects bad/partial ones", async () => {
     const mgr = new PortableUpdateManager(fakeApp() as never);
-    const stage = fs.mkdtempSync(path.join(os.tmpdir(), "account-manager-updates", `${Date.now()}-adopt1`));
+    const updatesRoot = path.join(os.tmpdir(), "account-manager-updates");
+    fs.mkdirSync(updatesRoot, { recursive: true });
+    const stage = fs.mkdtempSync(path.join(updatesRoot, `${Date.now()}-adopt1`));
     const file = path.join(stage, "update-package.exe");
     const bytes = crypto.randomBytes(2048);
     fs.writeFileSync(file, bytes);

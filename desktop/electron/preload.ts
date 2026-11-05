@@ -151,6 +151,16 @@ contextBridge.exposeInMainWorld("api", {
   bulkArchiveGroups: (groupIds: string[]) => ipcRenderer.invoke("bulk:archiveGroups", groupIds),
   bulkClearSessions: (accountIds: string[]) => ipcRenderer.invoke("bulk:clearSessions", accountIds),
   bulkDeleteProfiles: (profileIds: string[]) => ipcRenderer.invoke("bulk:deleteProfiles", profileIds),
+  // Extensions (Phase 12.2, restored for v1.4.0)
+  extensionsList: () => ipcRenderer.invoke("extensions:list"),
+  extensionsInspectFolder: (folderPath: string) => ipcRenderer.invoke("extensions:inspectFolder", folderPath),
+  extensionsConfirmInstall: (stagingId: string, globalConfirmed: boolean) => ipcRenderer.invoke("extensions:confirmInstall", stagingId, globalConfirmed),
+  extensionsToggleEnable: (installId: string, enabled: boolean) => ipcRenderer.invoke("extensions:toggleEnable", installId, enabled),
+  extensionsRemove: (installId: string) => ipcRenderer.invoke("extensions:remove", installId),
+  extensionsUpdateManual: (installId: string, folderPath: string, allowDowngrade?: boolean) => ipcRenderer.invoke("extensions:updateManual", installId, folderPath, allowDowngrade),
+  extensionsOpenPopup: (installId: string, anchorBounds?: any) => ipcRenderer.invoke("extensions:openPopup", installId, anchorBounds),
+  extensionsClosePopup: () => ipcRenderer.invoke("extensions:closePopup"),
+  extensionsSelectFolder: () => ipcRenderer.invoke("extensions:selectFolder"),
   // Feedback & In-App Rating (Phase 15)
   feedbackSubmit: (payload: { rating: number; comment?: string; display_name?: string }) => ipcRenderer.invoke("feedback:submit", payload),
   // Bug Reporter (Phase J) — minimal surface: preview, submit, sanitized error forward
