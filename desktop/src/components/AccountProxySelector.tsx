@@ -31,6 +31,7 @@ export const AccountProxySelector: React.FC<Props> = ({ account, onUpdate }) => 
   const [showCustomModal, setShowCustomModal] = useState(false);
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<{ success: boolean; text: string } | null>(null);
+  const [hoveredCountry, setHoveredCountry] = useState<CountryOption | null>(null);
 
   // Custom proxy form states
   const [customType, setCustomType] = useState<"http" | "https" | "socks5">("http");
@@ -57,6 +58,7 @@ export const AccountProxySelector: React.FC<Props> = ({ account, onUpdate }) => 
       if (popoverRef.current && !popoverRef.current.contains(event.target as Node)) {
         setIsOpen(false);
         setTestResult(null);
+        setHoveredCountry(null);
       }
     }
     if (isOpen) {
@@ -89,6 +91,7 @@ export const AccountProxySelector: React.FC<Props> = ({ account, onUpdate }) => 
     setSelectedConfig(newConfig);
     setIsOpen(false);
     setTestResult(null);
+    setHoveredCountry(null);
     try {
       await onUpdate(newConfig);
     } catch (err: any) {
@@ -152,6 +155,8 @@ export const AccountProxySelector: React.FC<Props> = ({ account, onUpdate }) => 
     }
   };
 
+  const displayTarget = hoveredCountry || activeCountry;
+
   return (
     <div className={`relative inline-block ${isOpen ? "z-50" : ""}`} ref={popoverRef} onClick={(e) => e.stopPropagation()}>
       {/* Trigger Button */}
@@ -160,6 +165,7 @@ export const AccountProxySelector: React.FC<Props> = ({ account, onUpdate }) => 
         onClick={() => {
           setIsOpen(!isOpen);
           setTestResult(null);
+          setHoveredCountry(null);
         }}
         className={`h-6 px-2 rounded-full border text-[11px] font-medium flex items-center gap-1.5 transition-all shadow-sm ${
           currentCode !== "DIRECT"
@@ -173,17 +179,18 @@ export const AccountProxySelector: React.FC<Props> = ({ account, onUpdate }) => 
         <span className="text-[9px] opacity-70">▾</span>
       </button>
 
-      {/* Dropdown Menu */}
+      {/* Ultra-Compact Flags Grid Popover */}
       {isOpen && (
-        <div className="absolute right-0 mt-1.5 w-64 rounded-xl bg-surface/95 backdrop-blur-md border border-accent/40 shadow-2xl z-50 p-2 text-left animate-in fade-in zoom-in-95 duration-100">
-          <div className="px-2 py-1 text-[10px] font-semibold tracking-wider text-accent uppercase flex items-center justify-between border-b border-border/40 pb-1.5 mb-1">
+        <div className="absolute right-0 mt-1.5 w-60 rounded-xl bg-surface/95 backdrop-blur-md border border-accent/40 shadow-2xl z-50 p-2 text-left animate-in fade-in zoom-in-95 duration-100">
+          <div className="px-1 text-[10px] font-semibold tracking-wider text-accent uppercase flex items-center justify-between pb-1 mb-1 border-b border-border/40">
             <span className="flex items-center gap-1">
-              <Globe size={11} /> Lokasi Server IP ({COUNTRIES.length} Pilihan)
+              <Globe size={11} /> Pilih Bendera Negara
             </span>
-            <span className="text-[9px] font-normal text-text-muted">Auto-Rotate</span>
+            <span className="text-[9px] font-normal text-text-muted">10 Lokasi</span>
           </div>
 
-          <div className="max-h-72 overflow-y-auto space-y-0.5 py-1 pr-1">
+          {/* 5 columns x 2 rows Flag Grid (Zero text, pure icons) */}
+          <div className="grid grid-cols-5 gap-1.5 py-1">
             {COUNTRIES.map((c) => {
               const isSelected = c.code === currentCode;
               return (
@@ -191,45 +198,56 @@ export const AccountProxySelector: React.FC<Props> = ({ account, onUpdate }) => 
                   key={c.code}
                   type="button"
                   onClick={() => handleSelectCountry(c)}
-                  className={`w-full h-7 px-2 rounded-lg text-xs flex items-center justify-between transition-colors ${
+                  onMouseEnter={() => setHoveredCountry(c)}
+                  onMouseLeave={() => setHoveredCountry(null)}
+                  className={`h-9 rounded-lg flex items-center justify-center text-xl transition-all relative ${
                     isSelected
-                      ? "bg-accent/20 text-accent font-semibold"
-                      : "text-text-primary hover:bg-accent/10 hover:text-accent"
+                      ? "bg-accent/25 border-2 border-accent shadow-gold-glow scale-105"
+                      : "bg-bg/80 border border-border/80 hover:border-accent/60 hover:bg-accent/10 hover:scale-105"
                   }`}
+                  title={c.name}
                 >
-                  <span className="flex items-center gap-2 truncate">
-                    <span>{c.flag}</span>
-                    <span className="truncate">{c.name}</span>
-                  </span>
-                  {isSelected && <Check size={12} className="text-accent shrink-0 ml-1" />}
+                  <span>{c.flag}</span>
+                  {isSelected && (
+                    <span className="absolute -top-1 -right-1 w-2.5 h-2.5 rounded-full bg-accent border-2 border-surface" />
+                  )}
                 </button>
               );
             })}
           </div>
 
+          {/* Active / Hovered Target Indicator */}
+          <div className="mt-1 px-1.5 py-0.5 rounded-md bg-bg/60 border border-border/40 text-[10px] text-center truncate font-medium text-text-secondary flex items-center justify-center gap-1">
+            <span>{displayTarget.flag}</span>
+            <span className="truncate">{displayTarget.name}</span>
+            {displayTarget.code === activeCountry.code && (
+              <span className="text-[9px] text-accent font-mono ml-0.5">(Aktif)</span>
+            )}
+          </div>
+
           {/* Test connection footer */}
-          <div className="mt-1 pt-1.5 border-t border-border/40 flex flex-col gap-1 px-1">
+          <div className="mt-1 pt-1 border-t border-border/40 flex flex-col gap-1">
             <button
               type="button"
               disabled={testing}
               onClick={() => handleQuickTest(currentCode)}
-              className="w-full h-6 rounded-md bg-bg border border-border hover:border-accent/30 text-[10px] text-text-muted hover:text-text-primary flex items-center justify-center gap-1 transition-all"
+              className="w-full h-5 rounded bg-bg border border-border hover:border-accent/30 text-[9px] text-text-muted hover:text-text-primary flex items-center justify-center gap-1 transition-all"
             >
               {testing ? (
                 <>
-                  <Loader2 size={10} className="animate-spin text-accent" />
-                  <span>Menguji server...</span>
+                  <Loader2 size={9} className="animate-spin text-accent" />
+                  <span>Menguji...</span>
                 </>
               ) : (
                 <>
-                  <Sparkles size={10} className="text-accent" />
+                  <Sparkles size={9} className="text-accent" />
                   <span>Tes Koneksi ({activeCountry.name})</span>
                 </>
               )}
             </button>
             {testResult && (
               <div
-                className={`text-[10px] px-2 py-1 rounded border leading-tight ${
+                className={`text-[9px] px-1.5 py-0.5 rounded border leading-tight ${
                   testResult.success
                     ? "bg-success/10 border-success/30 text-success"
                     : "bg-danger/10 border-danger/30 text-danger"
