@@ -206,7 +206,8 @@ async function run() {
 
     // 4. Spawn Electron immediately without middleman process delay
     const electronBinary = require("electron");
-    electron = spawn(electronBinary, ["."], {
+    const extraArgs = process.argv.slice(2);
+    electron = spawn(electronBinary, [".", ...extraArgs], {
       cwd: ROOT,
       env,
       stdio: "inherit",

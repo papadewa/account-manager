@@ -189,6 +189,8 @@ declare global {
       proxyGetCountries?: () => Promise<Array<{ code: string; name: string; flag: string }>>;
       proxyTestCountry?: (countryCode: string) => Promise<{ success: boolean; ip?: string; latency?: number; error?: string }>;
       proxyGetCurrentIp?: (profileId: string) => Promise<{ ip?: string; country?: string; direct?: boolean; error?: string }>;
+      studioDeleteAsset?: (payload: any) => Promise<boolean>;
+      purgeLoggedOutAccounts?: () => Promise<{ purgedCount: number; purgedIds: string[]; retainedCount: number }>;
     }
   }
 }

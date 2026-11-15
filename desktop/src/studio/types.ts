@@ -1,0 +1,669 @@
+import { normalizeTransition } from "./transitions.js";
+
+export type StudioViewMode = "canvas" | "editor";
+
+export type AspectRatio = "16:9" | "9:16" | "2.39:1" | "1:1";
+
+export interface CharacterItem {
+  id: string; // e.g. "@hero"
+  name: string;
+  imageRef?: string; // Data URL or local file path
+  description?: string;
+}
+
+export interface CanvasPoint {
+  x: number;
+  y: number;
+}
+
+/**
+ * Free-standing canvas cards: a text direction or an image/video reference that
+ * can be wired into shots. Media files are project-local paths from the media
+ * import dialog; their text (and the shot's reference note) is what reaches the
+ * provider prompt, while connected media is composited as a timeline overlay.
+ */
+export interface CanvasExtraNode {
+  id: string;
+  kind: "text" | "image" | "video";
+  label: string;
+  text?: string;
+  mediaUrl?: string;
+}
+
+export interface CanvasEdgeRecord {
+  id: string;
+  source: string;
+  target: string;
+  sourceHandle?: string | null;
+  targetHandle?: string | null;
+  animated?: boolean;
+  label?: string;
+}
+
+export interface CanvasLayout {
+  /** 1 = legacy layout (provider wiring migrated on open), 2 = authoritative edges. */
+  version: 1 | 2;
+  positions: Record<string, CanvasPoint>;
+  edges: CanvasEdgeRecord[];
+}
+
+export type ClipTransitionType =
+  | "cut"
+  | "fade"
+  | "slide-left"
+  | "slide-right"
+  | "slide-up"
+  | "slide-down"
+  /** True overlap: this clip starts before the previous one ends and both are
+   *  blended. The timeline shortens by the crossfade duration. */
+  | "crossfade";
+
+export interface ClipTransition {
+  type: ClipTransitionType;
+  /** Transition window in seconds; ignored for `cut`. */
+  durationSeconds: number;
+}
+
+export interface ShotItem {
+  id: string;
+  shotNumber: number;
+  shotType: "Wide" | "Close-up" | "Medium" | "Drone" | "POV" | "Over-the-shoulder";
+  characters: string[]; // e.g. ["@hero"]
+  visualPrompt: string;
+  narration?: string;
+  sfx?: string;
+  durationSeconds: number;
+  trimStart?: number; // In-point offset into source media in seconds (default 0)
+  trimEnd?: number; // Out-point offset into source media in seconds
+  sourceDuration?: number; // True validated duration of source asset
+  validatedDuration?: number; // FFprobe-validated duration of the current asset
+  /** Transition entering this clip on V1 (default: hard cut). */
+  transitionIn?: ClipTransition;
+  /** Transition leaving this clip on V1 (default: hard cut). */
+  transitionOut?: ClipTransition;
+  ttsAudioPath?: string; // Local path to generated Edge-TTS MP3
+  ttsAssetId?: string;
+  ttsDuration?: number; // True validated duration of narration audio
+  ttsTrimStart?: number; // In-point offset into the TTS file after a split
+  /** Independent narration placement on the timeline (seconds, relative to shot start). */
+  narrationStartOffset?: number;
+  /** Independent narration duration on the timeline (seconds). */
+  narrationDuration?: number;
+  /** In-point offset into the narration audio file (seconds). */
+  narrationTrimStart?: number;
+  /** Narration gain (0..2). */
+  narrationGain?: number;
+  referenceImage?: string; // Local path of the shot's reference image
+  referenceNote?: string; // Description of the reference image sent with the prompt
+  assetId?: string; // Canonical asset reference
+  status: "idle" | "queued" | "rendering" | "completed" | "error";
+  progressPercent?: number;
+  videoUrl?: string; // URL / local path to generated/imported .mp4
+  errorMsg?: string;
+  /** Set by the canvas execution gate: disconnected shots are excluded from
+   *  the canonical composition/preview/export so the editor shows exactly the
+   *  master that Auto-Pilot rendered. Cleared on the next connected run. */
+  excludedFromRender?: boolean;
+}
+
+export interface SoundtrackItem {
+  prompt: string;
+  genreOrMood: string;
+  durationSeconds: number;
+  audioUrl?: string;
+  assetId?: string;
+  status: "idle" | "rendering" | "completed";
+  volume: number; // 0 to 1
+  /** Independent placement/duration on the timeline (seconds). */
+  startTime?: number;
+  duration?: number;
+  trimStart?: number;
+  /** True when the Soundtrack node was disconnected from Flow Music for the
+   *  rendered master; the asset is kept but BGM is excluded from composition. */
+  excludedFromRender?: boolean;
+  /** Optional BGM fade envelope in seconds; absent keeps the historical
+   *  0.75s (or a quarter of the project when shorter) fade. */
+  fadeIn?: number;
+  fadeOut?: number;
+}
+
+export interface VoiceoverItem {
+  voiceName: string; // e.g. "id-ID-ArdiNeural" or "id-ID-GadisNeural"
+  audioUrl?: string;
+  subtitlesUrl?: string;
+  subtitlesData?: Array<{ start: number; end: number; text: string }>;
+  status: "idle" | "rendering" | "completed";
+  volume: number;
+  /** Optional narration fade envelope in seconds (per narration clip). */
+  fadeIn?: number;
+  fadeOut?: number;
+}
+
+// Text/subtitle styling. All fields optional on persisted overlays; defaults
+// reproduce the historical plain-white centred caption.
+export interface TextOverlayStyle {
+  /** Font size as a fraction of canvas height. Default 0.055. */
+  fontScale: number;
+  /** `#RRGGBB` text colour. Default #FFFFFF. */
+  color: string;
+  /** `#RRGGBB` outline colour. Default #000000. */
+  outlineColor: string;
+  /** Outline width in composition pixels. Default 2. */
+  outlineWidth: number;
+  align: "left" | "center" | "right";
+  /** `#RRGGBB` caption box colour. Default #000000. */
+  background: string;
+  /** 0 = no box, 1 = solid. Default 0. */
+  backgroundOpacity: number;
+  /** Bold text weight. Absent keeps the legacy bold caption. */
+  bold?: boolean;
+}
+
+// Canonical Multitrack Timeline Data Model
+export interface OverlayClip {
+  id: string;
+  /** Optional extra visual track id; absent keeps the legacy V2/T1 lane. */
+  trackId?: string;
+  kind: "image" | "video" | "text";
+  title: string;
+  mediaUrl?: string;
+  text?: string;
+  startTime: number;
+  duration: number;
+  sourceDuration: number;
+  trimStart: number;
+  /** Fraction of canvas width/height offset from centre (-1..1). */
+  x: number;
+  y: number;
+  scale: number;
+  rotation: number;
+  opacity: number;
+  enabled: boolean;
+  /** Optional text styling (text overlays only). */
+  textStyle?: Partial<TextOverlayStyle>;
+}
+
+export interface SfxClip {
+  id: string;
+  /** Optional extra audio track id; absent keeps the legacy A2 lane. */
+  trackId?: string;
+  title: string;
+  mediaUrl: string;
+  startTime: number;
+  duration: number;
+  sourceDuration: number;
+  trimStart: number;
+  gain: number;
+  fadeIn: number;
+  fadeOut: number;
+  enabled: boolean;
+}
+
+/** Optional user-added lane. The six default lanes are always present. */
+export interface ExtraTrack {
+  id: string;
+  type: "video" | "text" | "audio";
+  name: string;
+  /** Display role for extra audio lanes. */
+  role?: "voice" | "sfx" | "bgm";
+}
+
+export interface TimelineClipModel {
+  id: string;
+  shotId?: string;
+  trackId: string;
+  title: string;
+  startTime: number; // Placement timestamp in seconds on timeline
+  duration: number; // Duration in seconds on timeline
+  sourceDuration: number; // Original source media duration
+  trimStart: number; // In-point offset into source media (default 0)
+  trimEnd: number; // Out-point offset into source media
+  type: "video" | "audio" | "image" | "text";
+  mediaUrl?: string; // Physical file path or media:/// URI
+  color?: string;
+  volume?: number;
+  metadata?: Record<string, any>;
+}
+
+export interface TimelineTrackModel {
+  id: string;
+  type: "video" | "audio" | "overlay";
+  name: string;
+  isMuted: boolean;
+  isLocked: boolean;
+  isSolo: boolean;
+  isVisible: boolean;
+  volume: number;
+  clips: TimelineClipModel[];
+}
+
+export interface MultitrackTimelineModel {
+  version: number;
+  tracks: TimelineTrackModel[];
+  totalDurationSeconds: number;
+}
+
+// Canonical Asset Model
+export interface CanonicalAsset {
+  id: string;
+  type: "video" | "audio" | "image" | "subtitle";
+  filePath: string;
+  filename: string;
+  sizeBytes: number;
+  duration?: number;
+  width?: number;
+  height?: number;
+  fps?: number;
+  codec?: string;
+  audioCodec?: string;
+  sampleRate?: number;
+  shotId?: string;
+  jobId?: string;
+  provider?: string;
+  createdAt: number;
+  isValid: boolean;
+  validationError?: string;
+}
+
+export interface AssetReplacementRecord {
+  id: string;
+  projectId: string;
+  executionId: string;
+  nodeId: string;
+  shotId?: string;
+  previousAssetId?: string;
+  previousPath?: string;
+  newAssetId: string;
+  newPath: string;
+  at: number;
+}
+
+export interface RenderHistoryEntry {
+  executionId: string;
+  path: string;
+  timelineRevision: number;
+  renderedAt: number;
+  valid: boolean;
+}
+
+export interface StudioRenderState {
+  status: "none" | "rendering" | "completed" | "failed" | "outdated";
+  masterVideoPath?: string;
+  timelineRevision: number;
+  executionId?: string;
+  renderedAt?: number;
+  error?: string;
+  history: RenderHistoryEntry[];
+}
+
+// Provider Capability Model
+export interface ProviderCapability {
+  provider: "google_flow" | "flow_music" | "edge_tts" | "ffmpeg";
+  supportedAspectRatios: string[];
+  supportedDurations: number[];
+  supportedModes: string[];
+  lastVerifiedAt: number;
+  isReady: boolean;
+  restrictions?: string[];
+}
+
+export interface StudioProject {
+  schemaVersion: number; // 2 for canonical hybrid production
+  id: string;
+  /** Monotonic project document revision; guards late async writes. */
+  revision?: number;
+  templateId?: string;
+  title: string;
+  createdAt: number;
+  updatedAt: number;
+  aspectRatio: AspectRatio;
+  targetAccountId?: string; // Selected Google Flow account (e.g. FLOW 1)
+  directorPreset: string;
+  /** Project-wide visual style appended to every shot prompt. */
+  visualStyle?: string;
+  scriptPayload: string; // Raw or JSON blueprint
+  characters: CharacterItem[];
+  shots: ShotItem[];
+  soundtrack: SoundtrackItem;
+  voiceover: VoiceoverItem;
+  autoDuckingDb: number; // e.g. -18
+  burnSubtitles: boolean;
+  exportSettings: {
+    format: "mp4" | "prores";
+    resolution: "1080p" | "4k" | "720p";
+    fps: 24 | 30 | 60;
+    bitrateMbps: number;
+  };
+  timeline?: MultitrackTimelineModel;
+  timelineRevision?: number;
+  assets?: Record<string, CanonicalAsset>;
+  assetHistory?: AssetReplacementRecord[];
+  renderState?: StudioRenderState;
+  activeExecutionId?: string;
+  overlays?: OverlayClip[];
+  sfxClips?: SfxClip[];
+  /** User-added optional lanes rendered below the default six tracks. */
+  extraTracks?: ExtraTrack[];
+  /** Optional lane order (top to bottom); absent keeps the default order. */
+  trackOrder?: string[];
+  /** Timeline markers in seconds, persisted with the project. */
+  timelineMarkers?: number[];
+  /** Optional user labels keyed by marker time (`seconds.toFixed(2)`). */
+  timelineMarkerLabels?: Record<string, string>;
+  /** Persisted per-track row heights (presentation only, never composition). */
+  trackHeights?: Partial<Record<string, number>>;
+  trackStates?: Partial<
+    Record<string, { muted?: boolean; visible?: boolean; solo?: boolean; locked?: boolean; volume?: number }>
+  >;
+  canvasLayout?: CanvasLayout;
+  /** Extra canvas cards (text/image/video) persisted with the project. */
+  canvasNodes?: CanvasExtraNode[];
+}
+
+export interface FlowTemplate {
+  id: string;
+  title: string;
+  category: "creator" | "ads" | "film" | "ambience";
+  badge: string;
+  description: string;
+  aspectRatio: AspectRatio;
+  estimatedDuration: string;
+  thumbnailUrl?: string;
+  defaultProject: Partial<StudioProject>;
+}
+
+export type FlowGenerationState =
+  | "WEBVIEW_CREATED"
+  | "PAGE_LOADING"
+  | "PAGE_LOADED"
+  | "AUTHENTICATING"
+  | "AUTHENTICATED"
+  | "PROVIDER_READY"
+  | "GENERATION_READY"
+  | "GENERATION_SUBMITTING"
+  | "SUBMISSION_ATTEMPTED"
+  | "SUBMISSION_CONFIRMED"
+  | "GENERATION_ACCEPTED"
+  | "GENERATION_STARTED"
+  | "GENERATION_RUNNING"
+  | "GENERATION_IN_PROGRESS"
+  | "GENERATION_COMPLETED"
+  | "RESULT_AVAILABLE"
+  | "RESULT_RESOLVED"
+  | "DOWNLOADING"
+  | "DOWNLOAD_STARTED"
+  | "DOWNLOAD_COMPLETED"
+  | "ASSET_VALIDATED"
+  | "ASSET_REGISTERED"
+  | "COMPLETED"
+  | "GENERATION_FAILED"
+  | "DOWNLOAD_FAILED"
+  | "VALIDATION_FAILED"
+  | "FAILED";
+
+export type FlowConnectionStatus =
+  | "NOT_INITIALIZED"
+  | "INITIALIZING"
+  | "LOADING"
+  | "AUTHENTICATING"
+  | "CONNECTED"
+  | "DISCONNECTED"
+  | "NAVIGATION_ERROR"
+  | "PROVIDER_ERROR"
+  | "CONNECTING"
+  | "AUTH_REQUIRED"
+  | "FLOW_UNAVAILABLE"
+  | "READY"
+  | "ERROR";
+
+export type NodeVisualStatus =
+  | "idle"
+  | "queued"
+  | "ready"
+  | "running"
+  | "generating"
+  | "generation_completed"
+  | "resolving_result"
+  | "downloading"
+  | "validating"
+  | "registering"
+  | "waiting"
+  | "completed"
+  | "download_failed"
+  | "generation_failed"
+  | "failed"
+  | "blocked"
+  | "cancelled"
+  | "skipped"
+  | "retrying";
+
+export interface FlowJob {
+  jobId: string;
+  projectId: string;
+  nodeId?: string;
+  shotId?: string;
+  accountId: string;
+  profileId: string;
+  provider: string;
+  prompt: string;
+  aspectRatio: "16:9" | "9:16" | "1:1";
+  durationSeconds: number;
+  shotNumber?: number;
+  stage?: FlowGenerationState;
+  startedAt?: number;
+  lastProgressAt?: number;
+  timeoutAt?: number;
+  errorCode?: string;
+  errorMessage?: string;
+  retryCount?: number;
+  correlationId?: string;
+  providerEvidence?: {
+    promptSelector?: string;
+    verifiedInputText?: string;
+    appliedAspectRatio?: string;
+    appliedDurationSeconds?: number;
+    clickTimestamp?: number;
+    acceptanceEvidence?: string;
+    generationStatus?: string;
+    resultVideoUrl?: string;
+    verifiedAt?: number;
+  };
+  status:
+    | "DRAFT"
+    | "VALIDATING"
+    | "QUEUED"
+    | "CHECKING_PROVIDER_CAPABILITIES"
+    | "CONFIGURING"
+    | "VERIFYING_CONFIGURATION"
+    | "PREPARING_PROMPT"
+    | "SUBMITTING"
+    | "VERIFYING_SUBMISSION"
+    | "SUBMITTED"
+    | "GENERATING"
+    | "VERIFYING_RESULT"
+    | "COMPLETED"
+    | "DOWNLOADING"
+    | "DOWNLOADED"
+    | "VALIDATING_ASSET"
+    | "READY"
+    | "FAILED"
+    | "CANCELLED"
+    | "AUTH_REQUIRED"
+    | "TIMEOUT";
+  progressPercent: number;
+  statusMessage?: string;
+  flowTaskId?: string;
+  flowVideoUrl?: string;
+  downloadedAssetPath?: string;
+  requestedConfig?: any;
+  appliedConfig?: any;
+  verifiedConfig?: {
+    aspectRatio?: string;
+    durationSeconds?: number;
+    mode?: string;
+    verifiedAt?: number;
+  };
+  actualOutputConfig?: any;
+  error?: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+/**
+ * Migration helper to ensure legacy projects (v1) conform to canonical v2 schema.
+ */
+function migrateTransitionField(value: any): ClipTransition | undefined {
+  const normalized = normalizeTransition(value);
+  return normalized.type === "cut" ? undefined : normalized;
+}
+
+export function migrateStudioProject(raw: any): StudioProject {
+  if (!raw) {
+    throw new Error("Invalid project payload for migration");
+  }
+
+  const shots: ShotItem[] = Array.isArray(raw.shots)
+    ? raw.shots.map((s: any, idx: number) => ({
+        id: s.id || `shot-${idx + 1}`,
+        shotNumber: s.shotNumber || idx + 1,
+        shotType: s.shotType || "Wide",
+        characters: Array.isArray(s.characters) ? s.characters : [],
+        visualPrompt: s.visualPrompt || "",
+        narration: s.narration || "",
+        sfx: s.sfx || "",
+        durationSeconds: s.durationSeconds || 5,
+        trimStart: typeof s.trimStart === "number" ? s.trimStart : 0,
+        trimEnd: typeof s.trimEnd === "number" ? s.trimEnd : (s.durationSeconds || 5),
+        sourceDuration: s.sourceDuration || s.durationSeconds || 5,
+        validatedDuration: typeof s.validatedDuration === "number" ? s.validatedDuration : undefined,
+        transitionIn: migrateTransitionField(s.transitionIn),
+        transitionOut: migrateTransitionField(s.transitionOut),
+        ttsAudioPath: s.ttsAudioPath,
+        ttsAssetId: s.ttsAssetId,
+        ttsDuration: s.ttsDuration,
+        ttsTrimStart: typeof s.ttsTrimStart === "number" ? s.ttsTrimStart : 0,
+        referenceImage: typeof s.referenceImage === "string" ? s.referenceImage : undefined,
+        referenceNote: typeof s.referenceNote === "string" ? s.referenceNote : undefined,
+        assetId: s.assetId,
+        status: s.status || "idle",
+        progressPercent: s.progressPercent || 0,
+        videoUrl: s.videoUrl,
+        errorMsg: s.errorMsg,
+        excludedFromRender: s.excludedFromRender === true ? true : undefined,
+      }))
+    : [];
+
+  return {
+    schemaVersion: 2,
+    id: raw.id || `proj_${Date.now()}`,
+    revision: typeof raw.revision === "number" ? raw.revision : 0,
+    templateId: raw.templateId,
+    title: raw.title || "Untitled Studio Project",
+    createdAt: raw.createdAt || Date.now(),
+    updatedAt: raw.updatedAt || Date.now(),
+    aspectRatio: raw.aspectRatio || "16:9",
+    targetAccountId: raw.targetAccountId,
+    directorPreset: raw.directorPreset || "Cinematic Commercial",
+    visualStyle: typeof raw.visualStyle === "string" ? raw.visualStyle : undefined,
+    scriptPayload: raw.scriptPayload || "",
+    characters: Array.isArray(raw.characters) ? raw.characters : [],
+    shots,
+    soundtrack: raw.soundtrack || {
+      prompt: "Cinematic Modern Ambient Score",
+      genreOrMood: "Cinematic",
+      durationSeconds: 15,
+      volume: 0.5,
+      status: "idle",
+    },
+    voiceover: raw.voiceover || {
+      voiceName: "id-ID-ArdiNeural",
+      volume: 1.0,
+      status: "idle",
+    },
+    autoDuckingDb: typeof raw.autoDuckingDb === "number" ? raw.autoDuckingDb : -18,
+    burnSubtitles: typeof raw.burnSubtitles === "boolean" ? raw.burnSubtitles : true,
+    exportSettings: raw.exportSettings || {
+      format: "mp4",
+      resolution: "1080p",
+      fps: 30,
+      bitrateMbps: 16,
+    },
+    timeline: raw.timeline,
+    timelineRevision: typeof raw.timelineRevision === "number" ? raw.timelineRevision : 0,
+    assets: raw.assets || {},
+    assetHistory: Array.isArray(raw.assetHistory) ? raw.assetHistory : [],
+    renderState:
+      raw.renderState && typeof raw.renderState === "object"
+        ? {
+            status: raw.renderState.status || "none",
+            masterVideoPath: raw.renderState.masterVideoPath,
+            timelineRevision: raw.renderState.timelineRevision || 0,
+            executionId: raw.renderState.executionId,
+            renderedAt: raw.renderState.renderedAt,
+            error: raw.renderState.error,
+            history: Array.isArray(raw.renderState.history) ? raw.renderState.history : [],
+          }
+        : { status: "none", timelineRevision: 0, history: [] },
+    activeExecutionId: raw.activeExecutionId,
+    overlays: Array.isArray(raw.overlays) ? raw.overlays : [],
+    sfxClips: Array.isArray(raw.sfxClips) ? raw.sfxClips : [],
+    extraTracks: Array.isArray(raw.extraTracks)
+      ? raw.extraTracks.filter(
+          (track: any) =>
+            track &&
+            typeof track.id === "string" &&
+            (track.type === "video" || track.type === "text" || track.type === "audio")
+        )
+      : [],
+    trackOrder: Array.isArray(raw.trackOrder)
+      ? raw.trackOrder.filter((id: any) => typeof id === "string")
+      : undefined,
+    timelineMarkers: Array.isArray(raw.timelineMarkers)
+      ? raw.timelineMarkers.filter((m: any) => typeof m === "number" && Number.isFinite(m) && m >= 0)
+      : [],
+    timelineMarkerLabels:
+      raw.timelineMarkerLabels && typeof raw.timelineMarkerLabels === "object"
+        ? Object.fromEntries(
+            Object.entries(raw.timelineMarkerLabels).filter(
+              ([key, value]) => Number.isFinite(Number(key)) && typeof value === "string"
+            )
+          ) as Record<string, string>
+        : {},
+    trackStates: raw.trackStates || {},
+    trackHeights:
+      raw.trackHeights && typeof raw.trackHeights === "object"
+        ? Object.fromEntries(
+            Object.entries(raw.trackHeights)
+              .filter(
+                ([key, value]) =>
+                  typeof key === "string" &&
+                  typeof value === "number" &&
+                  Number.isFinite(value)
+              )
+              .map(([key, value]) => [
+                key,
+                Math.max(32, Math.min(140, Math.round(value as number))),
+              ])
+          )
+        : undefined,
+    canvasNodes: Array.isArray(raw.canvasNodes)
+      ? raw.canvasNodes
+          .filter((node: any) => node && typeof node.id === "string")
+          .map((node: any) => ({
+            id: node.id,
+            kind: node.kind === "image" || node.kind === "video" ? node.kind : "text",
+            label: typeof node.label === "string" ? node.label : "Node",
+            text: typeof node.text === "string" ? node.text : undefined,
+            mediaUrl: typeof node.mediaUrl === "string" ? node.mediaUrl : undefined,
+          }))
+      : [],
+    canvasLayout:
+      raw.canvasLayout && typeof raw.canvasLayout === "object"
+        ? {
+            version: raw.canvasLayout.version === 2 ? 2 : 1,
+            positions: raw.canvasLayout.positions || {},
+            edges: Array.isArray(raw.canvasLayout.edges) ? raw.canvasLayout.edges : [],
+          }
+        : undefined,
+  };
+}

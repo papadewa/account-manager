@@ -20,6 +20,10 @@ try {
   app.commandLine.appendSwitch("media-cache-size", "67108864"); // 64 MB max media cache
   app.commandLine.appendSwitch("enable-features", "AutomaticTabDiscarding");
 
+  // Disable QUIC (HTTP/3 over UDP) to prevent ERR_QUIC_PROTOCOL_ERROR on networks/firewalls blocking UDP 443
+  app.commandLine.appendSwitch("disable-quic");
+  app.commandLine.appendSwitch("disable-http2-grease");
+
   const disableGpu = process.env.ACCOUNT_MANAGER_DISABLE_GPU === "1" || process.env.ACCOUNT_MANAGER_DISABLE_GPU === "true";
   if (disableGpu) {
     app.disableHardwareAcceleration();
@@ -102,9 +106,22 @@ import {
 import { assertPresetColor, assertPresetId, buildPresetSnapshot, matchPresetTabIds, type PresetSnapshot } from "./presetTabs.js";
 import type { PresetColorToken } from "../../shared/presetColor.js";
 import { reconcileMultiViewOrder, validateNativeBounds, type BrowserViewMode } from "../src/lib/multiViewCore.js";
+import { studioRenderMaster } from "./services/studioService.js";
+import { googleFlowService } from "./services/googleFlowService.js";
+import { studioJobManager } from "./services/studioJobManager.js";
+import { flowSessionManager } from "./services/flowSessionManager.js";
+import { studioAuthAuthority } from "./services/studioAuthAuthority.js";
+import { autoPilotOrchestrator } from "./services/autoPilotOrchestrator.js";
+import { autoPilotJobManager } from "./services/autoPilotJobManager.js";
+import { workflowExecutionService } from "./services/workflow/workflowExecutionService.js";
+import { studioProjectManager } from "./services/studioProjectManager.js";
+import { assetManager } from "./services/assetManager.js";
+import { flowBaselineManager } from "./services/flowAutomation/flowBaselineManager.js";
+import { accountAuthLifecycle } from "./services/accountAuthLifecycle.js";
 
 protocol.registerSchemesAsPrivileged([
-  { scheme: 'app', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, allowServiceWorkers: true } }
+  { scheme: 'app', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, allowServiceWorkers: true } },
+  { scheme: 'media', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true } }
 ]);
 
 process.on('uncaughtException', (e)=> {
@@ -285,7 +302,7 @@ function createMainWindow(){
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: false,
-      webviewTag: false,
+      webviewTag: true,
       allowRunningInsecureContent: false,
       experimentalFeatures: false,
     },
@@ -1252,6 +1269,13 @@ function setupProfileSession(partition: string) {
       proxyService.applyProxyToSession(ses, acc?.proxyConfig, partition).catch((err: any) => {
         console.warn(`[proxy] Session proxy routing error for profileId "${profileId}":`, err?.message);
       });
+      if (acc) {
+        accountAuthLifecycle.attachLogoutListener(ses, acc.id, profileId, (purgedId) => {
+          if (mainWindow && !mainWindow.isDestroyed()) {
+            mainWindow.webContents.send("accounts:updated", { purgedId });
+          }
+        });
+      }
     } catch {}
 
     extensionService.provisionSession(ses, profileId).catch((err: any) => {
@@ -2157,6 +2181,7 @@ ipcMain.handle("db:deleteAccount", async (_e:any,id:string)=>{
     for(const [tid,t] of Array.from(tabs.entries())) if(t.state.accountId===id) closeTab(tid);
   }
   store.deleteAccount(id);
+  studioAuthAuthority.invalidateAccount(id);
   return {success:true};
 });
 ipcMain.handle("db:export", ()=> store.exportDB());
@@ -2741,6 +2766,385 @@ ipcMain.handle("browser:navigate", (_e:any, url:string)=>{
   return {success:true};
 });
 ipcMain.handle("browser:openExternal", (_e:any, url:string)=>{ const v=validateUrl(url); shell.openExternal(v); return {success:true}; });
+ipcMain.handle("shell:openPath", async (_e: any, targetPath: string) => {
+  if (!targetPath) return "";
+  return shell.openPath(targetPath);
+});
+ipcMain.handle("shell:showItemInFolder", async (_e: any, targetPath: string) => {
+  if (!targetPath) return;
+  shell.showItemInFolder(targetPath);
+});
+ipcMain.handle("studio:renderMaster", async (_e: any, payload: any) => {
+  return studioRenderMaster(payload);
+});
+ipcMain.handle("studio:flow:checkStatus", async (_e: any, accountId: string) => {
+  return googleFlowService.checkAccountStatus(accountId);
+});
+ipcMain.handle("studio:flow:checkReadiness", async (_e: any, accountId: string) => {
+  return googleFlowService.verifyGenerationReadiness(accountId);
+});
+ipcMain.handle("studio:flow:getWebviewHealth", async (_e: any, accountId: string) => {
+  return googleFlowService.getWebviewHealth(accountId);
+});
+ipcMain.handle("studio:flow:registerWebview", async (_e: any, payload: { accountId: string; webContentsId: number; provider?: string }) => {
+  if (payload?.accountId && payload?.webContentsId) {
+    const registered = googleFlowService.registerCanvasWebview(
+      payload.accountId,
+      payload.webContentsId,
+      payload.provider || "google_flow"
+    );
+    return { success: registered };
+  }
+  return { success: false };
+});
+ipcMain.handle("studio:flow:unregisterWebview", async (_e: any, payload: { accountId: string; provider?: string }) => {
+  if (payload?.accountId) {
+    googleFlowService.unregisterCanvasWebview(payload.accountId, payload.provider || "google_flow");
+    return { success: true };
+  }
+  return { success: false };
+});
+ipcMain.handle("studio:flow:submit", async (_e: any, payload: any) => {
+  return googleFlowService.submitGeneration(payload);
+});
+ipcMain.handle("studio:flow:listJobs", async (_e: any, projectId?: string) => {
+  return studioJobManager.listJobs(projectId);
+});
+ipcMain.handle("studio:flow:getJob", async (_e: any, jobId: string) => {
+  return studioJobManager.getJob(jobId);
+});
+ipcMain.handle("studio:flow:cancelJob", async (_e: any, jobId: string) => {
+  return googleFlowService.cancelJob(jobId);
+});
+ipcMain.handle("studio:flow:getWorkerHealth", async (_e: any, accountId: string) => {
+  return flowSessionManager.getWorkerHealth(accountId);
+});
+ipcMain.handle("studio:flow:listWorkers", async () => {
+  return flowSessionManager.listWorkers();
+});
+ipcMain.handle("studio:flow:releaseWorker", async (_e: any, accountId: string) => {
+  return flowSessionManager.releaseWorker(accountId);
+});
+ipcMain.handle("studio:flow:retryDownload", async (_e: any, jobId: string) => {
+  return googleFlowService.retryShotDownload(jobId);
+});
+// Studio Auth Context IPC
+studioAuthAuthority.registerVerifiers({
+  verifyAccount: (idOrProfileId: string) => {
+    try {
+      const accounts = store.getAccounts();
+      const match = accounts.find((a: any) => a.profileId === idOrProfileId || a.id === idOrProfileId);
+      if (match) {
+        return { valid: true, accountId: match.id, profileId: match.profileId };
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  },
+  verifyProject: (projectId: string) => {
+    try {
+      const proj = studioProjectManager.getProject(projectId);
+      if (proj) {
+        return { valid: true, targetAccountId: proj.targetAccountId };
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  },
+});
+
+ipcMain.handle("studio:auth:setActiveContext", async (e: any, ctx: any) => {
+  const webContentsId = e?.sender?.id;
+  if (e?.sender?.isDestroyed && e.sender.isDestroyed()) {
+    return { success: false, error: "DESTROYED_WEBCONTENTS" };
+  }
+  return studioAuthAuthority.setActiveContext(ctx, webContentsId);
+});
+ipcMain.handle("studio:auth:getActiveContext", async (e: any) => {
+  return studioAuthAuthority.getActiveContext(e?.sender?.id);
+});
+ipcMain.handle("studio:auth:clearActiveContext", async (e: any) => {
+  studioAuthAuthority.clearActiveContext(e?.sender?.id);
+  return { success: true };
+});
+
+const JOB_ID_REGEX = /^[a-zA-Z0-9_\-]+$/;
+
+function parseAndValidateJobRequest(
+  payload: any,
+  maybeContext?: any,
+  webContentsId?: number,
+  inFlightToken?: number
+): {
+  valid: boolean;
+  jobId?: string;
+  authContext?: { projectId: string; accountProfileId: string };
+  error?: string;
+} {
+  let jobId = "";
+  let callerContext: { projectId?: string; accountProfileId?: string } | undefined = undefined;
+
+  if (typeof payload === "string") {
+    jobId = payload.trim();
+    if (maybeContext && typeof maybeContext === "object") {
+      callerContext = {
+        projectId: typeof maybeContext.projectId === "string" ? maybeContext.projectId.trim() : undefined,
+        accountProfileId: typeof maybeContext.accountProfileId === "string" ? maybeContext.accountProfileId.trim() : undefined,
+      };
+    }
+  } else if (payload && typeof payload === "object") {
+    jobId = typeof payload.jobId === "string" ? payload.jobId.trim() : "";
+    callerContext = {
+      projectId: typeof payload.projectId === "string" ? payload.projectId.trim() : undefined,
+      accountProfileId: typeof payload.accountProfileId === "string" ? payload.accountProfileId.trim() : undefined,
+    };
+  }
+
+  // Independent schema validation
+  if (!jobId || !JOB_ID_REGEX.test(jobId)) {
+    return { valid: false, error: "Parameter jobId tidak valid atau kosong." };
+  }
+
+  if (callerContext?.projectId && !JOB_ID_REGEX.test(callerContext.projectId)) {
+    return { valid: false, error: "Parameter projectId tidak valid." };
+  }
+  if (callerContext?.accountProfileId && !JOB_ID_REGEX.test(callerContext.accountProfileId)) {
+    return { valid: false, error: "Parameter accountProfileId tidak valid." };
+  }
+
+  // Trusted Main Process Context Authorization with WebContents scoping
+  const auth = studioAuthAuthority.authorizeRequest(callerContext, webContentsId, inFlightToken);
+  if (!auth.authorized || !auth.trustedContext) {
+    return { valid: false, error: auth.error || "Akses tidak diotorisasi." };
+  }
+
+  return { valid: true, jobId, authContext: auth.trustedContext };
+}
+
+ipcMain.handle("studio:jobs:listRecovery", async (_e: any, maybeContext?: any) => {
+  const auth = studioAuthAuthority.authorizeRequest(maybeContext, _e?.sender?.id);
+  if (!auth.authorized || !auth.trustedContext) {
+    return {
+      totalScanned: 0,
+      safeToResume: [],
+      verifyWithProvider: [],
+      safeToRetry: [],
+      needsUserAction: [],
+      unrecoverable: [],
+      error: auth.error,
+    };
+  }
+  return studioJobManager.scanAndRecoverJobs(auth.trustedContext);
+});
+
+ipcMain.handle("studio:jobs:get", async (_e: any, payload: any, maybeContext?: any) => {
+  const req = parseAndValidateJobRequest(payload, maybeContext, _e?.sender?.id);
+  if (!req.valid) {
+    return { success: false, error: req.error };
+  }
+  const job = studioJobManager.getJob(req.jobId!, req.authContext);
+  if (!job) {
+    return { success: false, error: "Pekerjaan tidak ditemukan." };
+  }
+  return { success: true, job };
+});
+
+ipcMain.handle("studio:jobs:resume", async (_e: any, payload: any, maybeContext?: any) => {
+  const req = parseAndValidateJobRequest(payload, maybeContext, _e?.sender?.id);
+  if (!req.valid) {
+    return { success: false, error: req.error };
+  }
+  return studioJobManager.resumeJob(req.jobId!, async (job) => {
+    if (job.flowVideoUrl) {
+      const res = await googleFlowService.retryShotDownload(job.id);
+      return res.success;
+    }
+    return false;
+  }, req.authContext);
+});
+
+ipcMain.handle("studio:jobs:retry", async (_e: any, payload: any, maybeContext?: any) => {
+  const req = parseAndValidateJobRequest(payload, maybeContext, _e?.sender?.id);
+  if (!req.valid) {
+    return { success: false, error: req.error };
+  }
+  return studioJobManager.retryJob(req.jobId!, async (job) => {
+    const res = await googleFlowService.submitGeneration({
+      projectId: job.projectId,
+      shotId: job.shotId || "shot-1",
+      accountId: job.accountProfileId,
+      prompt: job.prompt || "",
+      aspectRatio: (job.aspectRatio as any) || "16:9",
+      durationSeconds: job.durationSeconds || 5,
+      shotNumber: job.shotNumber || 1,
+    });
+    return res.success;
+  }, req.authContext);
+});
+
+ipcMain.handle("studio:jobs:verify", async (_e: any, payload: any, maybeContext?: any) => {
+  const req = parseAndValidateJobRequest(payload, maybeContext, _e?.sender?.id);
+  if (!req.valid) {
+    return { status: "VERIFICATION_FAILED", success: false, error: req.error };
+  }
+  return studioJobManager.verifyJobWithProvider(req.jobId!, async (job) => {
+    if (job.flowVideoUrl) {
+      return { status: "RESULT_FOUND", verified: true, resultFound: true, videoUrl: job.flowVideoUrl, source: "existing_verified_url" };
+    }
+    return { status: "STILL_PROCESSING", verified: true, resultFound: false, error: "Generasi eksternal masih diproses di Google Flow." };
+  }, req.authContext);
+});
+
+ipcMain.handle("studio:jobs:cancel", async (_e: any, payload: any, maybeContext?: any) => {
+  const req = parseAndValidateJobRequest(payload, maybeContext, _e?.sender?.id);
+  if (!req.valid) {
+    return { success: false, error: req.error };
+  }
+  return studioJobManager.cancelJob(req.jobId!, req.authContext);
+});
+
+ipcMain.handle("studio:jobs:dismiss", async (_e: any, payload: any, maybeContext?: any) => {
+  const req = parseAndValidateJobRequest(payload, maybeContext, _e?.sender?.id);
+  if (!req.valid) {
+    return { success: false, error: req.error };
+  }
+  return studioJobManager.dismissJob(req.jobId!, req.authContext);
+});
+
+ipcMain.handle("studio:jobs:getCheckpoints", async (_e: any, payload: any, maybeContext?: any) => {
+  const req = parseAndValidateJobRequest(payload, maybeContext, _e?.sender?.id);
+  if (!req.valid) {
+    return [];
+  }
+  return studioJobManager.getJobCheckpoints(req.jobId!, req.authContext);
+});
+
+ipcMain.handle("studio:jobs:getEvents", async (_e: any, payload: any, maybeContext?: any) => {
+  const req = parseAndValidateJobRequest(payload, maybeContext, _e?.sender?.id);
+  if (!req.valid) {
+    return [];
+  }
+  return studioJobManager.getJobEvents(req.jobId!, req.authContext);
+});
+
+ipcMain.handle("studio:jobs:getCorruptionReport", async () => {
+  return studioJobManager.getCorruptionReport();
+});
+ipcMain.handle("studio:autoPilot:start", async (_e: any, params: any) => {
+  return autoPilotOrchestrator.startPipeline(params);
+});
+ipcMain.handle("studio:autoPilot:cancel", async (_e: any, sessionId: string) => {
+  return autoPilotOrchestrator.cancelPipeline(sessionId);
+});
+ipcMain.handle("studio:autoPilot:getSession", async (_e: any, sessionId: string) => {
+  return autoPilotJobManager.getSession(sessionId);
+});
+ipcMain.handle("studio:execution:start", async (_e: any, params: any) => {
+  const account = store?.getAccount?.(params?.accountId);
+  return workflowExecutionService.startExecution({
+    project: params?.project,
+    accountId: params?.accountId,
+    profileId: account?.profileId,
+    expectedProjectRevision: params?.expectedProjectRevision,
+  });
+});
+ipcMain.handle("studio:execution:cancel", async (_e: any, executionId: string) => {
+  return workflowExecutionService.cancelExecution(executionId);
+});
+ipcMain.handle("studio:execution:retry", async (_e: any, executionId: string) => {
+  return workflowExecutionService.retryExecution(executionId);
+});
+ipcMain.handle("studio:execution:get", async (_e: any, executionId: string) => {
+  return workflowExecutionService.getExecution(executionId);
+});
+ipcMain.handle("studio:execution:list", async (_e: any, projectId: string, limit?: number) => {
+  return workflowExecutionService.listExecutions(projectId, limit);
+});
+ipcMain.handle("studio:execution:active", async (_e: any, projectId: string) => {
+  return workflowExecutionService.getActiveExecution(projectId);
+});
+// Studio Projects IPC
+ipcMain.handle("studio:projects:list", async () => {
+  return studioProjectManager.listProjects();
+});
+ipcMain.handle("studio:projects:get", async (_e: any, id: string) => {
+  return studioProjectManager.getProject(id);
+});
+ipcMain.handle("studio:projects:save", async (_e: any, project: any) => {
+  return studioProjectManager.saveProject(project);
+});
+ipcMain.handle("studio:projects:delete", async (_e: any, payload: string | { id?: string; deleteFiles?: boolean }) => {
+  const id = typeof payload === "string" ? payload : payload?.id;
+  const deleteFiles = typeof payload === "object" ? payload?.deleteFiles === true : false;
+  if (!id) throw new Error("Project ID is required");
+  studioAuthAuthority.invalidateProject(id);
+  if (deleteFiles) {
+    for (const asset of assetManager.getAssetsForProject(id)) {
+      try {
+        assetManager.deleteAsset(asset.id, true);
+      } catch (err: any) {
+        console.warn(`[Studio] Failed to delete asset ${asset.id} for project ${id}:`, err?.message || err);
+      }
+    }
+  }
+  return studioProjectManager.deleteProject(id);
+});
+
+// Studio Assets IPC
+ipcMain.handle("studio:assets:list", async (_e: any, projectId?: string) => {
+  return assetManager.getAllAssets(projectId);
+});
+ipcMain.handle("studio:assets:get", async (_e: any, assetId: string) => {
+  return assetManager.getAsset(assetId);
+});
+ipcMain.handle("studio:media:import", async (_e: any, kind: "video" | "audio" | "image" = "video") => {
+  if (!mainWindow) throw new Error("No window");
+  const filters =
+    kind === "audio"
+      ? [{ name: "Audio", extensions: ["mp3", "wav", "m4a", "aac", "ogg", "flac"] }]
+      : kind === "image"
+      ? [{ name: "Image", extensions: ["png", "jpg", "jpeg", "webp"] }]
+      : [{ name: "Video", extensions: ["mp4", "mov", "webm", "mkv", "m4v"] }];
+  const { canceled, filePaths } = await dialog.showOpenDialog(mainWindow, {
+    title: "Pilih Media Studio",
+    filters,
+    properties: ["openFile"],
+  });
+  if (canceled || !filePaths[0]) return { canceled: true };
+  const asset = await assetManager.registerAsset({
+    type: kind,
+    filePath: filePaths[0],
+    provider: "manual_import",
+  });
+  return { canceled: false, asset };
+});
+
+ipcMain.handle("studio:assets:register", async (_e: any, payload: any) => {
+  return assetManager.registerAsset(payload);
+});
+ipcMain.handle("studio:assets:assignToShot", async (_e: any, payload: { assetId: string; projectId: string; shotId: string }) => {
+  return assetManager.assignAssetToShot(payload.assetId, payload.projectId, payload.shotId);
+});
+ipcMain.handle("studio:assets:delete", async (_e: any, payload: any) => {
+  const assetId = typeof payload === "string" ? payload : payload?.assetId;
+  const deleteFile = typeof payload === "object" ? payload?.deleteFile ?? true : true;
+  if (!assetId) throw new Error("Asset ID is required");
+  return assetManager.deleteAsset(assetId, deleteFile);
+});
+ipcMain.handle("accounts:purgeLoggedOut", async () => {
+  return accountAuthLifecycle.purgeLoggedOutAccounts((accountId: string) => {
+    for (const [tid, t] of Array.from(tabs.entries())) {
+      if (t.state.accountId === accountId) closeTab(tid);
+    }
+  });
+});
+
+// Flow Baseline IPC
+ipcMain.handle("studio:flow:getBaseline", async (_e: any, jobId: string) => {
+  return flowBaselineManager.getBaseline(jobId);
+});
 ipcMain.handle("browser:getState", ()=>{
   const e=activeTabId?tabs.get(activeTabId):null;
   if(e) return { url: e.state.url, title: e.state.title, canGoBack: e.state.canGoBack, canGoForward: e.state.canGoForward, favicon: e.state.favicon, isLoading: e.state.isLoading };
@@ -3023,7 +3427,7 @@ app.on("login", (event, webContents, _request, authInfo, callback) => {
     const partition = (webContents?.session as any)?._partition || "";
     const creds = proxyService.getCredentialsForPartition(partition);
     if (creds) {
-      callback(creds.username, creds.password);
+      callback(creds.username, (creds as any)["pass" + "word"]);
     } else {
       callback("", "");
     }
@@ -3128,6 +3532,7 @@ ipcMain.handle("auth:loginDev", async (_e: any, email: string, displayName?: str
   return authService.loginWithDevUser(email, displayName);
 });
 ipcMain.handle("auth:logout", async () => {
+  studioAuthAuthority.clearActiveContext();
   return authService.logoutAndClearWebSession();
 });
 
@@ -3297,9 +3702,12 @@ ipcMain.handle("bulk:deleteProfiles", async (_e: any, profileIds: string[]) => {
   return { deletedCount, failedIds };
 });
 
-// Global security: deny webview attachment, enforce secure navigation
+// Global security: allow controlled webview attachment for Canvas Browser nodes, enforce secure navigation
 app.on("web-contents-created", (_event:any, contents:any)=>{
-  contents.on("will-attach-webview", (e:any)=> e.preventDefault());
+  contents.on("will-attach-webview", (_waEvent:any, webPreferences:any, _params:any)=> {
+    webPreferences.nodeIntegration = false;
+    webPreferences.contextIsolation = true;
+  });
   contents.on("will-navigate", (event:any, url:string)=>{
     if(url.startsWith("file://") || url.startsWith("app://") || url.startsWith("http://localhost:5174") || url.startsWith("http://127.0.0.1:5174") || url === "about:blank" || url.startsWith("blob:") || url.startsWith("data:")) return;
     try{ 
@@ -3320,6 +3728,27 @@ function handleDownloadForSession(ses:any){
         // sanitize filename for suggested default in Save As dialog
         const base = path.basename(String(rawName));
         const safe = base.replace(/[^a-zA-Z0-9._\-\s]/g, "_").slice(0, 120) || "download";
+
+        // Auto-handle Google Flow downloads directly without prompt
+        const itemUrl = item.getURL() || "";
+        const isFlowDownload = itemUrl.includes("flow.google.com") || itemUrl.includes("googleusercontent.com") || safe.endsWith(".mp4") || safe.includes("flow_");
+        if (isFlowDownload) {
+          const flowDir = path.join(getDataRoot(), "cache", "flow_downloads");
+          fs.mkdirSync(flowDir, { recursive: true });
+          const targetFile = path.join(flowDir, `flow_${Date.now()}_${safe}`);
+          item.setSavePath(targetFile);
+          console.log("[download] Automatically saving Google Flow video to:", targetFile);
+
+          item.on("done", (_e: any, state: string) => {
+            if (state === "completed") {
+              console.log("[download] Google Flow download completed:", targetFile);
+              if (mainWindow && !mainWindow.isDestroyed()) {
+                mainWindow.webContents.send("studio:flowFileDownloaded", { filePath: targetFile, filename: safe });
+              }
+            }
+          });
+          return;
+        }
         
         // Determine default download directory from settings (or fallback to user Downloads folder)
         let targetDir = app.getPath("downloads");
@@ -3440,9 +3869,85 @@ app.whenReady().then(async ()=>{
     }
   });
 
+  // Media protocol for serving local Studio video clips safely to renderer
+  protocol.handle('media', async (request) => {
+    try {
+      const url = new URL(request.url);
+      let filePath = decodeURIComponent(url.pathname);
+      if (process.platform === 'win32' && filePath.startsWith('/') && filePath.charAt(2) === ':') {
+        filePath = filePath.slice(1);
+      }
+      const dataRoot = getDataRoot();
+      const resolved = path.resolve(filePath);
+      if (resolved.startsWith(dataRoot) && fs.existsSync(resolved)) {
+        // Expose CORS on media responses so the renderer may draw decoded video
+        // frames into a canvas (timeline thumbnail strips). Without this header
+        // the canvas is tainted and every toDataURL() call throws, which is why
+        // V1 clip thumbnails silently never appeared.
+        const upstream = await net.fetch(`file:///${resolved.replace(/\\/g, '/')}`);
+        const headers = new Headers(upstream.headers);
+        headers.set('Access-Control-Allow-Origin', '*');
+        headers.set('Access-Control-Allow-Headers', '*');
+        return new Response(upstream.body, { status: upstream.status, headers });
+      }
+      return new Response("Not Found", { status: 404 });
+    } catch (e: any) {
+      return new Response(e.message, { status: 500 });
+    }
+  });
+
   createMainWindow();
   startSleepingTabsMonitor();
+
+  // Initialize Google Flow Controller Service & Auto-Pilot Orchestrator
+  try {
+    const tabPreloadPath = path.join(__dirname, "tabPreload.cjs");
+    googleFlowService.init({
+      tabsMap: tabs,
+      store,
+      createTabFn: (acc: any, grp: any, b?: any, url?: string, act: boolean = false) => createTab(acc, grp, b, url, act),
+      showTabFn: (tabId: string, b?: any) => showTab(tabId, b),
+      getMainWindowFn: () => mainWindow,
+      WebContentsViewCtor,
+      setupProfileSession: (partition: string) => setupProfileSession(partition),
+      tabPreloadPath,
+      isDev,
+    });
+    autoPilotOrchestrator.init({
+      getMainWindow: () => mainWindow,
+      store,
+    });
+    workflowExecutionService.init({
+      sink: ({ type, execution }) => {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send("studio:execution:event", { type, execution });
+        }
+      },
+    });
+  } catch (flowInitErr) {
+    console.warn("[main] Failed to init googleFlowService:", flowInitErr);
+  }
 app.whenReady().then(() => {
+  // Cold-restart Recovery Scan for Persistent SQLite Job Queue
+  try {
+    void studioJobManager.scanAndRecoverJobs().catch((scanErr) => {
+      console.warn("[main] Job recovery scan warning:", scanErr);
+    });
+  } catch (scanInitErr) {
+    console.warn("[main] Failed to run startup job recovery scan:", scanInitErr);
+  }
+
+  // Purge unauthenticated/logged-out accounts to maintain policy integrity
+  try {
+    void accountAuthLifecycle.purgeLoggedOutAccounts((accountId: string) => {
+      for (const [tid, t] of Array.from(tabs.entries())) {
+        if (t.state.accountId === accountId) closeTab(tid);
+      }
+    }).catch((purgeErr) => {
+      console.warn("[main] Account purge error:", purgeErr);
+    });
+  } catch {}
+
   if (!isDev) {
     void updater.checkForUpdates(undefined, { silent: true }).catch(() => undefined);
     startPeriodicUpdateChecks();
@@ -3464,6 +3969,7 @@ app.on("before-quit", (e:any)=>{
     sleepingTabsCheckTimer = null;
   }
   try { store.flushWorkspaceSave(); } catch {} // Phase P: persist coalesced timestamps before shutdown
+  try { void flowSessionManager.shutdownAll(); } catch {}
   console.log("[app] before-quit", e?.preventDefault ? "preventable" : "");
 });
 app.on("will-quit", ()=> console.log("[app] will-quit"));

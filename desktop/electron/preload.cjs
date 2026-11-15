@@ -165,5 +165,94 @@ contextBridge.exposeInMainWorld("api", {
   bugGetDiagnostics: () => ipcRenderer.invoke("bug:getDiagnostics"),
   bugSubmitReport: (fields) => ipcRenderer.invoke("bug:submitReport", fields),
   bugRecordError: (evt) => ipcRenderer.invoke("bug:recordError", evt),
+  // Creative Studio & Shell IPC Bridge
+  openPath: (p) => ipcRenderer.invoke("shell:openPath", p),
+  showItemInFolder: (p) => ipcRenderer.invoke("shell:showItemInFolder", p),
+  studioRenderMaster: (payload) => ipcRenderer.invoke("studio:renderMaster", payload),
+  studioCheckFlowStatus: (accountId) => ipcRenderer.invoke("studio:flow:checkStatus", accountId),
+  studioCheckFlowReadiness: (accountId) => ipcRenderer.invoke("studio:flow:checkReadiness", accountId),
+  studioGetFlowWebviewHealth: (accountId) => ipcRenderer.invoke("studio:flow:getWebviewHealth", accountId),
+  studioRegisterFlowWebview: (payload) => ipcRenderer.invoke("studio:flow:registerWebview", payload),
+  studioUnregisterFlowWebview: (payload) => ipcRenderer.invoke("studio:flow:unregisterWebview", payload),
+  studioSubmitFlowGeneration: (payload) => ipcRenderer.invoke("studio:flow:submit", payload),
+  studioListFlowJobs: (projectId) => ipcRenderer.invoke("studio:flow:listJobs", projectId),
+  studioGetFlowJob: (jobId) => ipcRenderer.invoke("studio:flow:getJob", jobId),
+  studioCancelFlowJob: (jobId) => ipcRenderer.invoke("studio:flow:cancelJob", jobId),
+  studioRetryFlowDownload: (jobId) => ipcRenderer.invoke("studio:flow:retryDownload", jobId),
+  onStudioFlowJobUpdated: (callback) => {
+    const handler = (_e, job) => callback(job);
+    ipcRenderer.on("studio:flowJobUpdated", handler);
+    return () => ipcRenderer.removeListener("studio:flowJobUpdated", handler);
+  },
+  onStudioFlowFileDownloaded: (callback) => {
+    const handler = (_e, data) => callback(data);
+    ipcRenderer.on("studio:flowFileDownloaded", handler);
+    return () => ipcRenderer.removeListener("studio:flowFileDownloaded", handler);
+  },
+  // Auto-Pilot End-to-End Pipeline
+  studioStartAutoPilot: (payload) => ipcRenderer.invoke("studio:autoPilot:start", payload),
+  studioCancelAutoPilot: () => ipcRenderer.invoke("studio:autoPilot:cancel"),
+  studioGetAutoPilotSession: () => ipcRenderer.invoke("studio:autoPilot:getSession"),
+  studioStartExecution: (payload) => ipcRenderer.invoke("studio:execution:start", payload),
+  studioCancelExecution: (executionId) => ipcRenderer.invoke("studio:execution:cancel", executionId),
+  studioRetryExecution: (executionId) => ipcRenderer.invoke("studio:execution:retry", executionId),
+  studioGetExecution: (executionId) => ipcRenderer.invoke("studio:execution:get", executionId),
+  studioListExecutions: (projectId, limit) => ipcRenderer.invoke("studio:execution:list", projectId, limit),
+  studioGetActiveExecution: (projectId) => ipcRenderer.invoke("studio:execution:active", projectId),
+  onStudioExecutionEvent: (callback) => {
+    const handler = (_event, data) => callback(data);
+    ipcRenderer.on("studio:execution:event", handler);
+    return () => ipcRenderer.removeListener("studio:execution:event", handler);
+  },
+  onStudioAutoPilotProgress: (callback) => {
+    const handler = (_e, data) => callback(data);
+    ipcRenderer.on("studio:autoPilotProgress", handler);
+    return () => ipcRenderer.removeListener("studio:autoPilotProgress", handler);
+  },
+  onStudioAutoPilotCompleted: (callback) => {
+    const handler = (_e, data) => callback(data);
+    ipcRenderer.on("studio:autoPilotCompleted", handler);
+    return () => ipcRenderer.removeListener("studio:autoPilotCompleted", handler);
+  },
+  onStudioAutoPilotError: (callback) => {
+    const handler = (_e, err) => callback(err);
+    ipcRenderer.on("studio:autoPilotError", handler);
+    return () => ipcRenderer.removeListener("studio:autoPilotError", handler);
+  },
+
+  // Studio Projects API
+  studioListProjects: () => ipcRenderer.invoke("studio:projects:list"),
+  studioGetProject: (id) => ipcRenderer.invoke("studio:projects:get", id),
+  studioSaveProject: (project) => ipcRenderer.invoke("studio:projects:save", project),
+  studioDeleteProject: (id) => ipcRenderer.invoke("studio:projects:delete", id),
+
+  // Studio Assets API
+  studioListAssets: (projectId) => ipcRenderer.invoke("studio:assets:list", projectId),
+  studioGetAsset: (id) => ipcRenderer.invoke("studio:assets:get", id),
+  studioDeleteAsset: (payload) => ipcRenderer.invoke("studio:assets:delete", payload),
+  studioRegisterAsset: (payload) => ipcRenderer.invoke("studio:assets:register", payload),
+  studioImportMedia: (kind) => ipcRenderer.invoke("studio:media:import", kind),
+  studioAssignAssetToShot: (payload) => ipcRenderer.invoke("studio:assets:assignToShot", payload),
+  purgeLoggedOutAccounts: () => ipcRenderer.invoke("accounts:purgeLoggedOut"),
+
+  // Studio Baseline API
+  studioGetFlowBaseline: (jobId) => ipcRenderer.invoke("studio:flow:getBaseline", jobId),
+
+  // Studio Recovery API (Phase 15C & 15C.1)
+  studioSetActiveAuthContext: (ctx) => ipcRenderer.invoke("studio:auth:setActiveContext", ctx),
+  studioGetActiveAuthContext: () => ipcRenderer.invoke("studio:auth:getActiveContext"),
+  studioClearActiveAuthContext: () => ipcRenderer.invoke("studio:auth:clearActiveContext"),
+  studioListRecoveryJobs: () => ipcRenderer.invoke("studio:jobs:listRecovery"),
+  studioGetJob: (jobId) => ipcRenderer.invoke("studio:jobs:get", jobId),
+  studioResumeJob: (jobId) => ipcRenderer.invoke("studio:jobs:resume", jobId),
+  studioRetryJob: (jobId) => ipcRenderer.invoke("studio:jobs:retry", jobId),
+  studioVerifyJob: (jobId) => ipcRenderer.invoke("studio:jobs:verify", jobId),
+  studioCancelJob: (jobId) => ipcRenderer.invoke("studio:jobs:cancel", jobId),
+  studioDismissJob: (jobId) => ipcRenderer.invoke("studio:jobs:dismiss", jobId),
+  studioGetJobCheckpoints: (jobId) => ipcRenderer.invoke("studio:jobs:getCheckpoints", jobId),
+  studioGetJobEvents: (jobId) => ipcRenderer.invoke("studio:jobs:getEvents", jobId),
+  studioGetCorruptionReport: () => ipcRenderer.invoke("studio:jobs:getCorruptionReport"),
+
+  // Generic invoke bridge
+  invoke: (channel, ...args) => ipcRenderer.invoke(channel, ...args),
 });
-console.log("[preload.cjs] api exposed, groupPreview exists:", typeof require("electron").ipcRenderer !== "undefined");

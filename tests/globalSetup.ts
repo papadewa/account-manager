@@ -16,6 +16,10 @@ export default function globalSetup() {
       throw new Error(`Test isolation cleanup refused unsafe path: ${resolvedRoot}`);
     }
 
-    fs.rmSync(resolvedRoot, { recursive: true, force: true });
+    try {
+      fs.rmSync(resolvedRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    } catch {
+      // Windows file locks may linger briefly; ignore teardown cleanup error
+    }
   };
 }

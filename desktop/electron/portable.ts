@@ -1,4 +1,5 @@
-import { app, dialog } from "electron";
+import * as electronModule from "electron";
+const app: any = (electronModule as any)?.app || (electronModule as any)?.default?.app;
 import fs from "fs";
 import path from "path";
 
@@ -58,21 +59,21 @@ export function getPortableRoot(): string {
     if (process.env.PORTABLE_EXECUTABLE_DIR) {
       // Electron-builder portable launcher sets this to the folder containing the .exe
       _portableRoot = process.env.PORTABLE_EXECUTABLE_DIR;
-    } else if (app.isPackaged) {
+    } else if (app?.isPackaged) {
       // Unpacked portable app (e.g. from ZIP) — exe is directly inside <PortableRoot>
       _portableRoot = path.dirname(app.getPath("exe"));
     } else {
       // dev: project root (where package.json lives) — use app.getAppPath() or cwd
-      const appPath = app.getAppPath();
-      _portableRoot = appPath;
-      if (!fs.existsSync(path.join(_portableRoot, "package.json"))) {
+      const appPath = app?.getAppPath ? app.getAppPath() : process.cwd();
+      _portableRoot = appPath || process.cwd();
+      if (!fs.existsSync(path.join(_portableRoot || process.cwd(), "package.json"))) {
         _portableRoot = process.cwd();
       }
     }
   } catch {
     _portableRoot = process.cwd();
   }
-  return _portableRoot;
+  return _portableRoot || process.cwd();
 }
 
 export function getDataRoot(): string {

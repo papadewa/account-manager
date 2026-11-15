@@ -1,0 +1,68 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`Studio timeline production invariants > matches the golden composition signature 1`] = `
+{
+  "audios": [
+    {
+      "duration": 105,
+      "gain": 1,
+      "id": "clip_a1_s1",
+      "start": 0,
+      "track": "a1",
+    },
+    {
+      "duration": 60,
+      "gain": 0.8,
+      "id": "sfx_1",
+      "start": 60,
+      "track": "a2",
+    },
+    {
+      "duration": 270,
+      "gain": 0.35,
+      "id": "clip_a3_bgm",
+      "start": 0,
+      "track": "a3",
+    },
+  ],
+  "durationFrames": 270,
+  "durationSeconds": 9,
+  "visuals": [
+    {
+      "duration": 120,
+      "id": "clip_v1_s1",
+      "start": 0,
+      "track": "v1",
+      "z": 0,
+    },
+    {
+      "duration": 90,
+      "id": "clip_v1_s2",
+      "start": 120,
+      "track": "v1",
+      "z": 0,
+    },
+    {
+      "duration": 60,
+      "id": "clip_v1_s3",
+      "start": 210,
+      "track": "v1",
+      "z": 0,
+    },
+    {
+      "duration": 60,
+      "id": "ov_text",
+      "start": 30,
+      "track": "t1",
+      "z": 10,
+    },
+    {
+      "duration": 120,
+      "id": "ov_media",
+      "start": 150,
+      "track": "v2",
+      "z": 11,
+    },
+  ],
+}
+`;

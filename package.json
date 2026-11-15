@@ -1,7 +1,7 @@
 {
   "name": "account-manager",
   "private": true,
-  "version": "1.3.1",
+  "version": "1.4.0",
   "description": "Account Manager - Local-first multi-account browser workspace manager. GROUP -> ACCOUNT -> Persistent Isolated Browser Profile",
   "type": "module",
   "main": "dist-electron/desktop/electron/main.js",
@@ -33,6 +33,7 @@
     "public:build": "tsc -p web/public/tsconfig.json --noEmit && vite build --config web/public/vite.config.ts"
   },
   "dependencies": {
+    "@xyflow/react": "^12.12.1",
     "better-sqlite3": "^13.0.3",
     "uuid": "14.0.3"
   },
@@ -52,7 +53,7 @@
     "cors": "^2.8.6",
     "cross-env": "^7.0.3",
     "dotenv": "18.0.9",
-    "electron": "^43.5.1",
+    "electron": "^45.2.2",
     "electron-builder": "^26.15.3",
     "express": "5.3.0",
     "framer-motion": "^12.0.0",

@@ -59,7 +59,8 @@ import {
   Bug,
   LayoutGrid,
   Settings as SettingsIcon,
-  Maximize2
+  Maximize2,
+  Film
 } from "lucide-react";
 import { reconcileMultiViewOrder, reorderArray, calculatePaneNativeBounds } from "./lib/multiView";
 import appIconImg from "./assets/app_icon.png";
@@ -74,6 +75,7 @@ import { PRESET_COLOR_TOKENS, PRESET_COLOR_STYLES, defaultPresetColorFor, isPres
 import { FeedbackCard } from "./components/FeedbackCard";
 import { ManageExtensionsModal } from "./components/extensions/ManageExtensionsModal";
 import { AccountProxySelector } from "./components/AccountProxySelector";
+import { CreativeStudioView } from "./studio/CreativeStudioView";
 import type { ExtensionRecord } from "./types";
 
 
@@ -186,7 +188,7 @@ export default function App(){
   const [search,setSearch] = useState("");
   const [collapsedSidebar,setCollapsedSidebar] = useState(false);
   const [collapsedGroups,setCollapsedGroups] = useState<Record<string,boolean>>({});
-  const [view,setView] = useState<"dashboard"|"browser"|"storage"|"presets">("dashboard");
+  const [view,setView] = useState<"dashboard"|"browser"|"storage"|"presets"|"studio">("dashboard");
   const [isBulkMode, setIsBulkMode] = useState(false);
   const [selectedAccountIds, setSelectedAccountIds] = useState<string[]>([]);
   const [showCreatePreset, setShowCreatePreset] = useState(false);
@@ -2725,6 +2727,32 @@ export default function App(){
               )}
             </button>
 
+            {/* Creative Studio Link */}
+            <button 
+              onClick={()=>{
+                setView("studio");
+                setSel(null);
+              }}
+              title="Creative Studio (AI Video, Flow & Storytelling)"
+              className={`w-full flex items-center gap-3 px-2.5 py-2.5 rounded-xl transition-all duration-200 mt-2 ${view==="studio" ? "bg-surface border border-accent/30 text-accent shadow-gold-glow" : "border border-transparent hover:bg-surface text-text-secondary"}`} 
+              style={view==="studio" ? { borderLeft:"3px solid #D4AF37" } : {}}
+            >
+              <span className="w-8 h-8 rounded-lg bg-surface border border-border flex items-center justify-center text-accent shrink-0">
+                <Film size={16} />
+              </span>
+              {!collapsedSidebar && (
+                <>
+                  <span className="flex-1 text-left">
+                    <div className="text-sm font-medium">Creative Studio</div>
+                    <div className="text-xs text-text-muted">Flow & AI Video</div>
+                  </span>
+                  <span className="text-[10px] bg-accent/15 border border-accent/30 px-1.5 py-0.5 rounded-full font-mono text-accent font-bold">
+                    PRO
+                  </span>
+                </>
+              )}
+            </button>
+
             {/* Groups List with Drag and Drop Reordering */}
             <div className="mt-4 space-y-3">
               {(search.trim() ? filteredGroups : groups).map(g=>{
@@ -3383,6 +3411,18 @@ export default function App(){
                 )}
               </div>
             </div>
+          ) : view === "studio" ? (
+            /* Creative Studio View (AI Video Flow & Editor) */
+            <CreativeStudioView
+              accounts={accounts}
+              groups={groups}
+              onOpenAccountTab={(accId) => {
+                const acc = accounts.find((a) => a.id === accId);
+                if (acc) {
+                  openAccount(acc);
+                }
+              }}
+            />
           ) : (
             <>
               {/* Top Tabs Bar */}
