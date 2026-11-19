@@ -88,7 +88,7 @@ export function buildCanonicalTimeline(project: StudioProject): MultitrackTimeli
     currentCursor += dur;
   }
 
-  const totalDuration = Number(currentCursor.toFixed(2));
+  let totalDuration = Number(currentCursor.toFixed(2));
 
   // V2 overlay clips (shared composition model)
   for (const [index, ov] of (project.overlays || []).entries()) {
@@ -138,17 +138,57 @@ export function buildCanonicalTimeline(project: StudioProject): MultitrackTimeli
     });
   }
 
-  // A3 BGM Clip
-  if (project.soundtrack) {
+  // A3 BGM Clips: derive from automatic mood cues when present (multi-cue),
+  // otherwise fall back to the single soundtrack bed. Never emit a clip
+  // without an audioUrl (no ghost strip).
+  const completedCues = (project.musicCues || []).filter(
+    (cue: any) =>
+      Boolean(cue?.audioUrl) &&
+      cue.status !== "failed" &&
+      !cue.excludedFromRender &&
+      (project as any).soundtrack?.excludedFromRender !== true
+  );
+  const cueMaxEnd = completedCues.reduce(
+    (max: number, cue: any) =>
+      Math.max(max, (Number(cue.startTime) || 0) + (Number(cue.duration) || 0)),
+    0
+  );
+  if (cueMaxEnd > totalDuration) totalDuration = Number(cueMaxEnd.toFixed(2));
+
+  if (completedCues.length > 0) {
+    for (const cue of completedCues) {
+      const cueStart = Number.isFinite(Number(cue.startTime)) ? Number(cue.startTime) : 0;
+      const cueDur = Math.max(0.5, Number(cue.duration) || 0.5);
+      a3Clips.push({
+        id: `clip_a3_${cue.id}`,
+        trackId: "a3",
+        title: `BGM: ${cue.mood || "Cue"} • ${(cue.prompt || "").split(",")[0] || "Cinematic score"}`,
+        startTime: cueStart,
+        duration: cueDur,
+        sourceDuration: cueDur,
+        trimStart: 0,
+        trimEnd: cueDur,
+        type: "audio",
+        mediaUrl: cue.audioUrl,
+        color: "#8B5CF6",
+        volume: cue.volume ?? project.soundtrack?.volume ?? 0.35,
+        metadata: {
+          musicCueId: cue.id,
+          mood: cue.mood,
+          volume: cue.volume ?? project.soundtrack?.volume ?? 0.35,
+        },
+      });
+    }
+  } else if (project.soundtrack?.audioUrl && !project.soundtrack?.excludedFromRender) {
     a3Clips.push({
       id: "clip_a3_bgm",
       trackId: "a3",
       title: `BGM: ${project.soundtrack.prompt || "Flow Music Soundtrack"}`,
-      startTime: 0,
+      startTime: project.soundtrack.startTime || 0,
       duration: totalDuration,
       sourceDuration: totalDuration,
-      trimStart: 0,
-      trimEnd: totalDuration,
+      trimStart: project.soundtrack.trimStart || 0,
+      trimEnd: (project.soundtrack.trimStart || 0) + totalDuration,
       type: "audio",
       mediaUrl: project.soundtrack.audioUrl,
       color: "#8B5CF6",

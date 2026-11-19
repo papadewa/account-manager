@@ -105,8 +105,8 @@ export class FlowAutomationController {
     }
 
     let detection = await flowPageDetector.detectPage(bridge);
-    if (detection.pageType === "PAGE_PROJECTS") {
-      flowLogger.info("Currently on PAGE_PROJECTS. Navigating to project editor...");
+    if (detection.pageType === "PAGE_PROJECTS" || detection.pageType === "PAGE_UNKNOWN") {
+      flowLogger.info(`Currently on ${detection.pageType}. Navigating to project editor...`);
       await flowPageDetector.ensureProjectEditor(bridge);
       detection = await flowPageDetector.detectPage(bridge);
     }

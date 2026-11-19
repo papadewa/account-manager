@@ -60,7 +60,8 @@ import {
   LayoutGrid,
   Settings as SettingsIcon,
   Maximize2,
-  Film
+  Film,
+  Mic
 } from "lucide-react";
 import { reconcileMultiViewOrder, reorderArray, calculatePaneNativeBounds } from "./lib/multiView";
 import appIconImg from "./assets/app_icon.png";
@@ -75,6 +76,7 @@ import { PRESET_COLOR_TOKENS, PRESET_COLOR_STYLES, defaultPresetColorFor, isPres
 import { FeedbackCard } from "./components/FeedbackCard";
 import { ManageExtensionsModal } from "./components/extensions/ManageExtensionsModal";
 import { AccountProxySelector } from "./components/AccountProxySelector";
+import { TtsSettingsPanel } from "./components/TtsSettingsPanel";
 import { CreativeStudioView } from "./studio/CreativeStudioView";
 import type { ExtensionRecord } from "./types";
 
@@ -189,6 +191,15 @@ export default function App(){
   const [collapsedSidebar,setCollapsedSidebar] = useState(false);
   const [collapsedGroups,setCollapsedGroups] = useState<Record<string,boolean>>({});
   const [view,setView] = useState<"dashboard"|"browser"|"storage"|"presets"|"studio">("dashboard");
+  // Creative Studio owns the live Google Flow webview. Leaving the studio for
+  // Workspace used to unmount the whole studio, destroying that webview and any
+  // running Auto-Pilot. Once opened, the studio stays mounted (hidden) for the
+  // rest of the session — same trick already used for the studio's own tabs.
+  const [studioMounted, setStudioMounted] = useState(view === "studio");
+  useEffect(() => {
+    if (view === "studio") setStudioMounted(true);
+  }, [view]);
+  const [studioAutoPilotRunning, setStudioAutoPilotRunning] = useState(false);
   const [isBulkMode, setIsBulkMode] = useState(false);
   const [selectedAccountIds, setSelectedAccountIds] = useState<string[]>([]);
   const [showCreatePreset, setShowCreatePreset] = useState(false);
@@ -307,7 +318,7 @@ export default function App(){
     verified_at: Date.now(),
   };
 
-  const [settingsTab,setSettingsTab] = useState<"general"|"storage"|"privacy"|"backup"|"license"|"about"|"extensions">("general");
+  const [settingsTab,setSettingsTab] = useState<"general"|"storage"|"privacy"|"backup"|"license"|"tts"|"about"|"extensions">("general");
   const [currentUser, setCurrentUser] = useState<any>(null);
   const [entitlement, setEntitlement] = useState<any>(DEFAULT_FREE_ENTITLEMENT);
   const [isEntitlementResolving, setIsEntitlementResolving] = useState(false);
@@ -2620,7 +2631,7 @@ export default function App(){
         {/* Left Sidebar */}
         {!focusMode && <div className={`shrink-0 bg-chrome border-r border-border flex flex-col transition-all duration-200 ${collapsedSidebar?"w-[72px]":"w-[280px]"}`} style={{borderRadius:"0 16px 16px 0"}}>
           {/* Brand Identity Header in Sidebar */}
-          <div className="p-3 border-b border-border/80 bg-bg-2/50 flex items-center gap-3">
+          <div className="p-3 border-b border-border/80 bg-bg-2/50 flex items-center gap-3 shrink-0">
             <img src={logoFolderImg} alt="Logo" className="w-9 h-8 object-contain shrink-0 drop-shadow-[0_0_10px_rgba(212,175,55,0.35)]" />
             {!collapsedSidebar && (
               <div className="min-w-0 flex-1">
@@ -2632,12 +2643,13 @@ export default function App(){
               </div>
             )}
           </div>
-          <div className="px-3 py-3 flex-1 overflow-y-auto">
-            {/* Workspace control (Phase N): moved down from the top header bar */}
+
+          {/* Pinned Workspace Header (Always stays in place when scrolling) */}
+          <div className="px-3 pt-3 pb-2 border-b border-border/60 shrink-0 bg-chrome z-10">
             <button
               onClick={()=>setCollapsedSidebar(!collapsedSidebar)}
               title={collapsedSidebar ? "Expand sidebar" : "Collapse sidebar"}
-              className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl border border-transparent hover:bg-surface text-text-secondary hover:text-text-primary transition-all duration-200 mb-1"
+              className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl border border-transparent hover:bg-surface text-text-secondary hover:text-text-primary transition-all duration-200"
             >
               <span className="w-8 h-8 rounded-lg bg-surface border border-border flex items-center justify-center shrink-0">
                 {collapsedSidebar ? <PanelLeftOpen size={16} /> : <PanelLeftClose size={16} />}
@@ -2649,6 +2661,9 @@ export default function App(){
                 </span>
               )}
             </button>
+          </div>
+
+          <div className="px-3 py-3 flex-1 overflow-y-auto">
             <div className="text-[10px] font-semibold tracking-[0.14em] text-text-muted mb-2 px-2">
               {collapsedSidebar ? "" : "WORKSPACE"}
             </div>
@@ -2951,7 +2966,48 @@ export default function App(){
         </div>}
 
         {/* Content Area */}
-        <div className="flex-1 flex flex-col min-w-0 bg-bg">
+        <div className="flex-1 flex flex-col min-w-0 bg-bg relative">
+          {/* Creative Studio stays mounted while the user works elsewhere, so a
+              running Auto-Pilot keeps its Flow webview alive. */}
+          {studioMounted && (
+            <div
+              className={`absolute inset-0 flex flex-col min-h-0 bg-bg ${
+                view === "studio" ? "z-20" : "opacity-0 pointer-events-none"
+              }`}
+              aria-hidden={view !== "studio"}
+            >
+              <CreativeStudioView
+                accounts={accounts}
+                groups={groups}
+                onOpenTtsSettings={() => {
+                  setSettingsTab("tts");
+                  setShowSet(true);
+                }}
+                onOpenAccountTab={(accId) => {
+                  const acc = accounts.find((a) => a.id === accId);
+                  if (acc) {
+                    openAccount(acc);
+                  }
+                }}
+                onAutoPilotRunningChange={setStudioAutoPilotRunning}
+              />
+            </div>
+          )}
+
+          {view !== "studio" && studioAutoPilotRunning && (
+            <button
+              onClick={() => setView("studio")}
+              className="absolute top-3 right-3 z-30 flex items-center gap-2 px-3 py-1.5 rounded-full bg-[#14161C]/95 border border-[#D4AF37]/60 text-[#D4AF37] text-[11px] font-bold shadow-lg hover:bg-[#D4AF37]/10"
+              title="Auto-Pilot masih berjalan di Creative Studio"
+            >
+              <span className="relative flex w-2 h-2">
+                <span className="absolute inline-flex w-full h-full rounded-full bg-[#D4AF37] opacity-70 animate-ping" />
+                <span className="relative inline-flex w-2 h-2 rounded-full bg-[#D4AF37]" />
+              </span>
+              Auto-Pilot live
+            </button>
+          )}
+
           {/* Storage View */}
           {view === "storage" ? (
             <div className="flex-1 overflow-y-auto bg-bg">
@@ -3412,17 +3468,8 @@ export default function App(){
               </div>
             </div>
           ) : view === "studio" ? (
-            /* Creative Studio View (AI Video Flow & Editor) */
-            <CreativeStudioView
-              accounts={accounts}
-              groups={groups}
-              onOpenAccountTab={(accId) => {
-                const acc = accounts.find((a) => a.id === accId);
-                if (acc) {
-                  openAccount(acc);
-                }
-              }}
-            />
+            /* Rendered by the persistent studio mount above. */
+            null
           ) : (
             <>
               {/* Top Tabs Bar */}
@@ -4831,6 +4878,9 @@ export default function App(){
                 <button onClick={()=>{ setSettingsTab("extensions"); refreshExtensions(); }} className={`w-full text-left px-3 py-2 rounded-xl text-xs font-semibold transition-colors flex items-center gap-2 ${settingsTab==="extensions"?"bg-surface border border-accent/30 text-accent":"text-text-muted hover:bg-surface hover:text-text-primary"}`}>
                   <Puzzle size={14} /> {t.extensionsTab || "EKSTENSI"}
                 </button>
+                <button onClick={()=>setSettingsTab("tts")} className={`w-full text-left px-3 py-2 rounded-xl text-xs font-semibold transition-colors flex items-center gap-2 ${settingsTab==="tts"?"bg-surface border border-accent/30 text-accent":"text-text-muted hover:bg-surface hover:text-text-primary"}`}>
+                  <Mic size={14} /> TTS & SUARA
+                </button>
                 <button onClick={()=>setSettingsTab("about")} className={`w-full text-left px-3 py-2 rounded-xl text-xs font-semibold transition-colors flex items-center gap-2 ${settingsTab==="about"?"bg-surface border border-accent/30 text-accent":"text-text-muted hover:bg-surface hover:text-text-primary"}`}>
                   <Info size={14} /> {t.aboutTab}
                 </button>
@@ -5436,6 +5486,8 @@ export default function App(){
                     </div>
                   </div>
                 )}
+
+                {settingsTab==="tts" && <TtsSettingsPanel />}
 
                 {settingsTab==="about" && (
                   <div className="space-y-5 text-center">

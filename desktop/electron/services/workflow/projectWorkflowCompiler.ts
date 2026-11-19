@@ -187,6 +187,8 @@ export function compileProjectToWorkflow(
           aspectRatio: normalizeFlowAspectRatio(project.aspectRatio),
           durationSeconds: shot.durationSeconds || 4,
           videoUrl: shot.videoUrl,
+          referenceImagePath: composedPrompt.referenceImage,
+          referenceImagePaths: composedPrompt.referenceImages,
         },
       });
 

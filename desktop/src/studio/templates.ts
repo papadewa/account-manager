@@ -1,4 +1,4 @@
-import type { FlowTemplate } from "./types";
+import type { CanvasExtraNode, FlowTemplate } from "./types";
 
 export const STUDIO_TEMPLATES: FlowTemplate[] = [
   // --- CREATOR TEMPLATES ---
@@ -377,6 +377,13 @@ export const STUDIO_TEMPLATES: FlowTemplate[] = [
         volume: 1,
         status: "idle"
       },
+      characters: [
+        {
+          id: "@watcher",
+          name: "The Watcher",
+          description: "Sosok tinggi kurus tidak wajar, tubuh seluruhnya hitam pekat, mata merah menyala, berdiri diam di antara pepohonan mati."
+        }
+      ],
       shots: [
         {
           id: "shot-1",
@@ -415,7 +422,7 @@ export const STUDIO_TEMPLATES: FlowTemplate[] = [
           id: "shot-4",
           shotNumber: 4,
           shotType: "Medium",
-          characters: [],
+          characters: ["@watcher"],
           visualPrompt: "Tall unnaturally slender silhouette standing motionless between two dead trees in dense mist, glowing red eyes",
           narration: "Bentuk bayangan hitam itu tidak memiliki wajah manusia.",
           sfx: "Low demonic whisper resonance",
@@ -474,12 +481,24 @@ export const STUDIO_TEMPLATES: FlowTemplate[] = [
         volume: 1,
         status: "idle"
       },
+      characters: [
+        {
+          id: "@kiki",
+          name: "Kiki si Kucing",
+          description: "Anak kucing putih fluffy bermata biru, memakai jas hujan kuning kecil, ekspresif dan ceria."
+        },
+        {
+          id: "@boni",
+          name: "Boni si Anak Anjing",
+          description: "Anak anjing golden retriever bertelinga floppy, ekor lebat, selalu membawa tongkat kayu mainan."
+        }
+      ],
       shots: [
         {
           id: "shot-1",
           shotNumber: 1,
           shotType: "Medium",
-          characters: [],
+          characters: ["@kiki"],
           visualPrompt: "Cute fluffy white kitten wearing tiny yellow raincoat playing in sunlit puddle, Studio Ghibli watercolor style 4k",
           narration: "Pagi yang cerah menyambut Kiki si anak kucing yang sangat gemar menjelajah taman bunga.",
           sfx: "Gentle bird chirp",
@@ -490,7 +509,7 @@ export const STUDIO_TEMPLATES: FlowTemplate[] = [
           id: "shot-2",
           shotNumber: 2,
           shotType: "Wide",
-          characters: [],
+          characters: ["@kiki", "@boni"],
           visualPrompt: "Friendly floppy-eared golden puppy bounds over holding a sparkling wooden toy wand in mouth",
           narration: "Tiba-tiba, Boni si anak anjing yang ceria datang mengajak Kiki mencari harta karun pelangi.",
           sfx: "Puppy joyful bark and bell chime",
@@ -501,7 +520,7 @@ export const STUDIO_TEMPLATES: FlowTemplate[] = [
           id: "shot-3",
           shotNumber: 3,
           shotType: "Medium",
-          characters: [],
+          characters: ["@kiki", "@boni"],
           visualPrompt: "Shimmering rainbow bridge magically appears across sparkling brook, colorful butterflies swirling around",
           narration: "Bersama-sama, mereka melintasi jembatan pelangi ajaib dengan penuh tawa gembira.",
           sfx: "Magic sparkle chime",
@@ -512,7 +531,7 @@ export const STUDIO_TEMPLATES: FlowTemplate[] = [
           id: "shot-4",
           shotNumber: 4,
           shotType: "Close-up",
-          characters: [],
+          characters: ["@kiki", "@boni"],
           visualPrompt: "Kitten and puppy discover miniature fairy treehouse with glowing lanterns and friendly squirrel wave",
           narration: "Di ujung pelangi, mereka menemukan rumah pohon mini dan sahabat-sahabat baru yang hangat.",
           sfx: "Gentle giggles and acoustic strum",
@@ -523,7 +542,7 @@ export const STUDIO_TEMPLATES: FlowTemplate[] = [
           id: "shot-5",
           shotNumber: 5,
           shotType: "Wide",
-          characters: [],
+          characters: ["@kiki", "@boni"],
           visualPrompt: "Warm golden sunset over gentle grassy hill as all animal friends enjoy honey strawberry picnic together",
           narration: "Sahabat sejati selalu membuat petualangan sederhana terasa luar biasa.",
           sfx: "Happy whistling and warm string swell",
@@ -562,12 +581,19 @@ export const STUDIO_TEMPLATES: FlowTemplate[] = [
         volume: 1,
         status: "idle"
       },
+      characters: [
+        {
+          id: "@maya",
+          name: "Maya",
+          description: "Perempuan Indonesia 27 tahun, rambut hitam diikat messy bun, kulit glowing natural, memakai kaus putih bersih dan cardigan beige."
+        }
+      ],
       shots: [
         {
           id: "shot-1",
           shotNumber: 1,
           shotType: "Close-up",
-          characters: [],
+          characters: ["@maya"],
           visualPrompt: "Frustrated young woman looking at messy skincare products on bathroom vanity, relatable real lighting",
           narration: "Kalian ngerasa gak sih, udah coba puluhan produk tapi kulit wajah masih kusam dan kering?",
           durationSeconds: 4,
@@ -577,7 +603,7 @@ export const STUDIO_TEMPLATES: FlowTemplate[] = [
           id: "shot-2",
           shotNumber: 2,
           shotType: "Medium",
-          characters: [],
+          characters: ["@maya"],
           visualPrompt: "Woman touching cheek looking in mirror with concern under soft natural light",
           narration: "Apalagi kalau ada acara penting tapi bekas jerawat susah banget pudarnya.",
           durationSeconds: 5,
@@ -598,7 +624,7 @@ export const STUDIO_TEMPLATES: FlowTemplate[] = [
           id: "shot-4",
           shotNumber: 4,
           shotType: "Close-up",
-          characters: [],
+          characters: ["@maya"],
           visualPrompt: "Close-up of radiant glowing cheek skin with natural dewy texture, smiling happily",
           narration: "Dalam 7 hari pemakaian rutin, kulit terasa jauh lebih kenyal, cerah, dan glowing alami!",
           sfx: "Soft sparkle sound",
@@ -609,7 +635,7 @@ export const STUDIO_TEMPLATES: FlowTemplate[] = [
           id: "shot-5",
           shotNumber: 5,
           shotType: "Medium",
-          characters: [],
+          characters: ["@maya"],
           visualPrompt: "Person pointing excited towards bottom left corner of screen where promo tag glows",
           narration: "Mumpung lagi ada promo spesial, klik keranjang kuning di bawah sekarang sebelum kehabisan!",
           sfx: "Pop alert chime",
@@ -646,6 +672,13 @@ export const STUDIO_TEMPLATES: FlowTemplate[] = [
         volume: 1,
         status: "idle"
       },
+      characters: [
+        {
+          id: "@elena",
+          name: "Elena",
+          description: "Model perempuan elegan usia 30-an, rambut hitam sleek, gaun sutra hitam mengalir, perhiasan emas minimalis, ekspresi tenang dan percaya diri."
+        }
+      ],
       shots: [
         {
           id: "shot-1",
@@ -662,7 +695,7 @@ export const STUDIO_TEMPLATES: FlowTemplate[] = [
           id: "shot-2",
           shotNumber: 2,
           shotType: "Wide",
-          characters: [],
+          characters: ["@elena"],
           visualPrompt: "Elegant woman in flowing black silk gown walking across modern marble architecture at golden hour",
           narration: "Sebuah harmoni antara kemewahan abadi dan keanggunan modern.",
           durationSeconds: 6,
@@ -683,7 +716,7 @@ export const STUDIO_TEMPLATES: FlowTemplate[] = [
           id: "shot-4",
           shotNumber: 4,
           shotType: "Medium",
-          characters: [],
+          characters: ["@elena"],
           visualPrompt: "Woman turning towards camera with subtle enigmatic smile, silhouette against architectural glass window",
           narration: "Hadirkan kehadiran yang tak terlupakan di setiap langkahmu.",
           durationSeconds: 6,
@@ -730,12 +763,19 @@ export const STUDIO_TEMPLATES: FlowTemplate[] = [
         volume: 1,
         status: "idle"
       },
+      characters: [
+        {
+          id: "@dina",
+          name: "Dina",
+          description: "Host affiliate perempuan 24 tahun, rambut panjang bergelombang, outfit kasual cerah, energik dan ekspresif di depan kamera."
+        }
+      ],
       shots: [
         {
           id: "shot-1",
           shotNumber: 1,
           shotType: "Medium",
-          characters: [],
+          characters: ["@dina"],
           visualPrompt: "Excited person pointing towards bottom left corner of screen where shopping cart appears, bright studio room",
           narration: "Stop scrolling! Yang lagi cari barang viral ini, hari ini lagi ada diskon 50% di keranjang kuning!",
           sfx: "Pop alert sound",
@@ -756,7 +796,7 @@ export const STUDIO_TEMPLATES: FlowTemplate[] = [
           id: "shot-3",
           shotNumber: 3,
           shotType: "POV",
-          characters: [],
+          characters: ["@dina"],
           visualPrompt: "First person POV holding product and demonstrating hands-on instant practical use",
           narration: "Bisa dipakai setiap hari dan bikin kerjaan rumah kalian jadi dua kali lebih gampang.",
           sfx: "Upbeat click chime",
@@ -767,7 +807,7 @@ export const STUDIO_TEMPLATES: FlowTemplate[] = [
           id: "shot-4",
           shotNumber: 4,
           shotType: "Medium",
-          characters: [],
+          characters: ["@dina"],
           visualPrompt: "Fast camera push-in with big glowing arrow pointing to yellow shopping bag icon, confetti animation",
           narration: "Voucher diskonnya terbatas cuma untuk 100 orang pertama. Buruan checkout sekarang!",
           sfx: "Cash register / win chime",
@@ -863,3 +903,307 @@ export const STUDIO_TEMPLATES: FlowTemplate[] = [
     }
   }
 ];
+
+export interface TemplateCanvasExample {
+  node: CanvasExtraNode;
+  /** 1-based shot numbers this card is wired into. */
+  shotNumbers: number[];
+}
+
+/**
+ * Canvas examples seeded when a template is opened. Each template only carries
+ * the cards its production actually needs: a faceless short may need direction
+ * + archival footage, a product ad needs a character + hero property, and a
+ * documentary may need a moodboard + archival footage. Cards are wired to real
+ * shots so users can trace how each card changes the prompt or overlay.
+ */
+export const TEMPLATE_CANVAS_EXAMPLES: Record<string, TemplateCanvasExample[]> = {
+  "viral-shorts": [
+    {
+      node: {
+        id: "tpl-viral-text",
+        kind: "text",
+        label: "Arahan visual",
+        text: "Dokumenter bawah laut sinematik, bioluminesensi teal, handheld urgency, tanpa teks di layar kecuali CTA akhir.",
+      },
+      shotNumbers: [1, 2, 3, 4, 5, 6],
+    },
+    {
+      node: {
+        id: "tpl-viral-image",
+        kind: "image",
+        label: "Moodboard palung laut",
+        mediaUrl: "https://images.unsplash.com/photo-1518837695005-2083093ee35b?auto=format&fit=crop&w=800&q=80",
+        text: "Air hitam pekat, cahaya biru dari bioluminesensi, partikel plankton, kontras tinggi.",
+      },
+      shotNumbers: [1, 4],
+    },
+    {
+      node: {
+        id: "tpl-viral-video",
+        kind: "video",
+        label: "Footage arsip kapal selam",
+        text: "Sisipkan footage instrumen kapal selam, sonar hijau, dan lampu sorot yang menyapu kegelapan.",
+      },
+      shotNumbers: [4],
+    },
+  ],
+  "cinematic-film": [
+    {
+      node: {
+        id: "tpl-cinema-text",
+        kind: "text",
+        label: "Arahan kamera",
+        text: "Anamorphic 2.39:1, debu merah Mars, siluet backlight, trailer pacing lambat dengan satu braam di akhir.",
+      },
+      shotNumbers: [1, 2, 3, 4, 5, 6, 7],
+    },
+    {
+      node: {
+        id: "tpl-cinema-image",
+        kind: "image",
+        label: "Moodboard Mars",
+        mediaUrl: "https://images.unsplash.com/photo-1614728894747-a83421e2b9c9?auto=format&fit=crop&w=800&q=80",
+        text: "Langit oranye gelap, debu halus, batu vulkanik, satu sumber cahaya matahari rendah.",
+      },
+      shotNumbers: [1, 3, 6],
+    },
+    {
+      node: {
+        id: "tpl-cinema-property",
+        kind: "property",
+        label: "Monolith obsidian",
+        mediaUrl: "https://images.unsplash.com/photo-1519681393784-d120267933ba?auto=format&fit=crop&w=800&q=80",
+        text: "Spire geometris raksasa dari mineral obsidian, retakan sian pucat, permukaan memantulkan debu Mars.",
+      },
+      shotNumbers: [4, 6],
+    },
+  ],
+  "deep-doc": [
+    {
+      node: {
+        id: "tpl-doc-text",
+        kind: "text",
+        label: "Arahan arsip",
+        text: "Grain film 35mm, warna tanah yang redup, push-in arsip lambat, tanpa gerakan kamera modern.",
+      },
+      shotNumbers: [1, 2, 3, 4, 5, 6],
+    },
+    {
+      node: {
+        id: "tpl-doc-image",
+        kind: "image",
+        label: "Moodboard Pompeii",
+        mediaUrl: "https://images.unsplash.com/photo-1552832230-c0197dd311b5?auto=format&fit=crop&w=800&q=80",
+        text: "Batu volkanik abu-abu, fresco pudar, cahaya matahari Mediterania, bayangan kolom Romawi.",
+      },
+      shotNumbers: [1, 5, 6],
+    },
+    {
+      node: {
+        id: "tpl-doc-video",
+        kind: "video",
+        label: "Arsip letusan",
+        text: "Sisipkan footage abu vulkanik, arsip hitam putih, dan ilustrasi kolom piroklastik.",
+      },
+      shotNumbers: [5],
+    },
+  ],
+  "lofi-ambience": [
+    {
+      node: {
+        id: "tpl-lofi-text",
+        kind: "text",
+        label: "Arahan loop",
+        text: "Kamera statis, loop seamless 15 detik, hujan di jendela, neon reflections, tanpa cuts.",
+      },
+      shotNumbers: [1],
+    },
+    {
+      node: {
+        id: "tpl-lofi-image",
+        kind: "image",
+        label: "Moodboard kafe hujan",
+        mediaUrl: "https://images.unsplash.com/photo-1501339847302-ac426a4a7cbb?auto=format&fit=crop&w=800&q=80",
+        text: "Interior kafe hangat, jendela basah, neon ungu-biru di luar, uap kopi tipis.",
+      },
+      shotNumbers: [1],
+    },
+    {
+      node: {
+        id: "tpl-lofi-property",
+        kind: "property",
+        label: "Cangkir kopi keramik",
+        mediaUrl: "https://images.unsplash.com/photo-1514228742587-6b1558fcca3d?auto=format&fit=crop&w=800&q=80",
+        text: "Cangkir keramik matte warna krem, uap halus, pantulan neon biru di permukaan kopi.",
+      },
+      shotNumbers: [1],
+    },
+  ],
+  "horror-creepypasta": [
+    {
+      node: {
+        id: "tpl-horror-text",
+        kind: "text",
+        label: "Arahan horor",
+        text: "POV flashlight, grain kasar, desaturated teal, tanpa jump-scare murah, ketegangan dibangun lewat ruang kosong.",
+      },
+      shotNumbers: [1, 2, 3, 4, 5, 6],
+    },
+    {
+      node: {
+        id: "tpl-horror-image",
+        kind: "image",
+        label: "Moodboard hutan malam",
+        mediaUrl: "https://images.unsplash.com/photo-1509114397022-ed747cca3f65?auto=format&fit=crop&w=800&q=80",
+        text: "Kabut tebal, pohon pinus hitam, cahaya senter kuning pucat, langit tanpa bulan.",
+      },
+      shotNumbers: [1, 4],
+    },
+    {
+      node: {
+        id: "tpl-horror-property",
+        kind: "property",
+        label: "Ukiran okultisme",
+        mediaUrl: "https://images.unsplash.com/photo-1509248961158-e54f6934749c?auto=format&fit=crop&w=800&q=80",
+        text: "Ukiran simbol melingkar pada kulit pohon warped, resin segar menetes, tepi kayu gelap dan lembap.",
+      },
+      shotNumbers: [2],
+    },
+  ],
+  "children-storybook": [
+    {
+      node: {
+        id: "tpl-kids-text",
+        kind: "text",
+        label: "Arahan animasi",
+        text: "Studio Ghibli watercolor, pastel lembut, kamera pelan dan ramah anak, tanpa teks menakutkan.",
+      },
+      shotNumbers: [1, 2, 3, 4, 5],
+    },
+    {
+      node: {
+        id: "tpl-kids-image",
+        kind: "image",
+        label: "Moodboard dunia peri",
+        mediaUrl: "https://images.unsplash.com/photo-1534447677768-be436bb09401?auto=format&fit=crop&w=800&q=80",
+        text: "Padang rumput pastel, jembatan pelangi, lentera kecil, kupu-kupu warna lembut.",
+      },
+      shotNumbers: [3, 5],
+    },
+    {
+      node: {
+        id: "tpl-kids-property",
+        kind: "property",
+        label: "Tongkat peri kayu",
+        mediaUrl: "https://images.unsplash.com/photo-1518709268805-4e9042af9f23?auto=format&fit=crop&w=800&q=80",
+        text: "Tongkat kayu kecil berukir spiral, ujung kristal kuning hangat, kilau bintang halus saat digerakkan.",
+      },
+      shotNumbers: [2, 3],
+    },
+  ],
+  "ads-ugc-pas": [
+    {
+      node: {
+        id: "tpl-ugc-text",
+        kind: "text",
+        label: "Arahan UGC",
+        text: "Realisme iPhone selfie, cahaya jendela natural, jump cut cepat, caption besar, ekspresi jujur tanpa akting berlebihan.",
+      },
+      shotNumbers: [1, 2, 3, 4, 5],
+    },
+    {
+      node: {
+        id: "tpl-ugc-property",
+        kind: "property",
+        label: "Serum kaca amber",
+        mediaUrl: "https://images.unsplash.com/photo-1620916566398-39f1143ab7be?auto=format&fit=crop&w=800&q=80",
+        text: "Botol serum kaca amber dengan dropper hitam, label minimalis krem, tekstur cairan bening keemasan.",
+      },
+      shotNumbers: [3, 4],
+    },
+  ],
+  "ads-luxury-brand": [
+    {
+      node: {
+        id: "tpl-luxury-text",
+        kind: "text",
+        label: "Arahan luxury",
+        text: "Macro slow motion, golden hour, marmer dan emas, tanpa teks di layar, pacing tenang dan percaya diri.",
+      },
+      shotNumbers: [1, 2, 3, 4, 5],
+    },
+    {
+      node: {
+        id: "tpl-luxury-image",
+        kind: "image",
+        label: "Moodboard marmer & emas",
+        mediaUrl: "https://images.unsplash.com/photo-1523293182086-7651a899d37f?auto=format&fit=crop&w=800&q=80",
+        text: "Marmer putih hangat, refleksi emas, bayangan arsitektural tajam, cahaya sore rendah.",
+      },
+      shotNumbers: [1, 3, 5],
+    },
+    {
+      node: {
+        id: "tpl-luxury-property",
+        kind: "property",
+        label: "Botol parfum kristal",
+        mediaUrl: "https://images.unsplash.com/photo-1541643600914-78b084683601?auto=format&fit=crop&w=800&q=80",
+        text: "Botol parfum kristal faceted, cairan emas, tutup logam brushed gold, logo emboss minimalis, pantulan cahaya tajam.",
+      },
+      shotNumbers: [1, 3, 5],
+    },
+  ],
+  "ads-flash-sale": [
+    {
+      node: {
+        id: "tpl-flash-text",
+        kind: "text",
+        label: "Arahan affiliate",
+        text: "Fast cuts, caption kuning tebal, panah ke keranjang kuning, energi tinggi, durasi tiap shot di bawah 5 detik.",
+      },
+      shotNumbers: [1, 2, 3, 4],
+    },
+    {
+      node: {
+        id: "tpl-flash-property",
+        kind: "property",
+        label: "Produk flash sale",
+        mediaUrl: "https://images.unsplash.com/photo-1523275335684-37898b6baf30?auto=format&fit=crop&w=800&q=80",
+        text: "Produk utama ditampilkan besar di tengah frame, kemasan premium, label diskon 50%, bayangan bersih.",
+      },
+      shotNumbers: [2],
+    },
+  ],
+  "ads-b2b-saas": [
+    {
+      node: {
+        id: "tpl-saas-image",
+        kind: "image",
+        label: "Moodboard kantor modern",
+        mediaUrl: "https://images.unsplash.com/photo-1497366754035-f200968a6e72?auto=format&fit=crop&w=800&q=80",
+        text: "Kantor kaca modern, meja bersih, layar besar, cahaya biru dingin, suasana tim yang fokus.",
+      },
+      shotNumbers: [1, 4],
+    },
+    {
+      node: {
+        id: "tpl-saas-property",
+        kind: "property",
+        label: "Dashboard SaaS",
+        mediaUrl: "https://images.unsplash.com/photo-1551288049-bebda4e38f71?auto=format&fit=crop&w=800&q=80",
+        text: "Dashboard gelap dengan grafik real-time, kartu metrik biru-ungu, node workflow saling terhubung, angka pertumbuhan 300%.",
+      },
+      shotNumbers: [2, 3],
+    },
+    {
+      node: {
+        id: "tpl-saas-video",
+        kind: "video",
+        label: "Screen recording workflow",
+        text: "Gunakan screen recording kursor mengotomasi pipeline dan ribuan baris data diproses.",
+      },
+      shotNumbers: [3],
+    },
+  ],
+};

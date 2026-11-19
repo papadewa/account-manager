@@ -9,6 +9,8 @@ interface PreviewCompositorProps {
   currentTime: number;
   isPlaying: boolean;
   muted: boolean;
+  /** Mute only the picture track's source audio, not the A1/A2/A3 mixer. */
+  v1Muted?: boolean;
   volume: number;
   onTimeUpdate: (time: number) => void;
   onEnded?: () => void;
@@ -41,6 +43,7 @@ export function PreviewCompositor({
   currentTime,
   isPlaying,
   muted,
+  v1Muted = false,
   volume,
   onTimeUpdate,
   onEnded,
@@ -60,6 +63,10 @@ export function PreviewCompositor({
   } | null>(null);
   const v1VideoRefs = useRef<Map<string, HTMLVideoElement>>(new Map());
   const overlayVideoRefs = useRef<Map<string, HTMLVideoElement>>(new Map());
+  // Scrubbing can outpace the decoder. Keep only the newest target instead of
+  // queueing a seek per mouse event, which is what made the picture stall.
+  const pendingV1SeekRef = useRef<Map<string, number>>(new Map());
+  const pendingOverlaySeekRef = useRef<Map<string, number>>(new Map());
   const audioRef = useRef<PreviewAudioEngine | null>(null);
   const timeRef = useRef(currentTime);
   timeRef.current = currentTime;
@@ -204,6 +211,42 @@ export function PreviewCompositor({
     // currentTime intentionally not a dep: playback starts from its value at play time.
   }, [isPlaying, composition.durationSeconds, loopRange?.start, loopRange?.end]);
 
+  const requestVideoSeek = (
+    id: string,
+    video: HTMLVideoElement | undefined,
+    desired: number,
+    threshold: number,
+    pending: Map<string, number>
+  ) => {
+    if (!video) return;
+    if (video.seeking) {
+      pending.set(id, desired);
+      return;
+    }
+    if (Math.abs(video.currentTime - desired) <= threshold) {
+      pending.delete(id);
+      return;
+    }
+    pending.delete(id);
+    try {
+      video.currentTime = Math.max(0, desired);
+    } catch {}
+  };
+
+  const flushPendingVideoSeek = (
+    id: string,
+    video: HTMLVideoElement,
+    pending: Map<string, number>
+  ) => {
+    const desired = pending.get(id);
+    if (desired === undefined) return;
+    pending.delete(id);
+    if (Math.abs(video.currentTime - desired) <= 0.01) return;
+    try {
+      video.currentTime = Math.max(0, desired);
+    } catch {}
+  };
+
   // Keep media elements and the audio mixer in sync with the playhead.
   useEffect(() => {
     // While paused (scrubbing), follow the playhead closely so the preview
@@ -216,17 +259,19 @@ export function PreviewCompositor({
       if (!video) continue;
       const desired = (clip.sourceInFrame + (frame - clip.startFrame)) / composition.fps;
       const layer = v1Layers.get(clip.id);
-      video.muted = muted;
-      video.volume = Math.max(0, Math.min(1, volume * (layer ? layer.gain : 1)));
-      if (Math.abs(video.currentTime - desired) > seekThreshold) {
-        try {
-          video.currentTime = Math.max(0, desired);
-        } catch {}
-      }
+      // V1 mute belongs to this source only; the A1/A2/A3 mixer stays audible.
+      video.muted = muted || v1Muted;
+      video.volume = Math.max(
+        0,
+        Math.min(1, volume * (layer ? layer.gain : 1) * (composition.tracks.v1?.volume ?? 1))
+      );
+      requestVideoSeek(clip.id, video, desired, seekThreshold, pendingV1SeekRef.current);
       if (isPlaying) {
-        const p = video.play();
-        if (p && typeof p.catch === "function") p.catch(() => {});
-      } else {
+        if (video.paused) {
+          const p = video.play();
+          if (p && typeof p.catch === "function") p.catch(() => {});
+        }
+      } else if (!video.paused) {
         video.pause();
       }
     }
@@ -235,15 +280,13 @@ export function PreviewCompositor({
       const clip = overlays.find((o) => o.id === id);
       if (!clip) continue;
       const target = (clip.sourceInFrame + (Math.round(currentTime * composition.fps) - clip.startFrame)) / composition.fps;
-      if (Math.abs(el.currentTime - target) > seekThreshold) {
-        try {
-          el.currentTime = Math.max(0, target);
-        } catch {}
-      }
+      requestVideoSeek(id, el, target, seekThreshold, pendingOverlaySeekRef.current);
       if (isPlaying) {
-        const p = el.play();
-        if (p && typeof p.catch === "function") p.catch(() => {});
-      } else {
+        if (el.paused) {
+          const p = el.play();
+          if (p && typeof p.catch === "function") p.catch(() => {});
+        }
+      } else if (!el.paused) {
         el.pause();
       }
     }
@@ -285,6 +328,7 @@ export function PreviewCompositor({
     composition.durationFrames,
     overlays.map((o) => o.id).join("|"),
     muted,
+    v1Muted,
     volume,
   ]);
 
@@ -359,9 +403,12 @@ export function PreviewCompositor({
               onCanPlay={() => {
                 const el = v1VideoRefs.current.get(clip.id);
                 if (!el || !isPlaying) return;
-                const p = el.play();
-                if (p && typeof p.catch === "function") p.catch(() => {});
+                if (el.paused) {
+                  const p = el.play();
+                  if (p && typeof p.catch === "function") p.catch(() => {});
+                }
               }}
+              onSeeked={(e) => flushPendingVideoSeek(clip.id, e.currentTarget, pendingV1SeekRef.current)}
               onError={() => {
                 (window as any).__studioPreviewError = `V1 media failed: ${clip.mediaPath}`;
               }}
@@ -420,6 +467,9 @@ export function PreviewCompositor({
                 const el = overlayVideoRefs.current.get(clip.id);
                 if (el) el.currentTime = clip.sourceInFrame / composition.fps;
               }}
+              onSeeked={(e) =>
+                flushPendingVideoSeek(clip.id, e.currentTarget, pendingOverlaySeekRef.current)
+              }
             />
           ) : (
             <div

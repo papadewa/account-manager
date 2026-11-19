@@ -170,6 +170,25 @@ function trackState(project: StudioProject, id: string, defaults: Partial<Compos
   };
 }
 
+/**
+ * Chooses the A3 music source without guessing: a soundtrack and automatic mood
+ * cues can both exist after a re-run, and the most recently produced one is the
+ * one the project expects to hear. Missing timestamps count as oldest, with the
+ * single soundtrack winning the tie for projects created before timestamps.
+ */
+export function isSoundtrackActive(project: StudioProject): boolean {
+  if (!project.soundtrack?.audioUrl || project.soundtrack.excludedFromRender === true) return false;
+  const latestCue = (project.musicCues || [])
+    .filter(
+      (cue) =>
+        Boolean(cue.audioUrl) &&
+        cue.status === "completed" &&
+        !cue.excludedFromRender
+    )
+    .reduce((latest, cue) => Math.max(latest, Number(cue.updatedAt) || 0), 0);
+  return (Number(project.soundtrack.updatedAt) || 0) >= latestCue;
+}
+
 export function buildComposition(project: StudioProject, options: CompositionOptions = {}): Composition {
   const { width, height } = resolutionFor(project);
   const compWidth = Math.max(2, options.width ?? width);
@@ -181,7 +200,9 @@ export function buildComposition(project: StudioProject, options: CompositionOpt
     t1: trackState(project, "t1", { visible: true, volume: 1 }),
     a1: trackState(project, "a1", { volume: 1 }),
     a2: trackState(project, "a2", { volume: 1 }),
-    a3: trackState(project, "a3", { volume: project.soundtrack?.volume ?? 0.35 }),
+    // A3 is kept at unity here; the BGM fader is baked into each clip's gain
+    // below so the preview mixer and the FFmpeg export use the same value.
+    a3: trackState(project, "a3", { volume: 1 }),
   };
   for (const extra of project.extraTracks || []) {
     if (!tracks[extra.id]) {
@@ -194,6 +215,7 @@ export function buildComposition(project: StudioProject, options: CompositionOpt
 
   let cursor = 0;
   let previousDurationFrames = 0;
+  const shotFrameWindows = new Map<string, { start: number; duration: number }>();
   // The canvas gate marks disconnected shots as excluded; the editor, preview
   // and export all derive from this same list so they show the rendered master.
   for (const shot of (project.shots || []).filter((shot) => !shot.excludedFromRender)) {
@@ -251,8 +273,12 @@ export function buildComposition(project: StudioProject, options: CompositionOpt
       );
       const narrationSource = Math.max(narrationIn + 1, secondsToFrames(narrationSourceSeconds, fps));
       const requestedVoiceFrames = Math.max(1, narrationSource - narrationIn);
-      const startFrameWithOffset = Math.max(0, Math.min(durationFrames - 1, startFrame + narrationOffsetFrames));
-      const voiceFrames = Math.max(1, Math.min(requestedVoiceFrames, durationFrames - startFrameWithOffset));
+      // The offset is local to the shot; clamping it against the absolute
+      // timeline position pushed narration on later shots backwards (and could
+      // collapse it to a single frame).
+      const localOffsetFrames = Math.max(0, Math.min(durationFrames - 1, narrationOffsetFrames));
+      const startFrameWithOffset = startFrame + localOffsetFrames;
+      const voiceFrames = Math.max(1, Math.min(requestedVoiceFrames, durationFrames - localOffsetFrames));
       const voiceSeconds = framesToSeconds(voiceFrames, fps);
       audios.push({
         id: `clip_a1_${shot.id}`,
@@ -272,11 +298,65 @@ export function buildComposition(project: StudioProject, options: CompositionOpt
       });
     }
 
+    shotFrameWindows.set(shot.id, { start: startFrame, duration: durationFrames });
     previousDurationFrames = durationFrames;
     cursor = startFrame + durationFrames;
   }
 
-  const durationFrames = Math.max(1, cursor);
+  // Timeline length is the longest strip on any lane, not just the video. A
+  // long BGM/overlay/SFX strip used to be clamped to the video end, which is
+  // why the playhead stopped while a visibly longer strip was still on screen.
+  const videoDurationFrames = Math.max(1, cursor);
+  const soundtrackReady = isSoundtrackActive(project);
+  // A soundtrack with audio is the BGM the user generated or imported. Only
+  // fall back to automatic mood cues when no single bed exists; otherwise an
+  // old library cue could play while the timeline stored the new Flow Music.
+  const cueClips = soundtrackReady
+    ? []
+    : (project.musicCues || []).filter(
+        (cue) =>
+          Boolean(cue.audioUrl) &&
+          cue.status !== "failed" &&
+          !cue.excludedFromRender &&
+          project.soundtrack?.excludedFromRender !== true
+      );
+  const cueWindows = cueClips.map((cue) => {
+    const windows = (cue.shotIds || [])
+      .map((shotId) => shotFrameWindows.get(shotId))
+      .filter((window): window is { start: number; duration: number } => Boolean(window));
+    const derivedStart = windows.length > 0 ? windows[0].start : 0;
+    const derivedEnd =
+      windows.length > 0
+        ? windows[windows.length - 1].start + windows[windows.length - 1].duration
+        : derivedStart + secondsToFrames(num(cue.duration, 1), fps);
+    const storedStartSeconds = num(cue.startTime, 0);
+    const startFrame = Math.max(
+      0,
+      secondsToFrames(storedStartSeconds > 0 ? storedStartSeconds : derivedStart / fps, fps)
+    );
+    const storedDuration = num(cue.duration, 0);
+    const endFrame =
+      storedDuration > 0
+        ? startFrame + Math.max(1, secondsToFrames(storedDuration, fps))
+        : Math.max(startFrame + 1, derivedEnd);
+    return { cue, startFrame, endFrame };
+  });
+  const sfxEndFrames = (project.sfxClips || []).map((sfx) =>
+    secondsToFrames(Math.max(0, num(sfx.startTime, 0)) + Math.max(1, num(sfx.duration, 2)), fps)
+  );
+  const soundtrackStartFrame = Math.max(0, secondsToFrames(num(project.soundtrack?.startTime, 0), fps));
+  const soundtrackDurationSeconds = num(project.soundtrack?.duration, 0);
+  const soundtrackEndFrame =
+    soundtrackReady && soundtrackDurationSeconds > 0
+      ? soundtrackStartFrame + Math.max(1, secondsToFrames(soundtrackDurationSeconds, fps))
+      : 0;
+  const durationFrames = Math.max(
+    1,
+    videoDurationFrames,
+    ...sfxEndFrames,
+    ...cueWindows.map((cue) => cue.endFrame),
+    soundtrackEndFrame
+  );
 
   const overlays = project.overlays || [];
   overlays.forEach((ov, index) => {
@@ -309,9 +389,8 @@ export function buildComposition(project: StudioProject, options: CompositionOpt
   });
 
   (project.sfxClips || []).forEach((sfx) => {
-    const startFrame = Math.max(0, Math.min(durationFrames - 1, secondsToFrames(num(sfx.startTime, 0), fps)));
-    const requested = Math.max(1, secondsToFrames(num(sfx.duration, 2), fps));
-    const duration = Math.max(1, Math.min(requested, durationFrames - startFrame));
+    const startFrame = Math.max(0, secondsToFrames(num(sfx.startTime, 0), fps));
+    const duration = Math.max(1, secondsToFrames(num(sfx.duration, 2), fps));
     audios.push({
       id: sfx.id,
       trackId: sfx.trackId || "a2",
@@ -330,18 +409,48 @@ export function buildComposition(project: StudioProject, options: CompositionOpt
     });
   });
 
+  if (cueClips.length > 0) {
+    for (const { cue, startFrame, endFrame } of cueWindows) {
+      const requestedFrames = Math.max(1, endFrame - startFrame);
+      const cueFrames = Math.max(1, Math.min(requestedFrames, durationFrames - startFrame));
+      const cueSeconds = framesToSeconds(cueFrames, fps);
+      const defaultFade = Math.min(0.6, cueSeconds / 4);
+      audios.push({
+        id: `clip_a3_${cue.id}`,
+        trackId: cue.trackId || "a3",
+        kind: "bgm",
+        title: `BGM: ${cue.mood} • ${cue.prompt.split(",")[0] || "Cinematic score"}`,
+        mediaPath: cue.audioUrl,
+        startFrame,
+        durationFrames: cueFrames,
+        // A split cue keeps playing from where the first half ended instead of
+        // restarting its bed.
+        sourceInFrame: secondsToFrames(num(cue.trimStart, 0), fps),
+        gain: Math.max(0, Math.min(1, num(cue.volume, num(project.soundtrack?.volume, 0.35)))),
+        fadeInSeconds: Math.max(0, Math.min(cueSeconds / 2, num(cue.fadeIn, defaultFade))),
+        fadeOutSeconds: Math.max(0, Math.min(cueSeconds / 2, num(cue.fadeOut, defaultFade))),
+        loop: true,
+        duck: true,
+        enabled: true,
+      });
+    }
+  }
+
   const bgmPath = project.soundtrack?.audioUrl;
-  if (bgmPath && !project.soundtrack?.excludedFromRender) {
+  if (cueClips.length === 0 && bgmPath && !project.soundtrack?.excludedFromRender) {
     const bgmStartSeconds = num(project.soundtrack?.startTime, 0);
     const bgmTrimStartSeconds = num(project.soundtrack?.trimStart, 0);
-    const bgmDurationSeconds = num(project.soundtrack?.duration, framesToSeconds(durationFrames, fps));
     const bgmStartFrame = Math.max(0, Math.min(durationFrames - 1, secondsToFrames(bgmStartSeconds, fps)));
+    const bgmDurationSeconds =
+      soundtrackDurationSeconds > 0
+        ? soundtrackDurationSeconds
+        : framesToSeconds(Math.max(1, durationFrames - bgmStartFrame), fps);
     const bgmDurationFrames = Math.max(1, Math.min(secondsToFrames(bgmDurationSeconds, fps), durationFrames - bgmStartFrame));
     const bgmSeconds = framesToSeconds(bgmDurationFrames, fps);
     const defaultFade = Math.min(0.75, bgmSeconds / 4);
     audios.push({
       id: "clip_a3_bgm",
-      trackId: "a3",
+      trackId: project.soundtrack?.trackId || "a3",
       kind: "bgm",
       title: `BGM: ${project.soundtrack?.prompt || "Soundtrack"}`,
       mediaPath: bgmPath,

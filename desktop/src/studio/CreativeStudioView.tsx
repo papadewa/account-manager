@@ -2,8 +2,8 @@ import React, { useState, useEffect, useCallback, useRef } from "react";
 import {
   Layers,
   Film,
+  Clapperboard,
   Sparkles,
-  UserCheck,
   ChevronDown,
   Monitor,
   Share2,
@@ -15,6 +15,7 @@ import type { StudioProject, StudioViewMode, FlowConnectionStatus } from "./type
 import { migrateStudioProject } from "./types";
 import { FlowCanvas } from "./FlowCanvas";
 import { StudioEditor } from "./StudioEditor";
+import { DirectorView } from "./director/DirectorView";
 import { StudioErrorBoundary } from "./StudioErrorBoundary";
 import { STUDIO_TEMPLATES } from "./templates";
 import { JobRecoveryPanel } from "./JobRecoveryPanel";
@@ -23,6 +24,8 @@ interface CreativeStudioViewProps {
   accounts: Account[];
   groups: Group[];
   onOpenAccountTab?: (accountId: string) => void;
+  onOpenTtsSettings?: () => void;
+  onAutoPilotRunningChange?: (running: boolean) => void;
 }
 
 const STORAGE_KEY = "account_manager_studio_projects";
@@ -61,9 +64,13 @@ export const CreativeStudioView: React.FC<CreativeStudioViewProps> = ({
   accounts,
   groups,
   onOpenAccountTab,
+  onOpenTtsSettings,
+  onAutoPilotRunningChange,
 }) => {
-  // Current view mode: Flow Canvas or Studio Editor
+  // Current view mode: Flow Canvas, Video Editor, or Creative Director
   const [viewMode, setViewMode] = useState<StudioViewMode>("canvas");
+  // Explains a refused Auto-Pilot handoff (Flow Canvas / Flow account missing).
+  const [handoffNotice, setHandoffNotice] = useState<string>("");
 
   // Projects list is owned by the backend (Data/database/studio_projects.json).
   // Initial state is empty so we don't accidentally resurrect deleted starter projects.
@@ -89,6 +96,21 @@ export const CreativeStudioView: React.FC<CreativeStudioViewProps> = ({
   // localStorage snapshot cannot overwrite newer saved project data.
   const [projectStoreReady, setProjectStoreReady] = useState(false);
   const [isRecoveryPanelOpen, setIsRecoveryPanelOpen] = useState(false);
+  // Auto-Pilot runs inside the live Google Flow webview that belongs to the
+  // Flow Canvas tab. Unmounting that tab destroys the webview and kills a
+  // running render, so the canvas stays mounted (hidden) while a run is active.
+  const [canvasAutoPilotRunning, setCanvasAutoPilotRunning] = useState(false);
+  // Once opened, the canvas stays mounted for the rest of the session so the
+  // Google Flow session, its opened project and any finished-shot state survive
+  // every tab switch instead of reloading from scratch.
+  const [canvasVisited, setCanvasVisited] = useState(viewMode === "canvas");
+  useEffect(() => {
+    if (viewMode === "canvas") setCanvasVisited(true);
+  }, [viewMode]);
+  const keepCanvasMounted = canvasVisited || canvasAutoPilotRunning;
+  useEffect(() => {
+    onAutoPilotRunningChange?.(canvasAutoPilotRunning);
+  }, [canvasAutoPilotRunning, onAutoPilotRunningChange]);
   const saveTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
   const pendingProjectSavesRef = useRef<Map<string, StudioProject>>(new Map());
   const projectRefreshTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
@@ -128,6 +150,31 @@ export const CreativeStudioView: React.FC<CreativeStudioViewProps> = ({
     };
   }, [refreshProjectFromBackend]);
 
+  // Auto-Pilot (the Director handoff path) writes every downloaded shot straight
+  // to the backend. Refresh the renderer copy while the run progresses so the
+  // Video Editor shows the flow-canvas footage even when a run stops early.
+  useEffect(() => {
+    const api = (window as any).api;
+    if (!api?.onStudioAutoPilotProgress) return;
+    let lastRefreshAt = 0;
+    const unsubProgress = api.onStudioAutoPilotProgress((session: any) => {
+      const projectId = session?.projectId;
+      if (!projectId) return;
+      const now = Date.now();
+      if (now - lastRefreshAt < 3000) return;
+      lastRefreshAt = now;
+      refreshProjectFromBackend(projectId);
+    });
+    const unsubCompleted = api.onStudioAutoPilotCompleted?.((data: any) => {
+      const projectId = data?.project?.id || data?.session?.projectId;
+      if (projectId) refreshProjectFromBackend(projectId);
+    });
+    return () => {
+      unsubProgress?.();
+      unsubCompleted?.();
+    };
+  }, [refreshProjectFromBackend]);
+
   const flushProjectSave = useCallback((projectId: string) => {
     const timer = saveTimersRef.current.get(projectId);
     if (timer) clearTimeout(timer);
@@ -150,44 +197,78 @@ export const CreativeStudioView: React.FC<CreativeStudioViewProps> = ({
   // Active project reference
   const activeProject = projects.find((p) => p.id === activeProjectId) || null;
 
-  // Find Google Flow accounts from user's groups/accounts
+  // Google Flow accounts only. LLM accounts (Dola, ChatGPT, Gemini chat, ...)
+  // belong to the Director tab: their browser profile is signed into a
+  // different Google identity, so putting one here would let Auto-Pilot drive
+  // Flow in the background with an account the user never chose.
   const flowAccounts = React.useMemo(() => {
-    // Look for groups with "flow", "google", or "fx" in name or url
-    const flowGroups = groups.filter(
-      (g) =>
-        g.name.toLowerCase().includes("flow") ||
-        g.url.toLowerCase().includes("flow") ||
-        g.url.toLowerCase().includes("google") ||
-        g.name.toLowerCase().includes("google")
+    const llmKeywords = [
+      "chatgpt",
+      "openai",
+      "gpt",
+      "gemini",
+      "claude",
+      "anthropic",
+      "grok",
+      "xai",
+      "qwen",
+      "tongyi",
+      "deepseek",
+      "perplexity",
+      "copilot",
+      "mistral",
+      "lechat",
+      "dola",
+      "llm",
+      "ai chat",
+      "bard",
+    ];
+    const flowGroups = groups.filter((g) => {
+      const text = `${g.name || ""} ${g.url || ""}`.toLowerCase();
+      return (
+        text.includes("flow") ||
+        text.includes("veo") ||
+        text.includes("labs.google") ||
+        text.includes("google") ||
+        text.includes("fx")
+      );
+    });
+    const looksLikeLlm = (account: Account) => {
+      const group = groups.find((g) => g.id === account.groupId);
+      const text = [
+        account.name,
+        (account as any).notes,
+        group?.name,
+        group?.url,
+        (group as any)?.description,
+      ]
+        .filter(Boolean)
+        .join(" ")
+        .toLowerCase();
+      return llmKeywords.some((kw) => text.includes(kw));
+    };
+    // No fallback to every account: an empty list is correct when the user has
+    // not stored a Google Flow account yet.
+    return accounts.filter(
+      (a) => flowGroups.some((g) => g.id === a.groupId) && !looksLikeLlm(a)
     );
-    const matched = accounts.filter((a) =>
-      flowGroups.some((g) => g.id === a.groupId)
-    );
-    if (matched.length > 0) return matched;
-    // Fallback to all accounts if none specifically labeled flow
-    return accounts;
   }, [accounts, groups]);
 
-  // Active Google One account for generation
+  // Active Google Flow account for generation (never an LLM account)
   const [selectedAccountId, setSelectedAccountId] = useState<string>(
-    flowAccounts[0]?.id || accounts[0]?.id || ""
+    flowAccounts[0]?.id || ""
   );
 
-  // Synchronize selectedAccountId when flowAccounts/accounts become available or if current selection is invalid
+  // Synchronize selectedAccountId when flowAccounts become available or if current selection is invalid
   useEffect(() => {
-    if (flowAccounts.length > 0) {
-      if (!selectedAccountId || !flowAccounts.some((a) => a.id === selectedAccountId)) {
-        setSelectedAccountId(flowAccounts[0].id);
-      }
-    } else if (accounts.length > 0) {
-      if (!selectedAccountId || !accounts.some((a) => a.id === selectedAccountId)) {
-        setSelectedAccountId(accounts[0].id);
-      }
+    if (!selectedAccountId || !flowAccounts.some((a) => a.id === selectedAccountId)) {
+      setSelectedAccountId(flowAccounts[0]?.id || "");
     }
-  }, [flowAccounts, accounts, selectedAccountId]);
+  }, [flowAccounts, selectedAccountId]);
 
   // Synchronize activeProject.targetAccountId when selectedAccountId changes
   useEffect(() => {
+    if (flowAccounts.length === 0) return;
     if (activeProject && selectedAccountId && activeProject.targetAccountId !== selectedAccountId) {
       handleSaveProject({
         ...activeProject,
@@ -222,27 +303,75 @@ export const CreativeStudioView: React.FC<CreativeStudioViewProps> = ({
     isReady: false,
     details: "Sesi Google Flow dikelola langsung oleh node browser kanvas.",
   });
+  const [isCheckingFlowStatus, setIsCheckingFlowStatus] = useState(false);
 
-  // Single-shot check on account switch (no infinite interval polling)
-  useEffect(() => {
-    let isMounted = true;
-    if (!selectedAccountId || !(window as any).api?.studioCheckFlowStatus) return;
-    (window as any).api
-      .studioCheckFlowStatus(selectedAccountId)
-      .then((res: any) => {
-        if (isMounted && res) {
+  const checkFlowStatus = useCallback(
+    async (accountId?: string) => {
+      const targetId = accountId || selectedAccountId;
+      if (!targetId || !(window as any).api?.studioCheckFlowStatus) return;
+      setIsCheckingFlowStatus(true);
+      try {
+        const res = await (window as any).api.studioCheckFlowStatus(targetId);
+        if (res) {
           setFlowStatus({
             status: res.status,
             isReady: Boolean(res.isReady),
             details: res.details,
           });
         }
-      })
-      .catch(() => {});
-    return () => {
-      isMounted = false;
+      } catch (err) {
+        console.warn("[CreativeStudioView] studioCheckFlowStatus error:", err);
+      } finally {
+        setIsCheckingFlowStatus(false);
+      }
+    },
+    [selectedAccountId]
+  );
+
+  // Check on account switch
+  useEffect(() => {
+    if (!selectedAccountId) return;
+    checkFlowStatus(selectedAccountId);
+  }, [selectedAccountId, checkFlowStatus]);
+
+  // Re-check when window is refocused (e.g. after user logs in or views Flow in another window/tab)
+  useEffect(() => {
+    const handleFocus = () => {
+      if (selectedAccountId && viewMode === "canvas") {
+        checkFlowStatus(selectedAccountId);
+      }
     };
-  }, [selectedAccountId]);
+    window.addEventListener("focus", handleFocus);
+    return () => window.removeEventListener("focus", handleFocus);
+  }, [selectedAccountId, viewMode, checkFlowStatus]);
+
+  // Gentle polling only when Flow is not ready yet, stopping once READY
+  useEffect(() => {
+    if (viewMode !== "canvas" || !selectedAccountId || flowStatus.isReady) return;
+    const timer = setInterval(() => {
+      checkFlowStatus(selectedAccountId);
+    }, 5000);
+    return () => clearInterval(timer);
+  }, [viewMode, selectedAccountId, flowStatus.isReady, checkFlowStatus]);
+
+  const handleOpenAccountTab = useCallback(
+    (accId: string) => {
+      onOpenAccountTab?.(accId);
+      // Scheduled checks as the tab spins up and loads
+      checkFlowStatus(accId);
+      const t1 = setTimeout(() => checkFlowStatus(accId), 2000);
+      const t2 = setTimeout(() => checkFlowStatus(accId), 5000);
+      const t3 = setTimeout(() => checkFlowStatus(accId), 9000);
+      const t4 = setTimeout(() => checkFlowStatus(accId), 14000);
+      return () => {
+        clearTimeout(t1);
+        clearTimeout(t2);
+        clearTimeout(t3);
+        clearTimeout(t4);
+      };
+    },
+    [onOpenAccountTab, checkFlowStatus]
+  );
 
   const handleUpdateFlowStatus = useCallback(
     (status: FlowConnectionStatus, isReady: boolean, details: string) => {
@@ -328,6 +457,24 @@ export const CreativeStudioView: React.FC<CreativeStudioViewProps> = ({
     }
   }, [flushProjectSave, projectStoreReady, projects]);
 
+  /**
+   * Waits until the Flow Canvas webview for this account is registered in the
+   * main process. Only then can Auto-Pilot drive the surface the user sees.
+   */
+  const waitForFlowCanvas = async (accountId: string, timeoutMs = 25000) => {
+    const api = (window as any).api;
+    if (!api?.studioCheckFlowCanvasReady) return true;
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      try {
+        const res = await api.studioCheckFlowCanvasReady(accountId);
+        if (res?.ready) return true;
+      } catch {}
+      await new Promise((resolve) => setTimeout(resolve, 500));
+    }
+    return false;
+  };
+
   // Delete project handler (with optional file purge)
   const handleDeleteProject = (projectId: string, deleteFiles: boolean) => {
     const pendingTimer = saveTimersRef.current.get(projectId);
@@ -350,10 +497,132 @@ export const CreativeStudioView: React.FC<CreativeStudioViewProps> = ({
     }
   };
 
-  // Switch to Tab 2: Studio Editor
+  const handleCreateNewProject = useCallback(() => {
+    const newId = `proj_${Date.now()}`;
+    const newProj: StudioProject = {
+      schemaVersion: 2,
+      id: newId,
+      title: "Project Baru",
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+      aspectRatio: "16:9",
+      targetAccountId: selectedAccountId || flowAccounts[0]?.id || "",
+      directorPreset: "Cinematic 4K",
+      scriptPayload: "",
+      characters: [
+        {
+          id: "@karakter_1",
+          name: "Protagonis",
+          description: "Karakter utama dengan gaya modern.",
+        },
+      ],
+      shots: [
+        {
+          id: "shot_1",
+          shotNumber: 1,
+          shotType: "Wide",
+          characters: ["@karakter_1"],
+          visualPrompt: "Establishing shot, suasana senja sinematik, sudut pandang lebar.",
+          narration: "Setiap petualangan selalu dimulai dengan sebuah langkah kecil.",
+          durationSeconds: 4,
+          status: "idle",
+        },
+        {
+          id: "shot_2",
+          shotNumber: 2,
+          shotType: "Close-up",
+          characters: ["@karakter_1"],
+          visualPrompt: "Close-up wajah penuh determinasi, pantulan cahaya halus.",
+          narration: "Dan tekad yang kokoh melampaui segala batas keraguan.",
+          durationSeconds: 4,
+          status: "idle",
+        },
+      ],
+      soundtrack: {
+        prompt: "Cinematic ambient with slow piano and rising electronic pads",
+        genreOrMood: "Inspirational Cinematic",
+        durationSeconds: 15,
+        volume: 0.8,
+        status: "idle",
+      },
+      voiceover: {
+        voiceName: "id-ID-ArdiNeural",
+        volume: 1.0,
+        status: "idle",
+      },
+      autoDuckingDb: -18,
+      burnSubtitles: true,
+      exportSettings: {
+        format: "mp4",
+        resolution: "1080p",
+        fps: 30,
+        bitrateMbps: 16,
+      },
+    };
+    handleSaveProject(newProj);
+    setActiveProjectId(newId);
+    return newProj;
+  }, [handleSaveProject, selectedAccountId, flowAccounts]);
+
+  // Switch to Tab 2: Video Editor
   const handleOpenEditor = (proj: StudioProject) => {
     setActiveProjectId(proj.id);
     setViewMode("editor");
+  };
+
+  // Director handoff: persist a new episode project, then open it or start Auto-Pilot.
+  const handleOpenStudioProject = (
+    next: StudioProject,
+    options?: { autoPilot?: boolean; targetView?: "canvas" | "editor" }
+  ) => {
+    // The Flow account is the only valid generation target. A project carrying
+    // an LLM account id (legacy Director handoff) is re-bound here, so the
+    // automation can never run on the Director's browser profile.
+    const requestedId = next.targetAccountId;
+    const flowAccountId =
+      (requestedId && flowAccounts.some((a) => a.id === requestedId) ? requestedId : "") ||
+      selectedAccountId ||
+      "";
+    const boundProject = flowAccountId ? { ...next, targetAccountId: flowAccountId } : next;
+    handleSaveProject(boundProject);
+    setActiveProjectId(boundProject.id);
+
+    if (!options?.autoPilot) {
+      setViewMode(options?.targetView || "canvas");
+      return;
+    }
+
+    const api = (window as any).api;
+    setHandoffNotice("");
+    // Auto-Pilot is only allowed to drive the visible Flow Canvas, so mount
+    // that tab first instead of letting the backend open a hidden worker.
+    setViewMode("canvas");
+    if (!api?.studioStartAutoPilot) {
+      setHandoffNotice("Backend Auto-Pilot tidak tersedia di lingkungan ini.");
+      return;
+    }
+    if (!flowAccountId) {
+      setHandoffNotice(
+        "Belum ada akun Google Flow tersimpan. Tambahkan akun Google Flow di Flow Canvas lalu jalankan Auto-Pilot lagi."
+      );
+      return;
+    }
+    void (async () => {
+      const ready = await waitForFlowCanvas(flowAccountId);
+      if (!ready) {
+        setHandoffNotice(
+          "Flow Canvas belum siap. Pastikan node Google Flow pada Tab Flow Canvas terbuka dan akunnya sudah login, lalu jalankan Auto-Pilot lagi."
+        );
+        return;
+      }
+      try {
+        if (api.studioSaveProject) await api.studioSaveProject(boundProject);
+        await api.studioStartAutoPilot({ project: boundProject, accountId: flowAccountId });
+      } catch (error: any) {
+        console.warn("[CreativeStudioView] Auto-Pilot handoff failed", error);
+        setHandoffNotice(error?.message || "Gagal memulai Auto-Pilot.");
+      }
+    })();
   };
 
   return (
@@ -371,8 +640,24 @@ export const CreativeStudioView: React.FC<CreativeStudioViewProps> = ({
             </span>
           </div>
 
-          {/* 2 Main Tabs: Flow Canvas vs Studio Editor */}
+          {/* Main Tabs: Director (Paling Kiri), Flow Canvas (Tengah), Video Editor (Kanan) */}
           <div className="flex items-center bg-[#0D0F12] border border-[#232733] rounded-xl p-0.5">
+            <button
+              onClick={() => {
+                if (!activeProject && projects.length > 0) {
+                  setActiveProjectId(projects[0].id);
+                }
+                setViewMode("director");
+              }}
+              className={`h-7 px-3 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-all ${
+                viewMode === "director"
+                  ? "bg-[#D4AF37] text-sidebar shadow-gold-glow"
+                  : "text-text-muted hover:text-text-primary"
+              }`}
+            >
+              <Clapperboard size={13} />
+              <span>Director</span>
+            </button>
             <button
               onClick={() => setViewMode("canvas")}
               className={`h-7 px-3 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-all ${
@@ -381,8 +666,18 @@ export const CreativeStudioView: React.FC<CreativeStudioViewProps> = ({
                   : "text-text-muted hover:text-text-primary"
               }`}
             >
-              <Layers size={13} />
+              {canvasAutoPilotRunning && viewMode !== "canvas" ? (
+                <span className="relative flex w-2 h-2" title="Auto-Pilot masih berjalan di tab ini">
+                  <span className="absolute inline-flex w-full h-full rounded-full bg-[#D4AF37] opacity-70 animate-ping" />
+                  <span className="relative inline-flex w-2 h-2 rounded-full bg-[#D4AF37]" />
+                </span>
+              ) : (
+                <Layers size={13} />
+              )}
               <span>Flow Canvas</span>
+              {canvasAutoPilotRunning && viewMode !== "canvas" && (
+                <span className="text-[9px] font-bold uppercase tracking-wide text-[#D4AF37]">live</span>
+              )}
             </button>
             <button
               onClick={() => {
@@ -398,56 +693,14 @@ export const CreativeStudioView: React.FC<CreativeStudioViewProps> = ({
               }`}
             >
               <Film size={13} />
-              <span>Studio Editor</span>
+              <span>Video Editor</span>
             </button>
           </div>
         </div>
 
-        {/* Right: Google Flow Account Session Selector & Live Connection Badge */}
+        {/* Right: production recovery. The Google Flow account selector lives
+            inside the Flow Canvas tab only, not on Director / Video Editor. */}
         <div className="flex items-center gap-3">
-          {/* Status lives on the Flow Canvas nodes and Activity panel; the sub-header
-              keeps only the account session selector to avoid redundant polling UI. */}
-          <div className="flex items-center gap-2 text-xs bg-[#0D0F12] border border-[#232733] px-2.5 py-1 rounded-xl">
-            <UserCheck size={13} className="text-[#D4AF37]" />
-            <span className="text-text-muted text-[11px]">Sesi Akun:</span>
-            <select
-              value={selectedAccountId || flowAccounts[0]?.id || accounts[0]?.id || ""}
-              onChange={(e) => {
-                const newAccId = e.target.value;
-                setSelectedAccountId(newAccId);
-                if (activeProject) {
-                  handleSaveProject({
-                    ...activeProject,
-                    targetAccountId: newAccId,
-                  });
-                }
-              }}
-              className="bg-transparent text-text-primary text-xs font-medium focus:outline-none cursor-pointer"
-            >
-              {flowAccounts.length > 0 ? (
-                flowAccounts.map((acc) => (
-                  <option key={acc.id} value={acc.id} className="bg-[#14161C] text-text-primary">
-                    {acc.name}
-                  </option>
-                ))
-              ) : (
-                <option value="default" className="bg-[#14161C] text-text-primary">
-                  Sesi Profil Aktif
-                </option>
-              )}
-            </select>
-          </div>
-
-          {selectedAccountId && onOpenAccountTab && (
-            <button
-              onClick={() => onOpenAccountTab(selectedAccountId)}
-              className="h-7 px-2 rounded-lg bg-surface border border-border text-[11px] text-text-muted hover:text-[#D4AF37] hover:border-[#D4AF37] transition-all"
-              title="Buka Tab Google Flow Langsung di Browser App"
-            >
-              Buka Web Flow
-            </button>
-          )}
-
           <button
             onClick={() => setIsRecoveryPanelOpen(true)}
             className="h-7 px-2.5 rounded-lg bg-surface border border-border text-[11px] text-text-muted hover:text-[#D4AF37] hover:border-[#D4AF37] flex items-center gap-1.5 transition-all"
@@ -461,35 +714,94 @@ export const CreativeStudioView: React.FC<CreativeStudioViewProps> = ({
 
       {/* MAIN VIEW CONTENT AREA */}
       <div className="flex-1 flex flex-col min-h-0 relative overflow-hidden">
-        {viewMode === "canvas" ? (
-          <FlowCanvas
-            projects={projects}
-            activeProject={activeProject}
-            onSelectProject={(proj) => setActiveProjectId(proj ? proj.id : null)}
-            onSaveProject={handleSaveProject}
-            onDeleteProject={handleDeleteProject}
-            onOpenEditor={handleOpenEditor}
-            availableAccounts={accounts.map((a) => ({ id: a.id, name: a.name, profileId: a.profileId }))}
-            selectedAccountId={selectedAccountId}
-            flowStatus={flowStatus}
-            onUpdateFlowStatus={handleUpdateFlowStatus}
-          />
+        {keepCanvasMounted && (
+          <div
+            className={
+              viewMode === "canvas"
+                ? "flex-1 flex flex-col min-h-0"
+                : // Keep the canvas laid out at full size but invisible: a hidden
+                  // webview keeps its page, its session and any running automation.
+                  "absolute inset-0 flex flex-col min-h-0 opacity-0 pointer-events-none -z-10"
+            }
+            style={viewMode !== "canvas" ? { visibility: "hidden", pointerEvents: "none" } : undefined}
+            aria-hidden={viewMode !== "canvas"}
+          >
+            {handoffNotice && (
+              <div className="shrink-0 px-4 py-2 bg-[#2A1B12] border-b border-[#D4AF37]/40 text-[11px] text-[#F5C86B] flex items-start justify-between gap-3">
+                <span>{handoffNotice}</span>
+                <button
+                  onClick={() => setHandoffNotice("")}
+                  className="text-[#F5C86B] hover:text-white shrink-0"
+                  title="Tutup pemberitahuan"
+                >
+                  ✕
+                </button>
+              </div>
+            )}
+            <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
+              <FlowCanvas
+                projects={projects}
+                activeProject={activeProject}
+                onSelectProject={(proj) => setActiveProjectId(proj ? proj.id : null)}
+                onSaveProject={handleSaveProject}
+                onDeleteProject={handleDeleteProject}
+                onOpenEditor={handleOpenEditor}
+                availableAccounts={flowAccounts.map((a) => ({ id: a.id, name: a.name, profileId: a.profileId }))}
+                selectedAccountId={selectedAccountId}
+                onSelectAccount={(newAccId) => {
+                  setSelectedAccountId(newAccId);
+                  if (activeProject) {
+                    handleSaveProject({ ...activeProject, targetAccountId: newAccId });
+                  }
+                }}
+                onOpenAccountTab={handleOpenAccountTab}
+                flowStatus={flowStatus}
+                onUpdateFlowStatus={handleUpdateFlowStatus}
+                onRefreshFlowStatus={() => checkFlowStatus(selectedAccountId)}
+                isCheckingFlowStatus={isCheckingFlowStatus}
+                onOpenTtsSettings={onOpenTtsSettings}
+                onAutoPilotRunningChange={setCanvasAutoPilotRunning}
+              />
+            </div>
+          </div>
+        )}
+
+        {viewMode !== "canvas" &&
+          (viewMode === "director" && activeProject && projectStoreReady ? (
+          <div className="relative z-10 flex-1 flex flex-col min-h-0 bg-[#0D0F12]">
+            <StudioErrorBoundary onBackToCanvas={() => setViewMode("canvas")}>
+              <DirectorView
+                project={activeProject}
+                projects={projects}
+                onSelectProject={(proj) => setActiveProjectId(proj ? proj.id : null)}
+                onCreateProject={handleCreateNewProject}
+                onUpdateProject={handleSaveProject}
+                onOpenStudioProject={handleOpenStudioProject}
+                selectedAccountId={selectedAccountId}
+                accounts={accounts}
+                groups={groups}
+                onOpenAccountTab={handleOpenAccountTab}
+              />
+            </StudioErrorBoundary>
+          </div>
         ) : activeProject && projectStoreReady ? (
-          <StudioErrorBoundary onBackToCanvas={() => setViewMode("canvas")}>
-            <StudioEditor
-              project={activeProject}
-              onUpdateProject={handleSaveProject}
-              onBackToCanvas={() => setViewMode("canvas")}
-              selectedAccountId={selectedAccountId}
-              flowStatus={flowStatus}
-            />
-          </StudioErrorBoundary>
+          <div className="relative z-10 flex-1 flex flex-col min-h-0 bg-[#0D0F12]">
+            <StudioErrorBoundary onBackToCanvas={() => setViewMode("canvas")}>
+              <StudioEditor
+                project={activeProject}
+                onUpdateProject={handleSaveProject}
+                onBackToCanvas={() => setViewMode("canvas")}
+                selectedAccountId={selectedAccountId}
+                flowStatus={flowStatus}
+              />
+            </StudioErrorBoundary>
+          </div>
         ) : (
           <div className="flex-1 flex flex-col items-center justify-center p-8 text-center text-text-muted">
             <Film size={40} className="text-[#D4AF37]/40 mb-3" />
             <div className="font-bold text-text-primary text-base">Tidak Ada Project Terpilih</div>
             <p className="text-xs text-text-muted mt-1 max-w-sm">
-              Pilih flow dari Flow Canvas atau buat flow baru untuk memulai editing di Studio Editor.
+              Pilih flow dari Flow Canvas atau buat flow baru untuk memulai di Director / Video Editor.
             </p>
             <button
               onClick={() => setViewMode("canvas")}
@@ -498,7 +810,7 @@ export const CreativeStudioView: React.FC<CreativeStudioViewProps> = ({
               Buka Flow Canvas
             </button>
           </div>
-        )}
+          ))}
       </div>
 
       <JobRecoveryPanel

@@ -33,6 +33,9 @@ class WorkflowExecutionService {
   private sink: EventSink | null = null;
   private abortControllers = new Map<string, AbortController>();
   private activeExecutionByProject = new Map<string, string>();
+  private accountLocks = new Map<string, Promise<void>>();
+  private lastActivityByExecution = new Map<string, number>();
+  private watchdogTimers = new Map<string, NodeJS.Timeout>();
 
   constructor() {
     executionStore.reconcileAfterRestart();
@@ -101,6 +104,7 @@ class WorkflowExecutionService {
     progressPercent?: number,
     extra: Partial<ExecutionNodeState> = {}
   ) {
+    this.lastActivityByExecution.set(executionId, Date.now());
     const current = executionStore.get(executionId);
     if (!current) return;
     const index = current.nodes.findIndex((node) => node.nodeId === nodeId);
@@ -175,9 +179,43 @@ class WorkflowExecutionService {
     const existingId = this.activeExecutionByProject.get(project.id) || executionStore.getActiveForProject(project.id)?.executionId;
     if (existingId) {
       const existing = executionStore.get(existingId);
-      if (existing) return existing;
+      if (existing) {
+        // Only a run this process is actually driving may be re-attached. A
+        // stored "running" record without a live controller is a leftover from
+        // an interrupted run (tab/webview destroyed, crash). Mark it resumable
+        // and start a fresh run instead of handing back a run that can never
+        // progress.
+        if (this.abortControllers.has(existingId)) return existing;
+        this.update(
+          existingId,
+          (run) => ({
+            ...run,
+            status: "failed",
+            error:
+              "Eksekusi sebelumnya terputus karena mesin otomasi berhenti. Jalankan Auto-Pilot lagi untuk melanjutkan; shot yang sudah selesai dipakai ulang.",
+            recovery: { resumable: true, reason: "interrupted" },
+            completedAt: Date.now(),
+            nodes: run.nodes.map((node) =>
+              node.status === "running" || node.status === "submitting" || node.status === "downloading"
+                ? { ...node, status: "failed", error: "Terputus karena mesin otomasi berhenti." }
+                : node
+            ),
+          }),
+          "failed"
+        );
+        this.activeExecutionByProject.delete(project.id);
+        try {
+          studioProjectManager.updateProject(project.id, (current) =>
+            current.activeExecutionId === existingId
+              ? { ...current, activeExecutionId: undefined }
+              : current
+          );
+        } catch {}
+      }
     }
 
+    const releaseAccountLock = await this.acquireAccountLock(params.accountId);
+    try {
     const executionId = executionIdFor(project.id);
     const contract = buildExecutionContract({ project, accountId: params.accountId, executionId });
     const execution: StudioExecution = {
@@ -196,6 +234,32 @@ class WorkflowExecutionService {
     } catch {}
     const controller = new AbortController();
     this.abortControllers.set(executionId, controller);
+    this.lastActivityByExecution.set(executionId, Date.now());
+    const watchdog = setInterval(() => {
+      const last = this.lastActivityByExecution.get(executionId) || 0;
+      if (Date.now() - last < 300000) return;
+      clearInterval(watchdog);
+      this.watchdogTimers.delete(executionId);
+      controller.abort();
+      this.update(
+        executionId,
+        (run) => ({
+          ...run,
+          status: "failed",
+          error: "Auto-Pilot tidak ada progres selama 5 menit. Jalankan Auto-Pilot lagi untuk melanjutkan; shot yang sudah selesai dipakai ulang.",
+          recovery: { resumable: true, reason: "stalled" },
+          completedAt: Date.now(),
+          nodes: run.nodes.map((node) =>
+            node.status === "running" || node.status === "submitting" || node.status === "downloading"
+              ? { ...node, status: "failed", error: "Terhenti karena tidak ada progres." }
+              : node
+          ),
+        }),
+        "failed"
+      );
+      this.activeExecutionByProject.delete(project.id);
+    }, 30000);
+    this.watchdogTimers.set(executionId, watchdog);
     this.notify("started", execution);
 
     const accountId = params.accountId;
@@ -210,6 +274,9 @@ class WorkflowExecutionService {
         this.setNodeProgress(executionId, nodeKey, progress.status, progress.message, progress.progressPercent, {
           jobId: progress.jobId,
         });
+      },
+      onHeartbeat: () => {
+        this.lastActivityByExecution.set(executionId, Date.now());
       },
     });
 
@@ -239,6 +306,7 @@ class WorkflowExecutionService {
         );
       },
       onWorkflowProgress: (percent: number, message: string) => {
+        this.lastActivityByExecution.set(executionId, Date.now());
         this.update(executionId, (run) => ({
           ...run,
           status: run.status === "validating" ? "running" : run.status,
@@ -317,14 +385,23 @@ class WorkflowExecutionService {
       return failedRun!;
     } finally {
       this.abortControllers.delete(executionId);
+      const watchdog = this.watchdogTimers.get(executionId);
+      if (watchdog) { clearInterval(watchdog); this.watchdogTimers.delete(executionId); }
+      this.lastActivityByExecution.delete(executionId);
       if (this.activeExecutionByProject.get(project.id) === executionId) {
         this.activeExecutionByProject.delete(project.id);
       }
+    }
+    } finally {
+      try { releaseAccountLock(); } catch {}
     }
   }
 
   public cancelExecution(executionId: string): StudioExecution | undefined {
     const controller = this.abortControllers.get(executionId);
+    const watchdog = this.watchdogTimers.get(executionId);
+    if (watchdog) { clearInterval(watchdog); this.watchdogTimers.delete(executionId); }
+    this.lastActivityByExecution.delete(executionId);
     controller?.abort();
     const run = executionStore.get(executionId);
     if (!run) return undefined;
@@ -352,7 +429,37 @@ class WorkflowExecutionService {
   }
 
   public getActiveExecution(projectId: string): StudioExecution | undefined {
-    return executionStore.getActiveForProject(projectId);
+    // A record still marked running/queued without a live controller is a
+    // leftover from an interrupted run. Reporting it as active would keep the
+    // renderer's Auto-Pilot button disabled forever, so only runs this process
+    // is actually driving count as active.
+    const active = executionStore.getActiveForProject(projectId);
+    if (!active) return undefined;
+    return this.abortControllers.has(active.executionId) ? active : undefined;
+  }
+
+  public listActiveExecutions(): StudioExecution[] {
+    return Array.from(this.abortControllers.keys())
+      .map((id) => executionStore.get(id))
+      .filter((run): run is StudioExecution => Boolean(run));
+  }
+
+  public hasActiveExecutions(): boolean {
+    return this.abortControllers.size > 0;
+  }
+
+  private async acquireAccountLock(accountId: string): Promise<() => void> {
+    const previous = this.accountLocks.get(accountId) || Promise.resolve();
+    let release!: () => void;
+    const next = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    this.accountLocks.set(accountId, next);
+    await previous;
+    return () => {
+      release();
+      if (this.accountLocks.get(accountId) === next) this.accountLocks.delete(accountId);
+    };
   }
 }
 

@@ -189,26 +189,34 @@ export class FlowPageDetector {
       return { success: true, message: "Sudah berada di halaman editor project." };
     }
 
-    if (current.pageType !== "PAGE_PROJECTS") {
-      return { success: false, message: `Tidak dapat membuka editor dari status: ${current.pageType}` };
-    }
-
-    flowLogger.info("Attempting to auto-navigate to project editor from projects list...");
+    // Google Flow serves its project list at the root URL and renders
+    // "Open project"/"Buka project" as buttons rather than /project/ links.
+    // Allow the caller to attempt this from any non-editor page (the caller
+    // skips auth pages), otherwise Auto-Pilot gets stuck on the projects list
+    // whenever it starts from Director and the canvas webview is unmounted.
+    flowLogger.info(`Attempting to auto-navigate to project editor from ${current.pageType}...`);
 
     const navScript = `
       const buttons = querySelectorAllDeep('button, a, [role="button"]');
       for (const b of buttons) {
         const txt = (b.innerText || b.getAttribute('aria-label') || '').toLowerCase();
-        if (txt.includes('new project') || txt.includes('buat project') || txt.includes('start creating') || txt.includes('proyek baru')) {
+        if (
+          txt.includes('open project') ||
+          txt.includes('buka project') ||
+          txt.includes('new project') ||
+          txt.includes('buat project') ||
+          txt.includes('start creating') ||
+          txt.includes('proyek baru')
+        ) {
           triggerFullClick(b);
-          return { clicked: true, action: 'new_project' };
+          return { clicked: true, action: 'open_project' };
         }
       }
 
       const links = querySelectorAllDeep('a[href*="/project/"]');
       if (links.length > 0) {
         triggerFullClick(links[0]);
-        return { clicked: true, action: 'open_project' };
+        return { clicked: true, action: 'open_project_link' };
       }
 
       return { clicked: false };
@@ -217,9 +225,14 @@ export class FlowPageDetector {
     const res = await bridge.executeInPage<any>(navScript);
     if (res.success && res.data?.clicked) {
       flowLogger.info(`Navigated via: ${res.data.action}`);
-      // Wait for navigation / SPA load
-      await new Promise((r) => setTimeout(r, 3000));
-      const verify = await this.detectPage(bridge);
+      // Flow's SPA can take longer than a fixed 4s to paint the canvas and
+      // prompt bar. Poll until the editor page is detected so readiness does
+      // not fail on a navigation that is still in flight.
+      let verify = await this.detectPage(bridge);
+      for (let attempt = 0; attempt < 10 && verify.pageType !== "PAGE_EDITOR"; attempt++) {
+        await new Promise((r) => setTimeout(r, 2000));
+        verify = await this.detectPage(bridge);
+      }
       return {
         success: verify.pageType === "PAGE_EDITOR",
         message: verify.pageType === "PAGE_EDITOR"
@@ -228,7 +241,7 @@ export class FlowPageDetector {
       };
     }
 
-    return { success: false, message: "Tombol 'New Project' atau tautan project tidak ditemukan." };
+    return { success: false, message: "Tombol 'Open project'/'Buka project' atau tautan project tidak ditemukan." };
   }
 }
 

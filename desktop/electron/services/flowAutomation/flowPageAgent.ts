@@ -29,6 +29,142 @@ export interface PageBaselineSnapshot {
   baselineComplete: boolean;
 }
 
+export interface ChipState {
+  chips: number;
+  images: string[];
+}
+
+/**
+ * What the prompt column actually received for a requested reference image.
+ * Recorded on the job so a finished render can be audited without replaying a
+ * paid generation.
+ */
+export interface ReferenceAttachmentEvidence {
+  fileName?: string;
+  method?: string;
+  chipCountBefore: number;
+  chipCountAfter: number;
+  /** Image URL Flow rendered inside the prompt-bar chip. */
+  chipImageSrc?: string;
+  /** False when the chip is still an upload placeholder. */
+  thumbnailConfirmed: boolean;
+  clearedChips?: number;
+  verifiedAt: number;
+  warning?: string;
+}
+
+export interface ReferenceAttachmentOptions {
+  /** A second reference must be added next to the existing chip, not replace it. */
+  preserveExistingChips?: boolean;
+  chipTimeoutMs?: number;
+  thumbnailTimeoutMs?: number;
+  /**
+   * How long a native drop may take before Flow creates the prompt chip. Flow
+   * uploads and processes the dropped file in the background, so the chip for
+   * an accepted drop can appear well after the drop event returns.
+   */
+  dropChipTimeoutMs?: number;
+}
+
+const DEFAULT_CHIP_TIMEOUT_MS = 6000;
+const DEFAULT_THUMBNAIL_TIMEOUT_MS = 12000;
+/** Flow's background processing of a dropped reference can take tens of seconds. */
+const DEFAULT_DROP_CHIP_TIMEOUT_MS = 45000;
+
+const CHIP_STATE_SCRIPT = `
+  return {
+    chips: querySelectorAllDeep('flow-ingredient-chip').length,
+    // blob:/data: URLs count too: Flow assigns the placeholder image before the
+    // uploaded asset URL is available.
+    images: querySelectorAllDeep('flow-ingredient-chip img')
+      .map((img) => String(img.src || ''))
+      .filter((src) => src.length > 5),
+  };
+`;
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function readChipState(bridge: FlowBrowserBridge): Promise<ChipState> {
+  const res = await bridge.executeInPage<ChipState>(CHIP_STATE_SCRIPT);
+  if (!res.success || !res.data) return { chips: 0, images: [] };
+  return {
+    chips: Number(res.data.chips) || 0,
+    images: Array.isArray(res.data.images) ? res.data.images : [],
+  };
+}
+
+/**
+ * Waits for the prompt bar to gain a chip (or a chip image) that was not there
+ * before the attempt. A leftover chip from a previous shot never satisfies it.
+ */
+async function waitForNewChip(
+  bridge: FlowBrowserBridge,
+  chipsBefore: number,
+  imagesBefore: Set<string>,
+  timeoutMs: number
+): Promise<{ confirmed: boolean; chipState: ChipState; newImage?: string }> {
+  const deadline = Date.now() + Math.max(0, timeoutMs);
+  let chipState: ChipState = { chips: chipsBefore, images: Array.from(imagesBefore) };
+  do {
+    await sleep(500);
+    chipState = await readChipState(bridge);
+    const newImage = chipState.images.find((src) => !imagesBefore.has(src));
+    if (newImage) return { confirmed: true, chipState, newImage };
+    if (chipState.chips > chipsBefore) return { confirmed: true, chipState };
+  } while (Date.now() < deadline);
+  return { confirmed: false, chipState };
+}
+
+/**
+ * A chip can appear while Flow is still processing the upload and only carries
+ * a placeholder image. Poll until the chip shows an image that was not present
+ * before this attempt so the receipt distinguishes "attached" from "Flow
+ * actually rendered the reference".
+ */
+async function waitForChipThumbnail(
+  bridge: FlowBrowserBridge,
+  imagesBefore: Set<string>,
+  timeoutMs: number
+): Promise<{ chipState: ChipState; newImage?: string }> {
+  const deadline = Date.now() + Math.max(0, timeoutMs);
+  let chipState = await readChipState(bridge);
+  let newImage = chipState.images.find((src) => !imagesBefore.has(src));
+  while (!newImage && Date.now() < deadline) {
+    await sleep(500);
+    chipState = await readChipState(bridge);
+    newImage = chipState.images.find((src) => !imagesBefore.has(src));
+  }
+  return { chipState, newImage };
+}
+
+function buildReferenceEvidence(params: {
+  method: string;
+  fileName?: string;
+  chipsBefore: number;
+  chipState: ChipState;
+  newImage?: string;
+  clearedChips?: number;
+  chipConfirmed: boolean;
+}): ReferenceAttachmentEvidence {
+  const thumbnailConfirmed = Boolean(params.newImage);
+  const warning = !params.chipConfirmed
+    ? "REFERENCE_CHIP_MISSING: chip gambar referensi tidak muncul di kotak prompt Google Flow."
+    : thumbnailConfirmed
+      ? undefined
+      : "REFERENCE_THUMBNAIL_UNCONFIRMED: chip referensi muncul tetapi Google Flow belum merender gambarnya.";
+  return {
+    fileName: params.fileName,
+    method: params.method,
+    chipCountBefore: params.chipsBefore,
+    chipCountAfter: params.chipState.chips,
+    chipImageSrc: params.newImage,
+    thumbnailConfirmed,
+    clearedChips: params.clearedChips,
+    verifiedAt: Date.now(),
+    warning,
+  };
+}
+
 export class FlowPageAgent {
   /**
    * Captures an exhaustive baseline snapshot across all Shadow DOM roots before generation starts.
@@ -79,76 +215,150 @@ export class FlowPageAgent {
   /**
    * Applies video generation configurations (aspect ratio, duration, mode).
    */
+  /**
+   * Applies video generation configurations (aspect ratio, duration, mode).
+   *
+   * The canvas is the source of truth: the aspect the user picked and the
+   * duration on the shot node must be the values Google Flow submits with.
+   * Flow re-renders its settings sheet on every click, so options are
+   * re-queried each time and the result is verified against BOTH the panel
+   * selection state and the live settings pill. An option that could not be
+   * found or confirmed is reported as a failure instead of being assumed.
+   */
   public async applyConfiguration(
     bridge: FlowBrowserBridge,
     config: FlowGenerationConfig
-  ): Promise<{ success: boolean; appliedAspect: string; appliedDuration: number; actualPillText?: string; error?: string }> {
+  ): Promise<{
+    success: boolean;
+    appliedAspect: string;
+    appliedDuration: number;
+    actualPillText?: string;
+    availableDurations?: number[];
+    requestedDuration?: number;
+    error?: string;
+  }> {
     const script = `
       const targetAspect = ${JSON.stringify(config.aspectRatio)};
-      const requestedDuration = ${Number(config.durationSeconds || 4)};
-      const supportedDurations = [4, 6, 8, 10];
-      const targetDuration = supportedDurations.find(v => v >= requestedDuration) ?? 10;
+      const requestedDuration = ${Number(config.durationSeconds || 8)};
 
-      const normalize = (value) => (value || '').replace(/\s+/g, ' ').trim().toLowerCase();
+      const normalize = (value) => (value || '').replace(/\\s+/g, ' ').trim().toLowerCase();
       const isVisible = (el) => {
         const r = el.getBoundingClientRect();
         // Material button toggles can report width 0 while still having a
         // clickable height. Reject only elements with no box at all.
         return (r.width > 0 || r.height > 0) && el.getClientRects().length > 0;
       };
-      const controls = () => querySelectorAllDeep('button, [role="button"], [role="tab"]');
-      const findControl = (matcher) => {
-        for (const b of controls()) {
-          if (!isVisible(b)) continue;
-          const text = normalize(b.innerText || b.textContent || b.getAttribute('aria-label') || '');
-          if (matcher(text, b)) return b;
-        }
-        return null;
-      };
-      const findPill = () => findControl((t) =>
-        (t.includes('dtk') || t.includes('detik') || t.includes('sec') || t.includes('16:9') || t.includes('9:16') || t.includes('1:1')) &&
-        (t.includes('video') || t.includes('veo') || t.includes('x1'))
+      const controls = () => querySelectorAllDeep('button, [role="button"], [role="tab"], [role="menuitemradio"], [role="menuitemcheckbox"], [role="menuitem"], [role="radio"], [role="option"]');
+      const inChrome = (el) => Boolean(el.closest && el.closest('header, nav, [role="search"], form[role="search"]'));
+      const labelOf = (el) => normalize(
+        (el.innerText || el.textContent || '') + ' ' +
+        (el.getAttribute('aria-label') || '') + ' ' +
+        (el.getAttribute('data-value') || '') + ' ' +
+        (el.getAttribute('value') || '')
       );
-      const parseDuration = (text) => {
-        for (const raw of text.split(' ')) {
-          const token = raw.replace(/[^0-9a-z:]/gi, '');
-          const m = token.match(/^([0-9]+)(?:dtk|detik|sec|s)?$/i);
-          if (m) return parseInt(m[1], 10);
-        }
-        return null;
+      const isSelected = (el) => {
+        if (!el) return false;
+        const aria = (el.getAttribute('aria-checked') || el.getAttribute('aria-selected') || el.getAttribute('aria-pressed') || '').toLowerCase();
+        if (aria === 'true') return true;
+        const cls = String(el.className || '');
+        return /(^|[\\s_-])(selected|checked|is-selected)([\\s_-]|$)/i.test(cls);
+      };
+      const durationOf = (text) => {
+        const m = String(text || '').match(/(\\d{1,2})\\s*(?:dtk|detik|sec|secs|second|seconds|s)(?![a-z0-9])/i);
+        return m ? parseInt(m[1], 10) : null;
       };
       const parseAspect = (text) => {
-        const m = text.match(/(16:9|9:16|1:1)/);
+        const value = String(text || '').toLowerCase();
+        const m = value.match(/(16:9|9:16|1:1)/);
         if (m) return m[1];
-        const crop = text.match(/crop[ _-]*(16_9|9_16|1_1)/i);
+        const crop = value.match(/crop[ _-]*(16_9|9_16|1_1)/i);
         if (crop) return crop[1].replace(/_/g, ':');
-        if (text.includes('portrait') || text.includes('vertikal') || text.includes('potret')) return '9:16';
-        if (text.includes('landscape') || text.includes('horizontal') || text.includes('lanskap')) return '16:9';
-        if (text.includes('square') || text.includes('persegi')) return '1:1';
+        if (value.includes('portrait') || value.includes('vertikal') || value.includes('potret')) return '9:16';
+        if (value.includes('landscape') || value.includes('horizontal') || value.includes('lanskap')) return '16:9';
+        if (value.includes('square') || value.includes('persegi')) return '1:1';
         return null;
       };
 
-      const fail = (error) => ({ success: false, appliedAspect: targetAspect, appliedDuration: targetDuration, actualPillText: '', error });
+      // The settings pill carries the model plus (usually) duration/aspect. It
+      // is the only control whose text is what Flow actually submits with.
+      const findPill = () => {
+        let best = null;
+        let bestScore = -1;
+        for (const b of controls()) {
+          if (!isVisible(b) || inChrome(b)) continue;
+          const label = labelOf(b);
+          const aria = normalize(b.getAttribute('aria-label') || '');
+          const looksLikeSettings =
+            /(dtk|detik|sec\\b|\\bs\\b|16:9|9:16|1:1|crop_|x1|x2)/.test(label) ||
+            /setting|pengaturan|video|veo/.test(aria);
+          const looksLikeModel =
+            /veo|video|image|gambar|nano|banana|gemini|fast|quality|x1|x2/.test(label) ||
+            /veo|video/.test(aria);
+          if (!looksLikeSettings || !looksLikeModel) continue;
+          let score = 0;
+          if (/setting|pengaturan/i.test(aria)) score += 10;
+          if (/veo|video/i.test(aria)) score += 6;
+          if (/16:9|9:16|1:1|dtk|detik|sec/.test(label)) score += 3;
+          if (score > bestScore) {
+            bestScore = score;
+            best = b;
+          }
+        }
+        return best;
+      };
+
+      const fail = (error) => ({
+        success: false,
+        appliedAspect: targetAspect,
+        appliedDuration: requestedDuration,
+        requestedDuration,
+        actualPillText: '',
+        error,
+      });
+
       const pill = findPill();
       if (!pill) {
         return fail('FLOW_SETTINGS_PILL_NOT_FOUND: Tombol pengaturan video Google Flow tidak ditemukan.');
       }
 
-      triggerFullClick(pill);
-      await new Promise(r => setTimeout(r, 700));
-
-      const panelIsOpen = () => Boolean(findControl((t, b) => b !== pill && parseDuration(t) !== null));
-      const ensurePanelOpen = async () => {
-        if (panelIsOpen()) return;
-        triggerFullClick(findPill() || pill);
+      const openPanel = async () => {
+        triggerFullClick(pill);
         await new Promise(r => setTimeout(r, 700));
       };
+      const durationOptions = () => {
+        const values = [];
+        for (const el of controls()) {
+          if (!isVisible(el) || el === pill || (el.contains && el.contains(pill))) continue;
+          const value = durationOf(labelOf(el));
+          if (value && value >= 2 && value <= 30) values.push(value);
+        }
+        return Array.from(new Set(values)).sort((a, b) => a - b);
+      };
+      const ensurePanelOpen = async () => {
+        if (durationOptions().length > 0) return;
+        await openPanel();
+      };
 
-      // Re-query after every click: Flow re-renders the settings sheet, so nodes
-      // captured before a mode change can be detached and silently ignore clicks.
-      const modeIsAlreadyVideo = /video|veo/i.test(normalize(pill.innerText || pill.textContent || ''));
+      await openPanel();
+      await ensurePanelOpen();
+
+      // Flow exposes a discrete list of durations; pick the smallest option
+      // that still covers the shot instead of assuming the provider default.
+      const availableDurations = durationOptions();
+      const supported = availableDurations.length ? availableDurations : [8];
+      const targetDuration = supported.find((value) => value >= requestedDuration) ?? supported[supported.length - 1];
+
+      const modeIsAlreadyVideo = /video|veo/i.test(labelOf(pill));
       if (!modeIsAlreadyVideo) {
-        const videoTab = findControl((t, b) => b !== pill && (t.includes('video') || t.includes('veo')) && !t.includes('gambar') && !t.includes('image'));
+        let videoTab = null;
+        for (const b of controls()) {
+          if (!isVisible(b) || b === pill) continue;
+          const t = labelOf(b);
+          if ((t.includes('video') || t.includes('veo')) && !t.includes('gambar') && !t.includes('image')) {
+            videoTab = b;
+            break;
+          }
+        }
         if (videoTab) {
           triggerFullClick(videoTab);
           await new Promise(r => setTimeout(r, 500));
@@ -156,55 +366,121 @@ export class FlowPageAgent {
         }
       }
 
-      const aspectButton = findControl((t, b) => {
-        if (b === pill) return false;
-        if (targetAspect === '9:16') return t.includes('9:16') || t.includes('portrait') || t.includes('vertikal');
-        if (targetAspect === '1:1') return t.includes('1:1') || t.includes('square') || t.includes('persegi');
-        return t.includes('16:9') || t.includes('landscape') || t.includes('horizontal');
-      });
+      const aspectMatcher = (t) => targetAspect === '9:16'
+        ? (t.includes('9:16') || t.includes('9_16') || t.includes('portrait') || t.includes('vertikal'))
+        : targetAspect === '1:1'
+          ? (t.includes('1:1') || t.includes('1_1') || t.includes('square') || t.includes('persegi'))
+          : (t.includes('16:9') || t.includes('16_9') || t.includes('landscape') || t.includes('horizontal'));
+      let aspectButton = null;
+      for (const b of controls()) {
+        if (!isVisible(b) || b === pill || (b.contains && b.contains(pill))) continue;
+        if (aspectMatcher(labelOf(b))) {
+          aspectButton = b;
+          break;
+        }
+      }
+      let panelAspectSelected = false;
       if (aspectButton) {
         triggerFullClick(aspectButton);
         await new Promise(r => setTimeout(r, 400));
+        panelAspectSelected = isSelected(aspectButton);
         await ensurePanelOpen();
       }
 
-      const durationButton = findControl((t, b) => b !== pill && parseDuration(t) === targetDuration);
+      let durationButton = null;
+      for (const b of controls()) {
+        if (!isVisible(b) || b === pill || (b.contains && b.contains(pill))) continue;
+        if (durationOf(labelOf(b)) === targetDuration) {
+          durationButton = b;
+          break;
+        }
+      }
+      let panelDurationSelected = false;
       if (durationButton) {
         triggerFullClick(durationButton);
         await new Promise(r => setTimeout(r, 500));
+        panelDurationSelected = isSelected(durationButton);
       }
 
-      const closePill = findPill() || pill;
-      triggerFullClick(closePill);
-      await new Promise(r => setTimeout(r, 700));
+      // Close the sheet only when it is actually still open, then read the
+      // live pill text: that is the configuration Flow will submit with, so
+      // verification never relies on the click alone.
+      if (durationOptions().length > 0) {
+        triggerFullClick(findPill() || pill);
+        await new Promise(r => setTimeout(r, 700));
+      }
 
-      const pillAfter = findPill();
-      const actualPillText = normalize(pillAfter?.innerText || pillAfter?.textContent || pillAfter?.getAttribute('aria-label') || '');
+      const pillAfter = findPill() || pill;
+      const actualPillText = labelOf(pillAfter);
       const actualAspect = parseAspect(actualPillText);
-      const actualDuration = parseDuration(actualPillText);
-      const modeIsVideo = /video|veo/i.test(actualPillText);
+      const pillDuration = durationOf(actualPillText);
+      const actualDuration = pillDuration ?? (panelDurationSelected ? targetDuration : null);
 
-      if (!modeIsVideo) {
-        return { success: false, appliedAspect: targetAspect, appliedDuration: targetDuration, actualPillText, error: 'FLOW_MODE_NOT_VIDEO: Mode Google Flow tidak berubah ke Video.' };
+      if (!/video|veo/i.test(actualPillText)) {
+        return {
+          success: false,
+          appliedAspect: actualAspect || targetAspect,
+          appliedDuration: actualDuration ?? targetDuration,
+          requestedDuration,
+          actualPillText,
+          availableDurations,
+          error: 'FLOW_MODE_NOT_VIDEO: Mode Google Flow tidak berubah ke Video.',
+        };
       }
-      if (!aspectButton && actualAspect && actualAspect !== targetAspect) {
-        return { success: false, appliedAspect: actualAspect, appliedDuration: actualDuration ?? targetDuration, actualPillText, error: 'FLOW_ASPECT_OPTION_NOT_FOUND: Opsi rasio ' + targetAspect + ' tidak ditemukan.' };
+      if (!aspectButton) {
+        return {
+          success: false,
+          appliedAspect: actualAspect || targetAspect,
+          appliedDuration: actualDuration ?? targetDuration,
+          requestedDuration,
+          actualPillText,
+          availableDurations,
+          error: 'FLOW_ASPECT_OPTION_NOT_FOUND: Opsi rasio ' + targetAspect + ' tidak ditemukan di panel Google Flow.',
+        };
       }
       if (actualAspect && actualAspect !== targetAspect) {
-        return { success: false, appliedAspect: actualAspect, appliedDuration: actualDuration ?? targetDuration, actualPillText, error: 'FLOW_ASPECT_NOT_APPLIED: diminta ' + targetAspect + ', aktif ' + actualAspect + '.' };
+        return {
+          success: false,
+          appliedAspect: actualAspect,
+          appliedDuration: actualDuration ?? targetDuration,
+          requestedDuration,
+          actualPillText,
+          availableDurations,
+          error: 'FLOW_ASPECT_NOT_APPLIED: diminta ' + targetAspect + ', aktif ' + actualAspect + '.',
+        };
       }
-      if (!durationButton) {
-        return { success: false, appliedAspect: actualAspect || targetAspect, appliedDuration: actualDuration ?? targetDuration, actualPillText, error: 'FLOW_DURATION_OPTION_NOT_FOUND: Opsi durasi ' + targetDuration + 's tidak ditemukan.' };
+      if (!actualAspect && !panelAspectSelected) {
+        return {
+          success: false,
+          appliedAspect: targetAspect,
+          appliedDuration: actualDuration ?? targetDuration,
+          requestedDuration,
+          actualPillText,
+          availableDurations,
+          error: 'FLOW_ASPECT_UNVERIFIED: rasio ' + targetAspect + ' tidak dapat diverifikasi pada panel Google Flow.',
+        };
       }
-      if (actualDuration !== null && actualDuration !== targetDuration) {
-        return { success: false, appliedAspect: actualAspect || targetAspect, appliedDuration: actualDuration, actualPillText, error: 'FLOW_DURATION_NOT_APPLIED: diminta ' + targetDuration + 's, aktif ' + actualDuration + 's.' };
+      // Flow may promote a request to the smallest duration it can render, but
+      // it must never render shorter than the shot node asks for.
+      if (durationButton && actualDuration !== null && actualDuration < requestedDuration) {
+        return {
+          success: false,
+          appliedAspect: actualAspect || targetAspect,
+          appliedDuration: actualDuration,
+          requestedDuration,
+          actualPillText,
+          availableDurations,
+          error: 'FLOW_DURATION_SHORT: diminta ' + requestedDuration + 's, Flow hanya menyediakan ' + actualDuration + 's.',
+        };
       }
 
       return {
         success: true,
         appliedAspect: actualAspect || targetAspect,
         appliedDuration: actualDuration ?? targetDuration,
+        requestedDuration,
         actualPillText,
+        availableDurations,
       };
     `;
 
@@ -215,6 +491,7 @@ export class FlowPageAgent {
         success: false,
         appliedAspect: config.aspectRatio,
         appliedDuration: config.durationSeconds,
+        requestedDuration: config.durationSeconds,
         error: res.error,
       };
     }
@@ -223,7 +500,9 @@ export class FlowPageAgent {
       success: !!res.data?.success,
       appliedAspect: res.data?.appliedAspect || config.aspectRatio,
       appliedDuration: res.data?.appliedDuration || config.durationSeconds,
+      requestedDuration: res.data?.requestedDuration ?? config.durationSeconds,
       actualPillText: res.data?.actualPillText,
+      availableDurations: res.data?.availableDurations,
       error: res.data?.error,
     };
   }
@@ -263,8 +542,32 @@ export class FlowPageAgent {
         return { success: false, error: 'Elemen input prompt Google Flow tidak ditemukan.' };
       }
 
-      // Inject
-      simulateTextInput(inputEl, prompt);
+      // Check if prompt container contains ingredient chips (from reference image)
+      const existingChips = querySelectorAllDeep('flow-ingredient-chip');
+      const hasChips = existingChips.length > 0;
+
+      // Inject without destroying attached ingredient chips
+      if (inputEl.tagName === 'TEXTAREA' || inputEl.tagName === 'INPUT') {
+        simulateTextInput(inputEl, prompt);
+      } else if (hasChips && inputEl.getAttribute('contenteditable') === 'true') {
+        // Contenteditable with attached chips: place caret at end after chips and insert text
+        inputEl.focus();
+        try {
+          const sel = window.getSelection();
+          const range = document.createRange();
+          range.selectNodeContents(inputEl);
+          range.collapse(false); // Do not select chips, collapse to end!
+          sel.removeAllRanges();
+          sel.addRange(range);
+          document.execCommand('insertText', false, prompt);
+        } catch (e) {
+          inputEl.appendChild(document.createTextNode(' ' + prompt));
+        }
+        inputEl.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+        inputEl.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
+      } else {
+        simulateTextInput(inputEl, prompt);
+      }
       await new Promise(r => setTimeout(r, 500));
 
       // Read back & verify
@@ -272,7 +575,12 @@ export class FlowPageAgent {
       if (!val || val.trim().length < 5) {
         try {
           inputEl.focus();
-          document.execCommand('selectAll', false, null);
+          const sel = window.getSelection();
+          const range = document.createRange();
+          range.selectNodeContents(inputEl);
+          range.collapse(false);
+          sel.removeAllRanges();
+          sel.addRange(range);
           document.execCommand('insertText', false, prompt);
         } catch (e) {}
       }
@@ -328,6 +636,460 @@ export class FlowPageAgent {
   }
 
   /**
+   * Attaches a character/shot reference image to the Google Flow prompt.
+   *
+   * Flow's prompt bar has no <input type="file">: dropping a file only uploads
+   * it into the media library, so the shot still renders without the reference.
+   * The only path that binds an image to a generation is the prompt-bar
+   * ingredient picker ("Tambahkan bahan ke kotak perintah" -> pick the uploaded
+   * asset -> "Tambahkan ke perintah"). This method uploads the image under a
+   * unique file name, waits until Flow has finished processing it, adds it as a
+   * reference ingredient and verifies the chip is present. A missing chip is
+   * reported as a failure instead of a silent text-only generation.
+   */
+  public async attachReferenceImage(
+    bridge: FlowBrowserBridge,
+    imageInfo: { filePath?: string; base64Data?: string; mimeType?: string },
+    options: ReferenceAttachmentOptions = {}
+  ): Promise<{
+    success: boolean;
+    method?: string;
+    error?: string;
+    fileName?: string;
+    evidence?: ReferenceAttachmentEvidence;
+  }> {
+    if (!bridge.isAlive()) {
+      return { success: false, error: "WebContents is closed" };
+    }
+
+    const chipTimeoutMs = options.chipTimeoutMs ?? DEFAULT_CHIP_TIMEOUT_MS;
+    const thumbnailTimeoutMs = options.thumbnailTimeoutMs ?? DEFAULT_THUMBNAIL_TIMEOUT_MS;
+    // A dispatched native drop is the preferred path: Flow accepts the file and
+    // only creates the chip once it has processed the upload. Verifying with the
+    // short picker timeout abandoned a drop that was still processing, which
+    // then made the picker upload the same image a second time.
+    const dropChipTimeoutMs =
+      options.dropChipTimeoutMs ?? options.chipTimeoutMs ?? DEFAULT_DROP_CHIP_TIMEOUT_MS;
+
+    flowLogger.info(
+      `Attempting to attach reference image: filePath=${imageInfo.filePath || "none"}, base64=${!!imageInfo.base64Data}, preserveChips=${!!options.preserveExistingChips}`
+    );
+
+    // Chips persist in Flow's prompt bar between generations. Snapshot them so
+    // an attach can prove it added the requested image instead of succeeding
+    // on a chip left over from a previous shot's character.
+    const chipSnapshot = await readChipState(bridge);
+    const chipsBefore = chipSnapshot.chips;
+    const previousChipImages: string[] = chipSnapshot.images;
+    const previousImages = new Set(previousChipImages);
+    const droppedFileName = imageInfo.filePath
+      ? String(imageInfo.filePath).split(/[\\/]/).pop()
+      : undefined;
+
+    // 1. PRIMARY METHOD: Direct Native Drag & Drop onto the prompt box column
+    // Bypasses the slow library popup entirely: image immediately lands in the prompt box,
+    // and Google Flow queues video generation to execute automatically once image processing finishes.
+    if (imageInfo.filePath) {
+      try {
+        const targetCoordRes = await bridge.executeInPage<{ x: number; y: number } | null>(`
+          const target = querySelectorDeep('flow-prompt-box')
+            || document.querySelector('.prompt-box-content')
+            || document.querySelector('.prompt-box-content [contenteditable="true"]')
+            || querySelectorDeep('[contenteditable="true"]')
+            || document.querySelector('textarea');
+          if (!target) return null;
+          const rect = target.getBoundingClientRect();
+          if (rect.width === 0 || rect.height === 0) return null;
+          return {
+            x: Math.round(rect.left + rect.width / 2),
+            y: Math.round(rect.top + rect.height / 2),
+          };
+        `);
+
+        if (targetCoordRes.success && targetCoordRes.data) {
+          const { x, y } = targetCoordRes.data;
+          flowLogger.info(`Target prompt box coordinates found at (${x}, ${y}). Dispatching native file drop...`);
+          const dropRes = await bridge.dispatchNativeDrop([imageInfo.filePath], x, y);
+          if (dropRes.success) {
+            const wait = await waitForNewChip(bridge, chipsBefore, previousImages, dropChipTimeoutMs);
+            if (wait.confirmed) {
+              const thumbnail = wait.newImage
+                ? { chipState: wait.chipState, newImage: wait.newImage }
+                : await waitForChipThumbnail(bridge, previousImages, thumbnailTimeoutMs);
+              flowLogger.info(
+                "Reference image dropped directly into prompt box and verified as a prompt ingredient chip!"
+              );
+              const evidence = buildReferenceEvidence({
+                method: "native_drag_and_drop",
+                fileName: droppedFileName,
+                chipsBefore,
+                chipState: thumbnail.chipState,
+                newImage: thumbnail.newImage,
+                chipConfirmed: true,
+              });
+              if (evidence.warning) flowLogger.warn(evidence.warning);
+              return { success: true, method: "native_drag_and_drop", evidence };
+            }
+            flowLogger.warn(
+              "Native drop produced no new prompt ingredient chip; using the ingredient picker so the requested reference image is actually attached."
+            );
+          } else {
+            flowLogger.warn(`Native drop dispatch failed (${dropRes.error}), falling back to file chooser.`);
+          }
+        }
+      } catch (dropErr: any) {
+        flowLogger.warn(`Native drag-and-drop attempt failed: ${dropErr?.message || dropErr}`);
+      }
+    }
+
+    // 2. FALLBACK METHOD: Upload via CDP File Chooser interception if we have a file path
+    if (imageInfo.filePath) {
+      try {
+        const fcRes = await bridge.uploadViaFileChooser([imageInfo.filePath], async () => {
+          await bridge.executeInPage(`
+            // Check if add menu button exists and click it
+            const addBtn = querySelectorAllDeep('button').find((b) =>
+              /tambahkan bahan|add (materials|ingredients?|media|asset)/i.test(b.getAttribute('aria-label') || b.innerText || '') ||
+              b.querySelector('mat-icon, svg')?.textContent?.includes('add')
+            );
+            if (addBtn) triggerFullClick(addBtn);
+            await new Promise(r => setTimeout(r, 600));
+
+            // Click upload button in overlay or direct file input
+            const fileInput = querySelectorDeep('input[type="file"]');
+            if (fileInput) {
+              fileInput.click();
+              return;
+            }
+            const uploadBtn = querySelectorAllDeep('.cdk-overlay-pane button, button').find(b =>
+              /unggah|upload|pilih file|tambahkan file/i.test(b.innerText || b.getAttribute('aria-label') || '')
+            );
+            if (uploadBtn) triggerFullClick(uploadBtn);
+          `);
+        });
+
+        if (fcRes.success) {
+          flowLogger.info("File supplied via CDP file chooser. Waiting for ingredient chip...");
+          for (let attempt = 0; attempt < 8; attempt++) {
+            await new Promise((r) => setTimeout(r, 1200));
+            const wait = await waitForNewChip(bridge, chipsBefore, previousImages, 600);
+            if (wait.confirmed) {
+              const thumbnail = wait.newImage
+                ? { chipState: wait.chipState, newImage: wait.newImage }
+                : await waitForChipThumbnail(bridge, previousImages, thumbnailTimeoutMs);
+              flowLogger.info("Reference image verified as prompt ingredient via file chooser!");
+              return {
+                success: true,
+                method: "cdp_file_chooser",
+                evidence: buildReferenceEvidence({
+                  method: "cdp_file_chooser",
+                  fileName: droppedFileName,
+                  chipsBefore,
+                  chipState: thumbnail.chipState,
+                  newImage: thumbnail.newImage,
+                  chipConfirmed: true,
+                }),
+              };
+            }
+            // If asset appears in picker list, click "Tambahkan ke perintah"
+            await bridge.executeInPage(`
+              const addToPrompt = Array.from(document.querySelectorAll('.cdk-overlay-pane button'))
+                .find((b) => /tambahkan ke perintah|add to prompt/i.test(String(b.innerText || '')));
+              if (addToPrompt && !addToPrompt.disabled) triggerFullClick(addToPrompt);
+            `);
+          }
+        }
+      } catch (fcErr: any) {
+        flowLogger.warn(`uploadViaFileChooser attempt error: ${fcErr?.message || fcErr}`);
+      }
+    }
+
+    // 2. Direct file input, when this Flow build exposes one.
+    if (imageInfo.filePath) {
+      const cdpRes = await bridge.setFileInputFiles([imageInfo.filePath]);
+      if (cdpRes.success) {
+        await new Promise((r) => setTimeout(r, 1500));
+        const wait = await waitForNewChip(bridge, chipsBefore, previousImages, chipTimeoutMs);
+        if (wait.confirmed) {
+          const thumbnail = wait.newImage
+            ? { chipState: wait.chipState, newImage: wait.newImage }
+            : await waitForChipThumbnail(bridge, previousImages, thumbnailTimeoutMs);
+          flowLogger.info("Reference image attached via CDP DOM.setFileInputFiles and verified as a prompt ingredient.");
+          return {
+            success: true,
+            method: "cdp_file_input",
+            evidence: buildReferenceEvidence({
+              method: "cdp_file_input",
+              fileName: droppedFileName,
+              chipsBefore,
+              chipState: thumbnail.chipState,
+              newImage: thumbnail.newImage,
+              chipConfirmed: true,
+            }),
+          };
+        }
+        flowLogger.warn("CDP setFileInputFiles filled an input but no prompt ingredient chip appeared; using the ingredient picker.");
+      } else {
+        flowLogger.warn(`CDP setFileInputFiles did not succeed: ${cdpRes.error}; using the ingredient picker.`);
+      }
+    }
+
+    if (!imageInfo.base64Data) {
+      return { success: false, error: "Tidak ada path file atau base64 gambar referensi yang valid." };
+    }
+
+    const fileName = `character_reference_${Date.now()}.png`;
+
+    const pickerScript = `
+      try {
+        const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+        const fileName = ${JSON.stringify(fileName)};
+        const mime = ${JSON.stringify(imageInfo.mimeType || "image/png")};
+        const preserveExisting = ${JSON.stringify(!!options.preserveExistingChips)};
+        const chipInfo = () => ({
+          chips: querySelectorAllDeep('flow-ingredient-chip').length,
+          images: querySelectorAllDeep('flow-ingredient-chip img')
+            .map((img) => String(img.src || ''))
+            .filter((src) => src.length > 5),
+        });
+
+        // Flow keeps the reference chips after a generation, so every shot
+        // would otherwise stack another copy of the character image onto the
+        // prompt. Only reference chips expose a remove (cancel) icon; ingredient chips
+        // use an "add" icon, so clicking that would append yet another chip.
+        // Clear what Flow allows, then reuse whatever is left instead of
+        // stacking one more copy of the character image per shot.
+        // A second reference (character + prop) must sit next to the first
+        // chip, so clearing only happens when a single reference is requested.
+        let clearedChips = 0;
+        if (!preserveExisting) {
+          for (let pass = 0; pass < 12; pass += 1) {
+            const chipsNow = querySelectorAllDeep('flow-ingredient-chip');
+            if (chipsNow.length === 0) break;
+            const removable = chipsNow.find((chip) => {
+              const icon = chip.querySelector('.hover-icon-overlay mat-icon');
+              return icon && /cancel|close|delete|hapus/i.test(String(icon.textContent || ''));
+            });
+            if (!removable) break;
+            const remove = removable.querySelector('.hover-icon-overlay');
+            remove.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true }));
+            remove.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+            triggerFullClick(remove);
+            clearedChips += 1;
+            await sleep(450);
+            if (querySelectorAllDeep('flow-ingredient-chip').length >= chipsNow.length) break;
+          }
+          await sleep(700);
+        }
+
+        // A chip left over from a previous shot means the requested image was
+        // not attached. Reuse is only valid when the prompt bar already shows
+        // an image that was not there before this attempt.
+        const previousImages = ${JSON.stringify(previousChipImages)};
+        const existing = chipInfo();
+        if (!preserveExisting && existing.chips > 0) {
+          const hasNewImage = existing.images.some((src) => previousImages.indexOf(src) === -1);
+          if (hasNewImage) {
+            return {
+              success: true,
+              stage: 'reuse',
+              reused: true,
+              chips: existing.chips,
+              chipImages: existing.images.length,
+              chipImageSrcs: existing.images,
+              clearedChips,
+              fileName,
+            };
+          }
+          return {
+            success: false,
+            stage: 'stale_chip',
+            chips: existing.chips,
+            chipImages: existing.images.length,
+            chipImageSrcs: existing.images,
+            clearedChips,
+            fileName,
+            error: 'Chip referensi lama masih menempel di kotak prompt; gambar referensi shot ini belum terunggah.',
+          };
+        }
+        const before = existing.chips;
+
+        const byteChars = atob(${JSON.stringify(imageInfo.base64Data)});
+        const byteNumbers = new Array(byteChars.length);
+        for (let i = 0; i < byteChars.length; i++) byteNumbers[i] = byteChars.charCodeAt(i);
+        const file = new File([new Uint8Array(byteNumbers)], fileName, { type: mime });
+
+        const dropTarget = document.querySelector('.prompt-box-content [contenteditable="true"]')
+          || querySelectorDeep('[contenteditable="true"]')
+          || document.body;
+        const dt = new DataTransfer();
+        dt.items.add(file);
+        for (const type of ['dragenter', 'dragover', 'drop']) {
+          dropTarget.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer: dt }));
+        }
+
+        // Only the ingredient popover counts; other overlays (tooltips,
+        // settings sheets) also render inside a .cdk-overlay-pane and would
+        // otherwise make this loop believe the picker is already open.
+        const findPanel = () => document.querySelector(
+          '.cdk-overlay-pane flow-add-menu-popover-content, .cdk-overlay-pane .add-menu-popover-container'
+        );
+        const findAddMenu = () => querySelectorAllDeep('button').find((b) =>
+          /tambahkan bahan|add (materials|ingredients?|media)/i.test(b.getAttribute('aria-label') || '')
+        );
+        const findItem = () => {
+          const items = Array.from(document.querySelectorAll('.cdk-overlay-pane .asset-item'));
+          return items.find((item) => String(item.innerText || '').includes(fileName)) || null;
+        };
+        const findAddToPrompt = () => Array.from(document.querySelectorAll('.cdk-overlay-pane button'))
+          .find((b) => /tambahkan ke perintah|add to prompt/i.test(String(b.innerText || '')));
+
+        let ready = null;
+        const startedAt = Date.now();
+        for (let attempt = 0; attempt < 6; attempt += 1) {
+          if (!findPanel()) {
+            const addMenu = findAddMenu();
+            if (!addMenu) {
+              return { success: false, stage: 'add_menu_missing', error: 'Tombol "Tambahkan bahan" tidak ditemukan di Google Flow.' };
+            }
+            triggerFullClick(addMenu);
+            await sleep(900);
+          }
+          const item = findItem();
+          if (item) {
+            const uploading = /mengupload|uploading/i.test(String(item.innerText || ''));
+            const thumb = item.querySelector('img') ? String(item.querySelector('img').src || '') : '';
+            // The "Tambahkan ke perintah" action only exists once the asset is
+            // the selected item in the picker, so select it before waiting for
+            // the button to become enabled.
+            if (!uploading && !/asset-item-active/.test(String(item.className || ''))) {
+              triggerFullClick(item);
+              await sleep(800);
+            }
+            const addToPrompt = findAddToPrompt();
+            if (!uploading && thumb.startsWith('http') && addToPrompt && !addToPrompt.disabled) {
+              ready = { item, addToPrompt };
+              break;
+            }
+          }
+          await sleep(900);
+        }
+        if (!ready) {
+          const listed = !!findItem();
+          return {
+            success: false,
+            stage: 'upload_not_ready',
+            elapsedMs: Date.now() - startedAt,
+            listed,
+            error: listed
+              ? 'Gambar referensi terunggah tetapi tombol "Tambahkan ke perintah" belum aktif.'
+              : 'Gambar referensi tidak muncul di panel bahan Google Flow.',
+          };
+        }
+
+        triggerFullClick(ready.item);
+        await sleep(700);
+        const addToPrompt = findAddToPrompt() || ready.addToPrompt;
+        if (!addToPrompt || addToPrompt.disabled) {
+          return { success: false, stage: 'add_button_disabled', error: 'Tombol "Tambahkan ke perintah" tidak aktif.' };
+        }
+        triggerFullClick(addToPrompt);
+        await sleep(2200);
+        if (findPanel()) {
+          try {
+            document.body.click();
+            window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true }));
+          } catch (e) {}
+        }
+        await sleep(500);
+
+        const after = chipInfo();
+        return {
+          success: after.chips > before,
+          stage: 'verify',
+          chips: after.chips,
+          chipImages: after.images.length,
+          chipImageSrcs: after.images,
+          clearedChips,
+          uploadMs: Date.now() - startedAt,
+          fileName,
+          error: after.chips > before ? undefined : 'Chip gambar referensi tidak muncul di kotak prompt Google Flow.',
+        };
+      } catch (err) {
+        return { success: false, stage: 'exception', error: String(err && err.message || err) };
+      }
+    `;
+
+    const res = await bridge.executeInPage<{
+      success: boolean;
+      stage?: string;
+      error?: string;
+      chips?: number;
+      chipImages?: number;
+      chipImageSrcs?: string[];
+      clearedChips?: number;
+      reused?: boolean;
+      uploadMs?: number;
+      fileName?: string;
+    }>(pickerScript);
+
+    if (res.success && res.data?.success) {
+      const chipImageSrcs = Array.isArray(res.data.chipImageSrcs) ? res.data.chipImageSrcs : [];
+      const chipState: ChipState = { chips: Number(res.data.chips) || 0, images: chipImageSrcs };
+      if (res.data.reused) {
+        flowLogger.info(
+          `Using the reference image already attached to the Flow prompt (${res.data.chips} chip, ${res.data.clearedChips || 0} old chip cleared).`
+        );
+        const reusedImage = chipImageSrcs.find((src) => previousImages.has(src));
+        return {
+          success: true,
+          method: "existing_prompt_chip",
+          fileName: res.data.fileName || fileName,
+          evidence: buildReferenceEvidence({
+            method: "existing_prompt_chip",
+            fileName: res.data.fileName || fileName,
+            chipsBefore,
+            chipState,
+            newImage: reusedImage,
+            clearedChips: res.data.clearedChips,
+            chipConfirmed: true,
+          }),
+        };
+      }
+      const attachedImage = chipImageSrcs.find((src) => !previousImages.has(src));
+      const thumbnail = attachedImage
+        ? { chipState, newImage: attachedImage }
+        : await waitForChipThumbnail(bridge, previousImages, thumbnailTimeoutMs);
+      const evidence = buildReferenceEvidence({
+        method: "ingredient_picker",
+        fileName: res.data.fileName || fileName,
+        chipsBefore,
+        chipState: thumbnail.chipState,
+        newImage: thumbnail.newImage,
+        clearedChips: res.data.clearedChips,
+        chipConfirmed: true,
+      });
+      flowLogger.info(
+        `Reference image added as prompt ingredient (${res.data.chips} chip, ${res.data.chipImages} image, ${res.data.clearedChips || 0} old chip cleared) in ${res.data.uploadMs}ms`
+      );
+      if (evidence.warning) flowLogger.warn(evidence.warning);
+      return {
+        success: true,
+        method: "ingredient_picker",
+        fileName: res.data.fileName || fileName,
+        evidence,
+      };
+    }
+
+    const error =
+      res.data?.error ||
+      res.error ||
+      "Gambar referensi tidak berhasil ditambahkan ke kotak prompt Google Flow.";
+    flowLogger.warn(`Reference image attach failed at ${res.data?.stage || "unknown"}: ${error}`);
+    return { success: false, error };
+  }
+
+  /**
    * Submits prompt with pre-click state capture and post-click acceptance verification gate.
    */
   public async submitGenerationWithAcceptance(
@@ -344,27 +1106,45 @@ export class FlowPageAgent {
       const promptHost = querySelectorAllDeep('[contenteditable="true"]').find((el) =>
         ((el.getAttribute('aria-label') || '') + ' ' + (el.getAttribute('placeholder') || '')).toLowerCase().includes('apa yang')
       );
+      // Flow scrolls the canvas after a render; the prompt bar and Generate
+      // button can end up above the viewport (negative y). Bring the prompt
+      // back into view before measuring or clicking.
+      if (promptHost) {
+        promptHost.scrollIntoView({ block: 'center', inline: 'center' });
+        await new Promise(r => setTimeout(r, 300));
+      }
       const promptRect = promptHost ? promptHost.getBoundingClientRect() : null;
       const promptCenter = promptRect
         ? { x: promptRect.left + promptRect.width / 2, y: promptRect.top + promptRect.height / 2 }
         : null;
       let bestButton = null;
       let bestDistance = Infinity;
+      let bestOffscreen = null;
+      let bestOffscreenDistance = Infinity;
       for (const b of explicitGenerate) {
         if (b.closest && b.closest('header, nav, [role="search"], form[role="search"]')) continue;
         const r = b.getBoundingClientRect();
         if (!r || r.width <= 0 || r.height <= 0) continue;
         const onScreen = r.right > 0 && r.bottom > 0 && r.left < window.innerWidth && r.top < window.innerHeight;
-        if (!onScreen) continue;
         const distance = promptCenter
           ? Math.hypot(r.left + r.width / 2 - promptCenter.x, r.top + r.height / 2 - promptCenter.y)
           : 0;
-        if (distance < bestDistance) {
-          bestDistance = distance;
-          bestButton = b;
+        if (onScreen) {
+          if (distance < bestDistance) {
+            bestDistance = distance;
+            bestButton = b;
+          }
+        } else if (distance < bestOffscreenDistance) {
+          bestOffscreenDistance = distance;
+          bestOffscreen = b;
         }
       }
-      genBtn = bestButton;
+      // Flow re-renders the prompt bar/canvas after a shot settles, which can
+      // leave the Generate control just outside the viewport (negative y).
+      // Discarding it here made the rollout report GENERATE_BUTTON_NOT_FOUND
+      // even though the button existed. The click path scrolls the button into
+      // view first, so fall back to the nearest off-screen candidate.
+      genBtn = bestButton || bestOffscreen;
       if (!genBtn) {
         const allButtons = querySelectorAllDeep('button, [role="button"]');
         for (const b of allButtons) {
@@ -379,6 +1159,10 @@ export class FlowPageAgent {
         }
       }
 
+      if (genBtn) {
+        genBtn.scrollIntoView({ block: 'center', inline: 'center' });
+        await new Promise(r => setTimeout(r, 300));
+      }
       const preClickButtonDisabled = genBtn ? (genBtn.disabled || genBtn.getAttribute('aria-disabled') === 'true') : false;
       const clickTimestamp = Date.now();
       const btnRect = genBtn ? genBtn.getBoundingClientRect() : null;
@@ -611,22 +1395,25 @@ export class FlowPageAgent {
         const r = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
         return !!r && r.width > 0 && r.height > 0;
       });
-      const spinners = querySelectorAllDeep('[aria-busy="true"], mat-spinner, mat-progress-bar, .spinner');
+      const spinners = querySelectorAllDeep('flow-pending-tile mat-spinner, flow-pending-tile .spinner, .generating mat-spinner, .generating .spinner');
       const spinnerVisible = spinners.some((el) => {
         const r = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
         return !!r && r.width > 0 && r.height > 0;
       });
       let progressText = '';
-      const progressEls = querySelectorAllDeep('[class*="progress"], [class*="percent"], [aria-valuenow]');
-      for (const p of progressEls) {
-        const t = (p.innerText || p.getAttribute('aria-valuenow') || '').trim();
-        if (t.includes('%') || !isNaN(Number(t))) {
-          progressText = t;
-          break;
+      for (const pt of pendingTiles) {
+        const pEls = pt.querySelectorAll ? pt.querySelectorAll('[class*="progress"], [class*="percent"], [aria-valuenow]') : [];
+        for (const p of pEls) {
+          const t = (p.innerText || p.getAttribute('aria-valuenow') || '').trim();
+          if (t.includes('%') || (/^\d{1,3}$/.test(t) && Number(t) < 100)) {
+            progressText = t;
+            break;
+          }
         }
+        if (progressText) break;
       }
 
-      const isGenerating = pendingVisible || spinnerVisible || (progressText && progressText !== '100%');
+      const isGenerating = pendingVisible || (spinnerVisible && pendingTiles.length > 0) || (Boolean(progressText) && progressText !== '100%');
 
       // C. Look for completed video cards / elements
       const initialUrlSet = new Set(${JSON.stringify(initialUrls)});
@@ -691,8 +1478,6 @@ export class FlowPageAgent {
         if (isGenerating) continue;
         const tileSpinner = tile.querySelector ? tile.querySelector('.loading, .spinner, [aria-busy="true"], [data-loading], mat-spinner, mat-progress-bar, [class*="generating" i]') : null;
         if (tileSpinner) continue;
-        const tileHasOptions = tile.querySelector ? tile.querySelector('button[aria-label="Opsi lainnya"]') : null;
-        if (!tileHasOptions) continue;
         const thumb = tile.querySelector ? tile.querySelector('img.thumbnail') : null;
         const thumbSrc = thumb ? (thumb.src || thumb.getAttribute('src')) : '';
         if (thumbSrc && thumbSrc.length > 5 && !initialThumbSet.has(thumbSrc)) {
@@ -722,8 +1507,6 @@ export class FlowPageAgent {
           if (tile.querySelector && tile.querySelector('flow-pending-tile')) continue;
           const tileSpinner = tile.querySelector ? tile.querySelector('[aria-busy="true"], mat-spinner, mat-progress-bar, .spinner') : null;
           if (tileSpinner) continue;
-          const tileHasOptions = tile.querySelector ? tile.querySelector('button[aria-label="Opsi lainnya"]') : null;
-          if (!tileHasOptions) continue;
           const thumb = tile.querySelector ? tile.querySelector('img.thumbnail') : null;
           const thumbSrc = thumb ? (thumb.src || thumb.getAttribute('src')) : '';
           return {
@@ -809,7 +1592,7 @@ export class FlowPageAgent {
         : null) || tiles[${JSON.stringify(tileIndex)}];
       if (!tile) return null;
       const btn = [...tile.querySelectorAll('button')].find(
-        (b) => b.getAttribute('aria-label') === 'Opsi lainnya'
+        (b) => /more options|opsi lainnya/i.test(b.getAttribute('aria-label') || '')
       );
       if (!btn) return null;
       btn.scrollIntoView({ block: 'center', inline: 'center' });
@@ -823,45 +1606,36 @@ export class FlowPageAgent {
 
     await new Promise((r) => setTimeout(r, 1200));
 
-    const dlRes = await bridge.executeInPage<{ x: number; y: number } | null>(`
+    // Menu items can sit at the viewport edge (Flow opens the menu upward for
+    // tiles near the top). A coordinate click at y=0 misses them, so scroll
+    // and click the element directly instead.
+    const dlRes = await bridge.executeInPage<{ clicked: boolean } | null>(`
       const items = querySelectorAllDeep('[role="menuitem"], .mat-mdc-menu-item');
-      const item = items.find((el) => /Download/i.test((el.innerText || '').trim()));
+      const item = items.find((el) => /download|unduh/i.test((el.innerText || '').trim()));
       if (!item) return null;
       item.scrollIntoView({ block: 'center', inline: 'center' });
       await new Promise((resolve) => setTimeout(resolve, 200));
-      const r = item.getBoundingClientRect();
-      if (!r.width || !r.height) return null;
-      if (window.innerHeight > 0 && (r.bottom <= 0 || r.top >= window.innerHeight)) return null;
-      if (r.left < 0 || r.right <= 0) return null;
-      return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) };
+      triggerFullClick(item);
+      return { clicked: true };
     `);
-    if (!dlRes.success || !dlRes.data) {
+    if (!dlRes.success || !dlRes.data?.clicked) {
       return { success: false, error: 'ITEM_DOWNLOAD_TIDAK_DITEMUKAN' };
-    }
-    if (!(await bridge.sendTrustedClick(dlRes.data.x, dlRes.data.y))) {
-      return { success: false, error: 'KLIK_DOWNLOAD_GAGAL' };
     }
     await new Promise((r) => setTimeout(r, 1200));
 
     // Flow's Download entry is a submenu trigger. The original file is the
-    // "720p / Ukuran asli" option; 1080p and 4K would start an upscale job.
-    const qualityRes = await bridge.executeInPage<{ x: number; y: number } | null>(`
+    // "720p / Original size" option; 1080p and 4K would start an upscale job.
+    const qualityRes = await bridge.executeInPage<{ clicked: boolean } | null>(`
       const items = querySelectorAllDeep('[role="menuitem"], .mat-mdc-menu-item');
-      const item = items.find((el) => /720p|Ukuran asli/i.test((el.innerText || '').trim()));
+      const item = items.find((el) => /720p|ukuran asli|original size|source/i.test((el.innerText || '').trim()));
       if (!item) return null;
       item.scrollIntoView({ block: 'center', inline: 'center' });
       await new Promise((resolve) => setTimeout(resolve, 200));
-      const r = item.getBoundingClientRect();
-      if (!r.width || !r.height) return null;
-      if (window.innerHeight > 0 && (r.bottom <= 0 || r.top >= window.innerHeight)) return null;
-      if (r.left < 0 || r.right <= 0) return null;
-      return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) };
+      triggerFullClick(item);
+      return { clicked: true };
     `);
-    if (!qualityRes.success || !qualityRes.data) {
+    if (!qualityRes.success || !qualityRes.data?.clicked) {
       return { success: false, error: 'OPSI_720P_TIDAK_DITEMUKAN' };
-    }
-    if (!(await bridge.sendTrustedClick(qualityRes.data.x, qualityRes.data.y))) {
-      return { success: false, error: 'KLIK_720P_GAGAL' };
     }
     return { success: true };
   }

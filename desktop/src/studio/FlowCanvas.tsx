@@ -23,6 +23,7 @@ import {
   useReactFlow,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
+import { MOOD_LABELS, SHOT_MOODS } from "../../../shared/musicScoring";
 
 import {
   Plus,
@@ -56,12 +57,13 @@ import {
   Plug,
   Type,
   Image as ImageIcon,
+  Package,
   Palette,
 } from "lucide-react";
 
 import { StudioProject, FlowTemplate, ShotItem, CharacterItem, AspectRatio, CanvasExtraNode, migrateStudioProject } from "./types";
 import { toMediaUrl } from "./previewAudio";
-import { STUDIO_TEMPLATES } from "./templates";
+import { STUDIO_TEMPLATES, TEMPLATE_CANVAS_EXAMPLES } from "./templates";
 import { buildCanonicalTimeline } from "./timelineHelper";
 import { analyzeCanvasExecution } from "../../../shared/canvasExecution";
 import { resolveShotCharacterIds } from "../../../shared/shotPrompt";
@@ -82,16 +84,218 @@ import {
   flowBrowserNodeId,
   musicBrowserNodeId,
 } from "./canvasGraph";
+import { STYLE_THUMBNAILS } from "./assets/styles";
 
-const VISUAL_STYLE_PRESETS: Array<{ value: string; label: string }> = [
-  { value: "", label: "Tanpa gaya" },
-  { value: "Cinematic realistic, natural lighting, detailed textures, subtle film grain", label: "Cinematic realistic" },
-  { value: "3D animated storybook, soft lighting, whimsical, consistent character design", label: "3D storybook" },
-  { value: "Studio Ghibli inspired watercolor, hand-painted backgrounds, warm light", label: "Ghibli watercolor" },
-  { value: "Anime style, clean lines, vibrant colors, expressive characters", label: "Anime" },
-  { value: "Claymation, handmade clay textures, stop-motion look", label: "Claymation" },
-  { value: "Documentary realism, natural light, handheld camera", label: "Documentary" },
+interface VisualStylePreset {
+  value: string;
+  label: string;
+  category: string;
+  description: string;
+  gradient: string;
+  thumbnail?: string;
+}
+
+const VISUAL_STYLE_PRESETS: VisualStylePreset[] = [
+  { value: "", label: "Tanpa gaya", category: "Dasar", description: "Prompt asli tanpa modifikasi gaya.", gradient: "from-slate-700 to-slate-900", thumbnail: STYLE_THUMBNAILS.none },
+  { value: "Cinematic realistic, natural lighting, detailed textures, subtle film grain", label: "Cinematic Realistic", category: "Film", description: "Realistis sinematik, pencahayaan alami, tekstur detail.", gradient: "from-amber-700 to-stone-900", thumbnail: STYLE_THUMBNAILS.cinematic_realistic },
+  { value: "3D animated storybook, soft lighting, whimsical, consistent character design", label: "3D Storybook", category: "Animasi", description: "Cerita 3D lembut, whimsical, karakter konsisten.", gradient: "from-sky-500 to-indigo-700", thumbnail: STYLE_THUMBNAILS.storybook_3d },
+  { value: "Studio Ghibli inspired watercolor, hand-painted backgrounds, warm light", label: "Ghibli Watercolor", category: "Animasi", description: "Watercolor hand-painted, latar hangat ala Ghibli.", gradient: "from-emerald-400 to-teal-700", thumbnail: STYLE_THUMBNAILS.ghibli_watercolor },
+  { value: "Anime style, clean lines, vibrant colors, expressive characters", label: "Anime", category: "Animasi", description: "Garis bersih, warna vibrant, karakter ekspresif.", gradient: "from-pink-500 to-purple-700", thumbnail: STYLE_THUMBNAILS.anime },
+  { value: "Claymation, handmade clay textures, stop-motion look", label: "Claymation", category: "Animasi", description: "Tekstur tanah liat, stop-motion handmade.", gradient: "from-orange-500 to-red-700", thumbnail: STYLE_THUMBNAILS.claymation },
+  { value: "Documentary realism, natural light, handheld camera", label: "Documentary", category: "Film", description: "Realisme dokumenter, kamera genggam.", gradient: "from-stone-500 to-neutral-800", thumbnail: STYLE_THUMBNAILS.documentary },
+  { value: "Cyberpunk neon, rain-slick streets, high contrast, holographic UI", label: "Cyberpunk Neon", category: "Sci-Fi", description: "Neon, jalan basah, kontras tinggi, hologram.", gradient: "from-fuchsia-600 to-cyan-700", thumbnail: STYLE_THUMBNAILS.cyberpunk_neon },
+  { value: "Pixar 3D, bright saturated colors, expressive faces, soft global illumination", label: "Pixar 3D", category: "Animasi", description: "3D cerah, ekspresif, pencahayaan global lembut.", gradient: "from-yellow-400 to-orange-600", thumbnail: STYLE_THUMBNAILS.pixar_3d },
+  { value: "Film noir, black and white, dramatic shadows, 1940s aesthetic", label: "Film Noir", category: "Film", description: "Hitam-putih, bayangan dramatis, era 1940-an.", gradient: "from-gray-400 to-black", thumbnail: STYLE_THUMBNAILS.film_noir },
+  { value: "Epic fantasy, golden hour, sweeping landscapes, majestic", label: "Epic Fantasy", category: "Fantasi", description: "Fantasi epik, golden hour, lanskap megah.", gradient: "from-yellow-600 to-amber-900", thumbnail: STYLE_THUMBNAILS.epic_fantasy },
+  { value: "Minimalist modern, clean white space, soft pastel tones, elegant", label: "Minimalist Modern", category: "Modern", description: "Minimalis, ruang putih, pastel lembut.", gradient: "from-rose-200 to-slate-300", thumbnail: STYLE_THUMBNAILS.minimalist_modern },
+  { value: "Retro 80s VHS, synthwave colors, scanlines, nostalgic", label: "Retro VHS 80s", category: "Retro", description: "VHS 80-an, synthwave, scanlines nostalgia.", gradient: "from-violet-600 to-pink-500", thumbnail: STYLE_THUMBNAILS.retro_vhs_80s },
+  { value: "Watercolor illustration, soft edges, pastel palette, dreamy", label: "Watercolor Dream", category: "Ilustrasi", description: "Ilustrasi watercolor, tepi lembut, pastel.", gradient: "from-sky-300 to-pink-300", thumbnail: STYLE_THUMBNAILS.watercolor_dream },
+  { value: "Hyper-realistic product photography, studio lighting, ultra sharp", label: "Product Photo", category: "Komerial", description: "Foto produk hyper-realistis, studio lighting.", gradient: "from-gray-200 to-gray-600", thumbnail: STYLE_THUMBNAILS.product_photo },
+  { value: "Amateur phone camera footage, handheld with slight shake, imperfect framing, unedited straight-out-of-camera look, auto white balance, flat contrast, no color grading, no filters, no cinematic lighting, harsh or mixed practical lighting, visible sensor noise, slight overexposure, realistic skin texture, casual everyday smartphone video", label: "Amateur Phone Camera", category: "Amateur", description: "Kamera HP dipegang tangan, goyangan halus, framing tidak sempurna, warna dan cahaya apa adanya tanpa editing, grading, atau filter.", gradient: "from-lime-200 via-stone-400 to-slate-600" },
 ];
+
+interface TtsVoiceOption {
+  name: string;
+  gender: string;
+  locale: string;
+  personalities?: string;
+}
+
+// Only Indonesian, English and Mandarin are offered in the voice pickers.
+const ALLOWED_TTS_LOCALES = ["id-ID", "en-US", "en-GB", "en-AU", "en-CA", "en-IE", "en-IN", "en-NZ", "en-ZA", "en-SG", "en-HK", "en-KE", "en-NG", "en-PH", "en-TZ", "zh-CN", "zh-TW"];
+
+function isAllowedTtsLocale(locale: string): boolean {
+  return ALLOWED_TTS_LOCALES.includes(locale);
+}
+
+// Shown until the live Edge-TTS catalog arrives (or when the CLI is missing).
+const FALLBACK_TTS_VOICES: TtsVoiceOption[] = [
+  { name: "id-ID-ArdiNeural", gender: "Male", locale: "id-ID" },
+  { name: "id-ID-GadisNeural", gender: "Female", locale: "id-ID" },
+  { name: "en-US-GuyNeural", gender: "Male", locale: "en-US" },
+  { name: "en-US-JennyNeural", gender: "Female", locale: "en-US" },
+  { name: "en-US-ChristopherNeural", gender: "Male", locale: "en-US" },
+  { name: "en-GB-RyanNeural", gender: "Male", locale: "en-GB" },
+  { name: "en-GB-SoniaNeural", gender: "Female", locale: "en-GB" },
+  { name: "en-AU-NatashaNeural", gender: "Female", locale: "en-AU" },
+  { name: "en-IN-NeerjaNeural", gender: "Female", locale: "en-IN" },
+  { name: "zh-CN-YunxiNeural", gender: "Male", locale: "zh-CN" },
+  { name: "zh-CN-XiaoxiaoNeural", gender: "Female", locale: "zh-CN" },
+  { name: "zh-TW-HsiaoChenNeural", gender: "Female", locale: "zh-TW" },
+  { name: "zh-TW-YunJheNeural", gender: "Male", locale: "zh-TW" },
+];
+
+const GOOGLE_TTS_OPTIONS: Array<{ value: string; label: string }> = [
+  { value: "gtts:id", label: "Indonesian" },
+  { value: "gtts:en", label: "English" },
+  { value: "gtts:zh-CN", label: "Chinese (Mandarin)" },
+];
+
+function voiceLocaleLabel(locale: string): string {
+  try {
+    const label = new Intl.DisplayNames(["id", "en"], { type: "language" }).of(locale);
+    return label ? `${label} (${locale})` : locale;
+  } catch {
+    return locale;
+  }
+}
+
+type TtsProviderName = "Edge-TTS" | "Google Translate" | "Cartesia" | "ElevenLabs";
+
+interface TtsPickerVoice {
+  value: string;
+  label: string;
+  provider: TtsProviderName;
+  providerRank: number;
+}
+
+interface TtsLanguageGroup {
+  key: string;
+  label: string;
+  rank: number;
+  voices: TtsPickerVoice[];
+}
+
+function resolveTtsLanguage(code?: string): { key: string; label: string; rank: number } {
+  const raw = String(code || "").trim().toLowerCase();
+  if (raw.startsWith("id") || raw.startsWith("indonesian")) return { key: "id", label: "Indonesia", rank: 0 };
+  if (raw.startsWith("en") || raw.startsWith("english")) return { key: "en", label: "Inggris", rank: 1 };
+  if (raw.startsWith("zh") || raw.startsWith("cmn") || raw.startsWith("yue") || raw.startsWith("chinese") || raw.startsWith("mandarin")) {
+    return { key: "zh", label: "Mandarin", rank: 2 };
+  }
+  if (!raw || raw.startsWith("multi") || raw === "unknown") return { key: "multi", label: "Multilingual", rank: 3 };
+  return { key: `other:${raw}`, label: voiceLocaleLabel(raw), rank: 4 };
+}
+
+function buildTtsLanguageGroups(input: {
+  edgeVoices: TtsVoiceOption[];
+  elevenLabsVoices: Array<{ voice_id: string; name: string; labels?: Record<string, string> }>;
+  cartesiaVoices: Array<{ id: string; name: string; language?: string; accent?: string }>;
+}): TtsLanguageGroup[] {
+  const groups = new Map<string, TtsLanguageGroup>();
+  const addVoice = (languageCode: string | undefined, voice: TtsPickerVoice) => {
+    const language = resolveTtsLanguage(languageCode);
+    const group = groups.get(language.key) || {
+      key: language.key,
+      label: language.label,
+      rank: language.rank,
+      voices: [],
+    };
+    group.voices.push(voice);
+    groups.set(language.key, group);
+  };
+
+  for (const voice of input.edgeVoices) {
+    const shortName = voice.name.replace(`${voice.locale}-`, "").replace(/Neural$/, "");
+    addVoice(voice.locale, {
+      value: voice.name,
+      label: `Edge-TTS • ${shortName} (${voice.locale}) • ${voice.gender}`,
+      provider: "Edge-TTS",
+      providerRank: 0,
+    });
+  }
+
+  for (const option of GOOGLE_TTS_OPTIONS) {
+    const code = option.value.replace("gtts:", "");
+    const language = resolveTtsLanguage(code);
+    addVoice(code, {
+      value: option.value,
+      label: `Google Translate • ${language.label}`,
+      provider: "Google Translate",
+      providerRank: 1,
+    });
+  }
+
+  for (const voice of input.cartesiaVoices) {
+    addVoice(voice.language, {
+      value: cartesiaVoiceValue(voice),
+      label: `Cartesia • ${voice.name}${voice.accent ? ` • ${voice.accent}` : ""}`,
+      provider: "Cartesia",
+      providerRank: 2,
+    });
+  }
+
+  for (const voice of input.elevenLabsVoices) {
+    addVoice(voice.labels?.language || "multi", {
+      value: elevenLabsVoiceValue(voice),
+      label: `ElevenLabs • ${voice.name}${voice.labels?.accent ? ` • ${voice.labels.accent}` : ""}`,
+      provider: "ElevenLabs",
+      providerRank: 3,
+    });
+  }
+
+  return Array.from(groups.values())
+    .map((group) => ({
+      ...group,
+      voices: group.voices.sort(
+        (a, b) => a.providerRank - b.providerRank || a.label.localeCompare(b.label, "id")
+      ),
+    }))
+    .sort((a, b) => a.rank - b.rank || a.label.localeCompare(b.label, "id"));
+}
+
+function TtsLanguageOptions({ groups }: { groups: TtsLanguageGroup[] }) {
+  return (
+    <>
+      {groups.map((group) => (
+        <optgroup key={group.key} label={`${group.label} (${group.voices.length})`}>
+          {group.voices.map((voice) => (
+            <option key={voice.value} value={voice.value}>
+              {voice.label}
+            </option>
+          ))}
+        </optgroup>
+      ))}
+    </>
+  );
+}
+
+function edgeFallbackForLanguage(language?: string): string {
+  const lang = String(language || "").toLowerCase();
+  if (lang.startsWith("en")) return "en-US-GuyNeural";
+  if (lang.startsWith("zh")) return "zh-CN-YunxiNeural";
+  return "id-ID-ArdiNeural";
+}
+
+function elevenLabsVoiceValue(voice: { voice_id: string; labels?: Record<string, string> }): string {
+  return `elevenlabs:${voice.voice_id}|edge:${edgeFallbackForLanguage(voice.labels?.language)}`;
+}
+
+function cartesiaVoiceValue(voice: { id: string; language?: string }): string {
+  return `cartesia:${voice.id}|edge:${edgeFallbackForLanguage(voice.language)}`;
+}
+
+function voiceSelectionPatch(value: string) {
+  const provider = value.startsWith("cartesia:")
+    ? "cartesia"
+    : value.startsWith("elevenlabs:")
+    ? "elevenlabs"
+    : value.startsWith("gtts:")
+    ? "google"
+    : "edge";
+  const fallback = value.match(/\|edge:([^|]+)/)?.[1];
+  return { voiceName: value, ttsProvider: provider as "cartesia" | "elevenlabs" | "google" | "edge", fallbackVoice: fallback };
+}
 
 /**
  * Edge with an always-available cut control. Keyboard Delete works too, but the
@@ -169,8 +373,17 @@ interface FlowCanvasProps {
   onOpenEditor: (proj: StudioProject) => void;
   availableAccounts: Array<{ id: string; name: string; email?: string }>;
   selectedAccountId?: string;
+  /** Google Flow account used by this canvas and by Auto-Pilot. */
+  onSelectAccount?: (accountId: string) => void;
+  onOpenAccountTab?: (accountId: string) => void;
   flowStatus?: any;
   onUpdateFlowStatus?: (status: any, isReady: boolean, details: string) => void;
+  onRefreshFlowStatus?: () => void;
+  isCheckingFlowStatus?: boolean;
+  onOpenTtsSettings?: () => void;
+  /** Reports Auto-Pilot activity so the parent can keep this tab (and its live
+   * Google Flow webview) mounted while the user looks at another tab. */
+  onAutoPilotRunningChange?: (running: boolean) => void;
 }
 
 // ---------------------------------------------------------------------------
@@ -256,7 +469,7 @@ function CharacterNodeComponent({ data }: { data: any }) {
           </button>
         </div>
         <p className="text-[9px] text-text-muted leading-tight -mt-1">
-          Foto referensi belum dikirim ke Google Flow; hanya deskripsi yang masuk ke prompt.
+          Foto referensi dikirim ke Google Flow sebagai bahan prompt shot yang tersambung.
         </p>
       </div>
 
@@ -352,7 +565,7 @@ function MediaNodeComponent({ data }: { data: any }) {
         type="text"
         value={node.label || ""}
         onChange={(e) => onUpdate({ ...node, label: e.target.value })}
-        placeholder={isImage ? "Nama gambar / properti..." : "Nama footage..."}
+        placeholder={isImage ? "Nama gambar / moodboard..." : "Nama footage..."}
         className="w-full px-2 py-1 rounded bg-[#0D0F12] border border-[#2B303B] text-[11px] font-semibold focus:border-[#38BDF8] focus:outline-none mb-1.5"
       />
       <button
@@ -377,6 +590,77 @@ function MediaNodeComponent({ data }: { data: any }) {
         position={Position.Right}
         id="media-out"
         className="!w-3 !h-3 !bg-[#38BDF8] !border-2 !border-[#0D0F12]"
+      />
+    </div>
+  );
+}
+
+// 1c-2. Reusable product / object reference card
+function PropertyNodeComponent({ data }: { data: any }) {
+  const { node, onUpdate, onRemove, onPickMedia } = data;
+  const preview =
+    node.mediaUrl && /^(data:|https?:|media:)/i.test(node.mediaUrl)
+      ? node.mediaUrl
+      : node.mediaUrl
+      ? toMediaUrl(node.mediaUrl)
+      : undefined;
+
+  return (
+    <div className="w-64 rounded-2xl bg-[#14161C] border border-[#2B303B] shadow-2xl p-3.5 text-xs text-text-primary transition-colors duration-200 hover:border-[#F59E0B]/60">
+      <div className="flex items-center justify-between border-b border-[#2B303B]/80 pb-2 mb-2.5">
+        <div className="flex items-center gap-1.5 font-bold text-[#F59E0B]">
+          <Package size={14} />
+          <span>Properti / Objek</span>
+        </div>
+        <button
+          onClick={() => onRemove(node.id)}
+          className="text-text-muted hover:text-danger p-0.5 transition-colors"
+          title="Hapus node properti"
+        >
+          <Trash2 size={12} />
+        </button>
+      </div>
+
+      <div className="h-24 rounded-xl border border-dashed border-[#3A404F] bg-[#0D0F12] overflow-hidden flex items-center justify-center mb-2">
+        {preview ? (
+          <img src={preview} alt={node.label} className="w-full h-full object-cover" />
+        ) : (
+          <div className="text-center text-text-muted">
+            <Package size={18} className="mx-auto mb-1 text-[#F59E0B]" />
+            <span className="text-[9px] px-2 block">Belum ada foto properti</span>
+          </div>
+        )}
+      </div>
+
+      <input
+        type="text"
+        value={node.label || ""}
+        onChange={(e) => onUpdate({ ...node, label: e.target.value })}
+        placeholder="Nama properti (mis. Botol parfum)"
+        className="w-full px-2 py-1 rounded bg-[#0D0F12] border border-[#2B303B] text-[11px] font-semibold focus:border-[#F59E0B] focus:outline-none mb-1.5"
+      />
+      <button
+        type="button"
+        onClick={() => onPickMedia(node.id, "image")}
+        className="w-full px-2 py-1 rounded-lg bg-[#0D0F12] border border-[#2B303B] text-[10px] text-text-secondary hover:border-[#F59E0B] hover:text-[#F59E0B] transition-colors mb-1.5"
+      >
+        {node.mediaUrl ? "Ganti foto properti..." : "Pilih foto properti..."}
+      </button>
+      <textarea
+        rows={3}
+        value={node.text || ""}
+        onChange={(e) => onUpdate({ ...node, text: e.target.value })}
+        placeholder="Deskripsi visual: material, warna, bentuk, logo, tekstur..."
+        className="w-full px-2 py-1.5 rounded-lg bg-[#0D0F12] border border-[#2B303B] text-[11px] text-text-secondary focus:border-[#F59E0B] focus:outline-none resize-none leading-relaxed"
+      />
+      <p className="text-[9px] text-text-muted leading-tight mt-1.5">
+        Sambungkan ke Shot → properti jadi acuan visual; fotonya tampil sebagai overlay.
+      </p>
+      <Handle
+        type="source"
+        position={Position.Right}
+        id="prop-out"
+        className="!w-3 !h-3 !bg-[#F59E0B] !border-2 !border-[#0D0F12]"
       />
     </div>
   );
@@ -553,6 +837,24 @@ function ShotNodeComponent({ data }: { data: any }) {
           </div>
         </div>
 
+        <div className="flex items-center gap-2">
+          <Music size={11} className="text-[#A855F7] shrink-0" />
+          <label className="text-[10px] text-text-muted font-medium shrink-0">Mood musik</label>
+          <select
+            value={shot.musicMood || "auto"}
+            onChange={(e) => onUpdate({ ...shot, musicMood: e.target.value === "auto" ? undefined : e.target.value })}
+            className="flex-1 px-2 py-1 rounded bg-[#0D0F12] border border-[#2B303B] text-[11px] text-text-secondary focus:border-[#A855F7] focus:outline-none"
+            title="Auto mendeteksi mood dari prompt/narasi. Pilih manual bila hasil scoring belum sesuai."
+          >
+            <option value="auto">Auto — deteksi dari cerita</option>
+            {SHOT_MOODS.map((mood) => (
+              <option key={mood} value={mood}>
+                {MOOD_LABELS[mood]}
+              </option>
+            ))}
+          </select>
+        </div>
+
         <div>
           <label className="text-[10px] text-text-muted font-medium mb-1 block">Visual Prompt (Google Flow Veo)</label>
           <textarea
@@ -635,7 +937,28 @@ function SoundtrackNodeComponent({ data }: { data: any }) {
     musicDisconnected = false,
     onConnectMusic,
     onDisconnectMusic,
+    voiceOptions,
+    elevenLabsVoices = [],
+    elevenLabsConfigured = false,
+    onOpenElevenLabs,
+    cartesiaVoices = [],
+    cartesiaConfigured = false,
+    onOpenTtsSettings,
+    musicCueCount = 0,
+    musicRebuilding = false,
+    onRebuildMusic,
   } = data;
+
+  const edgeVoices: TtsVoiceOption[] = Array.isArray(voiceOptions) && voiceOptions.length ? voiceOptions : FALLBACK_TTS_VOICES;
+  const ttsLanguageGroups = useMemo(
+    () =>
+      buildTtsLanguageGroups({
+        edgeVoices,
+        elevenLabsVoices,
+        cartesiaVoices,
+      }),
+    [edgeVoices, elevenLabsVoices, cartesiaVoices]
+  );
 
   return (
     <div className="w-72 rounded-2xl bg-[#14161C] border border-[#2B303B] shadow-2xl p-3.5 text-xs text-text-primary transition-colors duration-200 hover:border-[#D4AF37]/60">
@@ -692,26 +1015,63 @@ function SoundtrackNodeComponent({ data }: { data: any }) {
             placeholder="Deskripsi instrumen, mood, tempo..."
             className="w-full px-2 py-1.5 rounded-lg bg-[#0D0F12] border border-[#2B303B] text-[11px] text-text-secondary focus:border-[#D4AF37] focus:outline-none resize-none leading-relaxed"
           />
+          {onRebuildMusic && !musicDisconnected && (
+            <button
+              type="button"
+              onClick={() => onRebuildMusic()}
+              disabled={musicRebuilding}
+              className="mt-1.5 w-full flex items-center justify-center gap-1 px-2 py-1 rounded border border-[#D4AF37]/40 bg-[#D4AF37]/10 text-[10px] font-semibold text-[#D4AF37] hover:bg-[#D4AF37]/20 disabled:opacity-50 disabled:cursor-wait transition-colors"
+              title="Deteksi mood per shot, pakai ulang library, lalu buat cue yang belum ada"
+            >
+              <RefreshCw size={10} className={musicRebuilding ? "animate-spin" : ""} />
+              {musicRebuilding
+                ? "Menyusun cue musik..."
+                : musicCueCount > 0
+                  ? `Susun ulang ${musicCueCount} cue musik`
+                  : "Buat cue musik otomatis"}
+            </button>
+          )}
+          <div className="mt-1 text-[9px] leading-tight text-text-muted">
+            Mood per shot otomatis. Ubah di node Shot untuk override; cue hanya berganti saat mood berubah.
+          </div>
         </div>
 
         <div>
           <label className="text-[10px] text-text-muted font-medium mb-1 flex items-center justify-between">
             <span className="flex items-center gap-1">
-              <Mic size={10} className="text-[#D4AF37]" /> Voice Model (Edge-TTS Free)
+              <Mic size={10} className="text-[#D4AF37]" /> Voice Model (TTS)
             </span>
-            <span className="text-text-muted font-mono text-[9px]">Zero Quota</span>
+            <span className="text-text-muted font-mono text-[9px]">Dikelompokkan per bahasa</span>
           </label>
           <select
             value={voiceover.voiceName}
-            onChange={(e) => onUpdateVoiceover({ ...voiceover, voiceName: e.target.value })}
+            onChange={(e) => onUpdateVoiceover({ ...voiceover, ...voiceSelectionPatch(e.target.value) })}
             className="w-full px-2 py-1 rounded bg-[#0D0F12] border border-[#2B303B] text-[11px] font-medium text-text-secondary focus:border-[#D4AF37] focus:outline-none"
           >
-            <option value="id-ID-ArdiNeural">Indonesian (Ardi - Deep Male)</option>
-            <option value="id-ID-GadisNeural">Indonesian (Gadis - Warm Female)</option>
-            <option value="en-US-GuyNeural">English (Guy - Confident Commercial)</option>
-            <option value="en-US-JennyNeural">English (Jenny - Natural Female)</option>
-            <option value="en-US-ChristopherNeural">English (Christopher - Documentary)</option>
+            <TtsLanguageOptions groups={ttsLanguageGroups} />
           </select>
+          {onOpenElevenLabs && (
+            <button
+              type="button"
+              onClick={onOpenElevenLabs}
+              className="mt-1.5 w-full flex items-center justify-center gap-1 px-2 py-1 rounded border border-[#7C3AED]/40 bg-[#7C3AED]/10 text-[10px] font-semibold text-[#A78BFA] hover:bg-[#7C3AED]/20 transition-colors"
+              title="API key disimpan terenkripsi di perangkat ini"
+            >
+              <Sparkles size={10} />
+              {elevenLabsConfigured ? "Atur suara ElevenLabs" : "Hubungkan ElevenLabs (API key)"}
+            </button>
+          )}
+          {onOpenTtsSettings && (
+            <button
+              type="button"
+              onClick={onOpenTtsSettings}
+              className="mt-1 w-full flex items-center justify-center gap-1 px-2 py-1 rounded border border-[#38BDF8]/40 bg-[#38BDF8]/10 text-[10px] font-semibold text-[#38BDF8] hover:bg-[#38BDF8]/20 transition-colors"
+              title="Buka halaman setelan TTS dan panduan Cartesia"
+            >
+              <Mic size={10} />
+              {cartesiaConfigured ? "Atur suara Cartesia" : "Tambah Cartesia (API key + panduan)"}
+            </button>
+          )}
         </div>
 
         <div className="p-2 rounded-lg bg-[#0D0F12] border border-[#2B303B] text-[10px] space-y-1">
@@ -887,10 +1247,15 @@ function GoogleFlowBrowserNodeComponent({ data }: { data: any }) {
 
 // 5. Live Interactive Google Flow Music Browser Node
 function FlowMusicBrowserNodeComponent({ data }: { data: any }) {
-  const { accountId, profileId, soundtrack } = data;
+  const { accountId, profileId, soundtrack, account } = data;
   const webviewRef = useRef<any>(null);
-  const [statusMsg, setStatusMsg] = useState("Siap.");
+  const [statusMsg, setStatusMsg] = useState("Menyiapkan node Flow Music...");
   const [engineAttached, setEngineAttached] = useState(false);
+  const [sessionState, setSessionState] = useState<"checking" | "login-required" | "auth-pending" | "logged-in" | "error">("checking");
+  const [googleEmail, setGoogleEmail] = useState("");
+  const [lastError, setLastError] = useState("");
+  const [webviewKey, setWebviewKey] = useState(0);
+  const autoLoginStartedRef = useRef(false);
 
   const partition = data.partition || (profileId
     ? profileId.startsWith("account_")
@@ -898,56 +1263,130 @@ function FlowMusicBrowserNodeComponent({ data }: { data: any }) {
       : `persist:account_${profileId}`
     : undefined);
 
-  const handleInjectMusicPrompt = async () => {
-    if (!soundtrack?.prompt?.trim()) {
-      setStatusMsg("Prompt musik masih kosong.");
+  const applySession = useCallback((res: any) => {
+    if (!res) return;
+    if (res.googleEmail) setGoogleEmail(res.googleEmail);
+    if (res.state === "logged-in") {
+      setSessionState("logged-in");
+      setLastError("");
+      setStatusMsg(`Flow Music siap${res.googleEmail ? ` • ${res.googleEmail}` : ""}.`);
+      return;
+    }
+    if (res.state === "login-required") {
+      setSessionState("login-required");
+      setStatusMsg(`Perlu login Flow Music${res.googleEmail ? ` (${res.googleEmail})` : ""}.`);
+      return;
+    }
+    if (res.state === "auth-pending") {
+      setSessionState("auth-pending");
+      setStatusMsg("Login Google sedang diproses Flow Music...");
+      return;
+    }
+    setSessionState("error");
+    setLastError(res.error || "Webview Flow Music tidak merespons.");
+    setStatusMsg(res.error || "Webview Flow Music tidak merespons.");
+  }, []);
+
+  const refreshSession = useCallback(async () => {
+    const api = (window as any).api;
+    if (!accountId || !api?.studioGetMusicSession) return null;
+    try {
+      const res = await api.studioGetMusicSession(accountId);
+      applySession(res);
+      return res;
+    } catch (err: any) {
+      setSessionState("error");
+      setLastError(String(err?.message || err));
+      return null;
+    }
+  }, [accountId, applySession]);
+
+  const runAutoLogin = useCallback(async () => {
+    const api = (window as any).api;
+    if (!accountId || !api?.studioAutoLoginMusic) return null;
+    setSessionState("checking");
+    setStatusMsg("Login otomatis memakai akun Google dari node Flow...");
+    try {
+      const res = await api.studioAutoLoginMusic(accountId);
+      applySession(res);
+      return res;
+    } catch (err: any) {
+      setSessionState("error");
+      setLastError(String(err?.message || err));
+      setStatusMsg("Login otomatis Flow Music gagal.");
+      return null;
+    }
+  }, [accountId, applySession]);
+
+  const openInBrowserTab = async () => {
+    const api = (window as any).api;
+    const targetAccount = account || { id: accountId, profileId, groupId: data.groupId };
+    if (!api?.browserOpen) {
+      setStatusMsg("Fitur buka tab tidak tersedia.");
       return;
     }
     try {
-      await navigator.clipboard.writeText(soundtrack.prompt);
-      setStatusMsg("Prompt musik disalin ke clipboard.");
+      await api.browserOpen(targetAccount, "https://flowmusic.app/", undefined);
+      setStatusMsg("Flow Music dibuka di tab browser dengan akun yang sama.");
     } catch {
-      setStatusMsg("Gagal menyalin prompt musik.");
+      setStatusMsg("Gagal membuka Flow Music di tab browser.");
     }
   };
 
-  const handleAutoLoginMusic = async () => {
+  const handleReloadMusic = () => {
     const webview = webviewRef.current;
-    if (!webview) return;
-    setStatusMsg("Menghubungkan akun Google...");
-    try {
-      const autoLoginCode = `
-        (() => {
-          const btns = Array.from(document.querySelectorAll('button, a'));
-          const loginBtn = btns.find(b => {
-            const txt = (b.textContent || '').trim().toLowerCase();
-            return txt === 'log in' || txt === 'sign in' || txt === 'masuk' || txt.includes('sign in with google');
-          });
-          if (loginBtn) {
-            loginBtn.click();
-            return true;
-          }
-          return false;
-        })()
-      `;
-      const clicked = await webview.executeJavaScript(autoLoginCode);
-      if (clicked) {
-        setStatusMsg("Mengarahkan login akun Google...");
-      } else {
-        setStatusMsg("Sesi MusicFX sudah login.");
-      }
-    } catch {
-      setStatusMsg("Gagal memicu auto-login.");
+    const stuck = sessionState === "error" && /tidak merespons|belum merespons/i.test(lastError);
+    if (stuck) {
+      // A guest that never left about:blank cannot be recovered with reload();
+      // recreate the <webview> element so Electron attaches a fresh guest.
+      setStatusMsg("Membuat ulang webview Flow Music...");
+      setWebviewKey((key) => key + 1);
+      autoLoginStartedRef.current = true;
+      setTimeout(() => { void runAutoLogin(); }, 1800);
+      return;
     }
+    if (!webview) return;
+    setStatusMsg("Memuat ulang Flow Music...");
+    try {
+      webview.reload();
+      setTimeout(() => { void refreshSession(); }, 2500);
+    } catch {}
   };
+
+  useEffect(() => {
+    const api = (window as any).api;
+    if (!accountId || !api?.studioGetGoogleIdentity) return;
+    api.studioGetGoogleIdentity(accountId)
+      .then((identity: any) => {
+        if (identity?.email) setGoogleEmail(identity.email);
+      })
+      .catch(() => {});
+  }, [accountId]);
+
+  useEffect(() => {
+    if (!accountId) return;
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      if (cancelled) return;
+      const res = await refreshSession();
+      if (cancelled) return;
+      const needsLogin = !res || res.state !== "logged-in";
+      if (needsLogin && !autoLoginStartedRef.current) {
+        autoLoginStartedRef.current = true;
+        await runAutoLogin();
+      }
+    }, 2500);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [accountId, refreshSession, runAutoLogin]);
 
   useEffect(() => {
     const webview = webviewRef.current;
     if (!webview) return;
     const api = (window as any).api;
 
-    // Register the visible node as the automation surface. The engine drives
-    // this exact webview instead of a hidden background worker.
     const registerWebview = () => {
       if (!accountId || !api?.studioRegisterFlowWebview) return;
       try {
@@ -966,52 +1405,131 @@ function FlowMusicBrowserNodeComponent({ data }: { data: any }) {
       } catch {}
     };
 
+    const scheduleRefresh = () => {
+      setTimeout(() => { void refreshSession(); }, 1200);
+    };
     const handleFailLoad = (e: any) => {
       if (e.errorCode === -3) return;
-      setStatusMsg(`Koneksi terhambat (${e.errorDescription || e.errorCode}). Klik 'Auto Login' untuk mencoba ulang.`);
+      setSessionState("error");
+      setLastError(e.errorDescription || String(e.errorCode));
+      setStatusMsg(`Koneksi Flow Music terhambat (${e.errorDescription || e.errorCode}).`);
+    };
+    const handleCrash = (e: any) => {
+      setSessionState("error");
+      setStatusMsg(`Webview Flow Music terhenti (${e.reason || "crash"}).`);
     };
 
     webview.addEventListener("did-fail-load", handleFailLoad);
+    webview.addEventListener("render-process-gone", handleCrash);
     webview.addEventListener("dom-ready", registerWebview);
     webview.addEventListener("did-attach", registerWebview);
+    webview.addEventListener("did-finish-load", scheduleRefresh);
     registerWebview();
     return () => {
       try {
         webview.removeEventListener("did-fail-load", handleFailLoad);
+        webview.removeEventListener("render-process-gone", handleCrash);
         webview.removeEventListener("dom-ready", registerWebview);
         webview.removeEventListener("did-attach", registerWebview);
+        webview.removeEventListener("did-finish-load", scheduleRefresh);
       } catch {}
       setEngineAttached(false);
       const unregister = api?.studioUnregisterFlowWebview?.({ accountId, provider: "google_flow_music" });
       unregister?.catch?.(() => {});
     };
-  }, [partition, accountId]);
+  }, [partition, accountId, refreshSession]);
+
+  const sessionTone =
+    sessionState === "logged-in"
+      ? "border-success/40 bg-success/10 text-success"
+      : sessionState === "login-required" || sessionState === "auth-pending"
+      ? "border-warning/40 bg-warning/10 text-warning"
+      : sessionState === "error"
+      ? "border-danger/40 bg-danger/10 text-danger"
+      : "border-border bg-surface text-text-muted";
+
+  const sessionLabel =
+    sessionState === "logged-in"
+      ? "Siap"
+      : sessionState === "login-required"
+      ? "Perlu Login"
+      : sessionState === "auth-pending"
+      ? "Login..."
+      : sessionState === "error"
+      ? "Error"
+      : "Memeriksa";
 
   return (
     <div className="w-[900px] min-w-[900px] rounded-2xl bg-[#14161C] border border-[#2B303B] shadow-2xl text-xs text-text-primary transition-colors duration-200 hover:border-[#D4AF37]/60 overflow-hidden">
       <Handle type="target" position={Position.Left} id="music-in" className="!w-3 !h-3 !bg-purple-400 !border-2 !border-[#0D0F12]" />
-      <div className="p-3 bg-[#10131A] border-b border-[#2B303B] flex items-center justify-between">
-        <div className="flex items-center gap-2">
-          <Music size={14} className="text-purple-400" />
-          <span className="font-bold text-xs text-text-primary">Google Flow Music (MusicFX)</span>
+      <div className="p-3 bg-[#10131A] border-b border-[#2B303B] flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2 min-w-0">
+          <Music size={14} className="text-purple-400 shrink-0" />
+          <span className="font-bold text-xs text-text-primary truncate">Google Flow Music (MusicFX)</span>
+          {googleEmail && (
+            <span className="text-[9px] text-text-muted font-mono truncate max-w-[180px]" title={googleEmail}>
+              {googleEmail}
+            </span>
+          )}
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1.5 shrink-0">
           <button
-            onClick={handleAutoLoginMusic}
+            onClick={() => { autoLoginStartedRef.current = true; void runAutoLogin(); }}
             className="px-2 py-0.5 rounded bg-surface hover:bg-[#202530] text-[10px] text-text-muted hover:text-purple-300 border border-border cursor-pointer transition-all"
-            title="Klik untuk login otomatis dengan sesi Google aktif"
+            title="Login otomatis memakai akun Google yang sedang aktif di node Flow"
           >
             Auto Login
           </button>
-          <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-purple-500/15 text-purple-300 border border-purple-500/30">
-            {data.runState === "running" ? "running" : engineAttached ? "Engine" : "Assisted"}
+          <button
+            onClick={handleReloadMusic}
+            className="px-2 py-0.5 rounded bg-surface hover:bg-[#202530] text-[10px] text-text-muted hover:text-text-primary border border-border cursor-pointer transition-all"
+            title="Muat ulang halaman Flow Music"
+          >
+            Muat Ulang
+          </button>
+          <button
+            onClick={openInBrowserTab}
+            className="px-2 py-0.5 rounded bg-surface hover:bg-[#202530] text-[10px] text-text-muted hover:text-purple-300 border border-border cursor-pointer transition-all"
+            title="Buka Flow Music di tab browser dengan sesi akun yang sama"
+          >
+            Buka di Tab
+          </button>
+          <span className={`text-[10px] font-mono px-1.5 py-0.5 rounded border ${sessionTone}`}>
+            {sessionLabel}
           </span>
         </div>
       </div>
+
+      {sessionState === "login-required" && (
+        <div className="px-3 py-2 bg-warning/10 border-b border-warning/30 flex items-center justify-between gap-2 text-[10px] text-warning">
+          <span className="flex items-center gap-1.5 min-w-0">
+            <AlertTriangle size={12} className="shrink-0" />
+            <span className="truncate">
+              Flow Music belum login{googleEmail ? ` sebagai ${googleEmail}` : ""}. Login otomatis memakai akun Google dari node Flow.
+            </span>
+          </span>
+          <button
+            onClick={() => { autoLoginStartedRef.current = true; void runAutoLogin(); }}
+            className="shrink-0 px-2 py-0.5 rounded bg-warning/20 border border-warning/40 font-bold hover:bg-warning/30"
+          >
+            Login Sekarang
+          </button>
+        </div>
+      )}
+
+      {sessionState === "error" && (
+        <div className="px-3 py-2 bg-danger/10 border-b border-danger/30 flex items-center justify-between gap-2 text-[10px] text-danger">
+          <span className="truncate">{lastError || "Flow Music gagal dimuat."}</span>
+          <button onClick={handleReloadMusic} className="shrink-0 px-2 py-0.5 rounded bg-danger/20 border border-danger/40 font-bold hover:bg-danger/30">
+            Coba Lagi
+          </button>
+        </div>
+      )}
+
       <div className="h-[520px] bg-[#0E1117] relative border-b border-[#2B303B] flex flex-col overflow-hidden">
         {/* @ts-ignore */}
         <webview
-          key={`music_wv_${partition || "default"}`}
+          key={`music_wv_${partition || "default"}_${webviewKey}`}
           ref={webviewRef}
           src="https://flowmusic.app/"
           partition={partition}
@@ -1019,15 +1537,11 @@ function FlowMusicBrowserNodeComponent({ data }: { data: any }) {
           {...({ allowpopups: "true" } as any)}
         />
       </div>
-      <div className="p-2.5 bg-[#10131A] flex items-center justify-between text-xs">
-        <span className="text-[11px] text-text-muted truncate">{statusMsg}</span>
-        <button
-          onClick={handleInjectMusicPrompt}
-          className="px-3 py-1 rounded-lg bg-purple-600 text-white font-bold text-xs flex items-center gap-1.5 hover:bg-purple-500 transition-all shadow-[0_0_10px_rgba(168,85,247,0.3)] cursor-pointer"
-        >
-          <Send size={12} />
-          <span>Salin Prompt</span>
-        </button>
+      <div className="p-2.5 bg-[#10131A] flex items-center justify-between text-xs gap-2">
+        <span className="text-[11px] text-text-muted truncate" title={statusMsg}>{statusMsg}</span>
+        <span className={`text-[9px] font-mono px-1.5 py-0.5 rounded border ${engineAttached ? "border-purple-500/30 bg-purple-500/10 text-purple-300" : "border-border text-text-muted"}`}>
+          {data.runState === "running" ? "running" : engineAttached ? "Engine" : "Assisted"}
+        </span>
       </div>
       <Handle type="source" position={Position.Right} id="music-out" className="!w-3 !h-3 !bg-purple-400 !border-2 !border-[#0D0F12]" />
     </div>
@@ -1193,7 +1707,13 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
   onOpenEditor,
   availableAccounts,
   selectedAccountId,
+  onSelectAccount,
+  onOpenAccountTab,
   flowStatus,
+  onRefreshFlowStatus,
+  isCheckingFlowStatus,
+  onOpenTtsSettings,
+  onAutoPilotRunningChange,
 }) => {
   // Hub sub-tab state (when activeProject is null)
   const [hubTab, setHubTab] = useState<"flows" | "templates" | "assets">("flows");
@@ -1245,10 +1765,45 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
     message: string;
   } | null>(null);
   const [rfInstance, setRfInstance] = useState<ReactFlowInstance | null>(null);
+  const [musicRebuilding, setMusicRebuilding] = useState(false);
 
   const notify = useCallback((type: "info" | "warning" | "error" | "success", title: string, message: string) => {
     setCanvasNotification({ id: `notif_${Date.now()}`, type, title, message });
   }, []);
+
+  const handleRebuildMusic = useCallback(async () => {
+    const current = activeProjectRef.current;
+    if (!current) return;
+    const accountId = selectedAccountId || current.targetAccountId || availableAccounts[0]?.id;
+    if (!accountId) {
+      notify("warning", "Musik Otomatis", "Pilih akun Google Flow terlebih dahulu.");
+      return;
+    }
+    const api = (window as any).api;
+    if (!api?.studioRebuildMusicCues) {
+      notify("error", "Musik Otomatis", "API penyusunan musik belum tersedia. Jalankan ulang aplikasi.");
+      return;
+    }
+    setMusicRebuilding(true);
+    try {
+      const res = await api.studioRebuildMusicCues(current.id, accountId);
+      if (res?.project) {
+        onSaveProject(res.project);
+        const completed = (res.project.musicCues || []).filter(
+          (cue: any) => cue.status === "completed" && cue.audioUrl
+        ).length;
+        notify(
+          "success",
+          "Musik Otomatis",
+          `${completed} cue musik siap (${res.generated || 0} dibuat, ${res.reused || 0} dari library).`
+        );
+      }
+    } catch (err: any) {
+      notify("error", "Gagal Menyusun Musik", err?.message || "Terjadi kesalahan saat menyusun cue musik.");
+    } finally {
+      setMusicRebuilding(false);
+    }
+  }, [selectedAccountId, availableAccounts, notify, onSaveProject]);
 
   const loadAssets = useCallback(async (showFeedback = false) => {
     if ((window as any).api?.studioListAssets) {
@@ -1363,7 +1918,9 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
   };
 
   // Auto-Pacing Script modal state
-  const [showAutoPaceModal, setShowAutoPaceModal] = useState(false);
+     const [showAutoPaceModal, setShowAutoPaceModal] = useState(false);
+   const [stylePickerOpen, setStylePickerOpen] = useState(false);
+   const [styleSearch, setStyleSearch] = useState("");
   const [scriptInput, setScriptInput] = useState("");
   const [autoPaceMode, setAutoPaceMode] = useState<AutoPaceMode>("ai_dynamic");
   const [targetTotalSeconds, setTargetTotalSeconds] = useState<number>(30);
@@ -1372,8 +1929,174 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
   const [previewShots, setPreviewShots] = useState<ShotItem[]>([]);
   const [autoPaceAppend, setAutoPaceAppend] = useState(false);
 
+  // Full Edge-TTS catalog (300+ voices), fetched once from the main process.
+  const [ttsVoices, setTtsVoices] = useState<TtsVoiceOption[]>(FALLBACK_TTS_VOICES);
+  const [ttsCatalogCount, setTtsCatalogCount] = useState(0);
+  const [elevenLabsStatus, setElevenLabsStatus] = useState<{ configured: boolean; source: string; maskedKey?: string }>({
+    configured: false,
+    source: "none",
+  });
+  const [elevenLabsVoices, setElevenLabsVoices] = useState<Array<{ voice_id: string; name: string; category?: string; description?: string; labels?: Record<string, string> }>>([]);
+  const [elevenLabsOpen, setElevenLabsOpen] = useState(false);
+  const [elevenLabsEditingKey, setElevenLabsEditingKey] = useState(false);
+  const [elevenLabsKeyInput, setElevenLabsKeyInput] = useState("");
+  const [elevenLabsBusy, setElevenLabsBusy] = useState(false);
+  const [elevenLabsMessage, setElevenLabsMessage] = useState("");
+  const [cartesiaStatus, setCartesiaStatus] = useState<{ configured: boolean; source: string; maskedKey?: string }>({
+    configured: false,
+    source: "none",
+  });
+  const [cartesiaVoices, setCartesiaVoices] = useState<Array<{ id: string; name: string; description?: string; gender?: string; language?: string; accent?: string }>>([]);
+  const ttsLanguageGroups = useMemo(
+    () =>
+      buildTtsLanguageGroups({
+        edgeVoices: ttsVoices,
+        elevenLabsVoices,
+        cartesiaVoices,
+      }),
+    [ttsVoices, elevenLabsVoices, cartesiaVoices]
+  );
+  useEffect(() => {
+    const api = (window as any).api;
+    if (!api?.studioListTtsVoices) return;
+    let cancelled = false;
+    api
+      .studioListTtsVoices()
+      .then((voices: TtsVoiceOption[]) => {
+        if (cancelled || !Array.isArray(voices) || voices.length === 0) return;
+        const allowed = voices.filter((voice) => isAllowedTtsLocale(voice.locale));
+        if (allowed.length === 0) return;
+        setTtsVoices(allowed);
+        setTtsCatalogCount(allowed.length);
+      })
+      .catch(() => {
+        /* Edge-TTS CLI missing: keep the curated fallback list. */
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const refreshElevenLabs = useCallback(async (silent = false) => {
+    const api = (window as any).api;
+    if (!api?.studioGetElevenLabsStatus) return;
+    try {
+      setElevenLabsBusy(true);
+      const status = await api.studioGetElevenLabsStatus();
+      setElevenLabsStatus(status || { configured: false, source: "none" });
+      if (status?.configured) {
+        const voices = await api.studioListElevenLabsVoices();
+        setElevenLabsVoices(Array.isArray(voices) ? voices : []);
+        if (!silent) setElevenLabsMessage("");
+      } else {
+        setElevenLabsVoices([]);
+      }
+    } catch (err: any) {
+      setElevenLabsMessage(String(err?.message || err));
+    } finally {
+      setElevenLabsBusy(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshElevenLabs(true);
+    const handleProvidersChanged = () => void refreshElevenLabs(true);
+    window.addEventListener("tts-providers-changed", handleProvidersChanged);
+    return () => window.removeEventListener("tts-providers-changed", handleProvidersChanged);
+  }, [refreshElevenLabs]);
+
+  const refreshCartesia = useCallback(async () => {
+    const api = (window as any).api;
+    if (!api?.studioGetCartesiaStatus) return;
+    try {
+      const status = await api.studioGetCartesiaStatus();
+      setCartesiaStatus(status || { configured: false, source: "none" });
+      if (status?.configured) {
+        const voices = await api.studioListCartesiaVoices();
+        setCartesiaVoices(Array.isArray(voices) ? voices : []);
+      } else {
+        setCartesiaVoices([]);
+      }
+    } catch {
+      setCartesiaVoices([]);
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshCartesia();
+    const handleProvidersChanged = () => void refreshCartesia();
+    window.addEventListener("tts-providers-changed", handleProvidersChanged);
+    return () => window.removeEventListener("tts-providers-changed", handleProvidersChanged);
+  }, [refreshCartesia]);
+
+  const saveElevenLabsKey = async () => {
+    const api = (window as any).api;
+    if (!api?.studioSaveElevenLabsKey) return;
+    const key = elevenLabsKeyInput.trim();
+    if (!key) {
+      setElevenLabsMessage("Masukkan API key ElevenLabs terlebih dahulu.");
+      return;
+    }
+    setElevenLabsBusy(true);
+    setElevenLabsMessage("");
+    try {
+      const res = await api.studioSaveElevenLabsKey(key);
+      if (!res?.success) throw new Error(res?.error || "Gagal menyimpan API key.");
+      setElevenLabsStatus(res.status);
+      setElevenLabsVoices(Array.isArray(res.voices) ? res.voices : []);
+      setElevenLabsKeyInput("");
+      setElevenLabsEditingKey(false);
+      setElevenLabsMessage(`API key tersimpan. ${res.voices?.length || 0} suara ElevenLabs tersedia.`);
+    } catch (err: any) {
+      setElevenLabsMessage(String(err?.message || err));
+    } finally {
+      setElevenLabsBusy(false);
+    }
+  };
+
+  const clearElevenLabsKey = async () => {
+    const api = (window as any).api;
+    if (!api?.studioClearElevenLabsKey) return;
+    setElevenLabsBusy(true);
+    try {
+      const status = await api.studioClearElevenLabsKey();
+      setElevenLabsStatus(status || { configured: false, source: "none" });
+      setElevenLabsVoices([]);
+      setElevenLabsEditingKey(false);
+      setElevenLabsMessage("API key ElevenLabs dihapus. Narasi kembali memakai Edge-TTS.");
+    } catch (err: any) {
+      setElevenLabsMessage(String(err?.message || err));
+    } finally {
+      setElevenLabsBusy(false);
+    }
+  };
+
+  const selectElevenLabsVoice = (voice: { voice_id: string; labels?: Record<string, string> }) => {
+    if (!activeProject) return;
+    const fallbackVoice = edgeFallbackForLanguage(voice.labels?.language);
+    onSaveProject({
+      ...activeProject,
+      voiceover: {
+        ...(activeProject.voiceover || { volume: 1, status: "idle" as const }),
+        voiceName: elevenLabsVoiceValue(voice),
+        ttsProvider: "elevenlabs" as const,
+        fallbackVoice,
+      },
+      updatedAt: Date.now(),
+    });
+    setElevenLabsOpen(false);
+  };
+
   // Auto-Pilot execution state
   const [isAutoPiloting, setIsAutoPiloting] = useState(false);
+
+  // A running pipeline must survive a tab switch: the parent keeps this canvas
+  // mounted while this flag is true.
+  useEffect(() => {
+    onAutoPilotRunningChange?.(isAutoPiloting);
+  }, [isAutoPiloting, onAutoPilotRunningChange]);
+  // Lets the user close a finished/failed run without starting a new one.
+  const [progressPanelDismissed, setProgressPanelDismissed] = useState(false);
   const [runNodeStatuses, setRunNodeStatuses] = useState<Record<string, string>>({});
   const [runNodeProgress, setRunNodeProgress] = useState<Record<string, number>>({});
   const [executionId, setExecutionId] = useState<string | null>(null);
@@ -1403,6 +2126,7 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
       characterNode: CharacterNodeComponent,
       textNode: TextNodeComponent,
       mediaNode: MediaNodeComponent,
+      propertyNode: PropertyNodeComponent,
       shotNode: ShotNodeComponent,
       soundtrackNode: SoundtrackNodeComponent,
       flowBrowserNode: GoogleFlowBrowserNodeComponent,
@@ -1593,7 +2317,12 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
 
         nodes.push({
           id: extra.id,
-          type: extra.kind === "text" ? "textNode" : "mediaNode",
+          type:
+            extra.kind === "text"
+              ? "textNode"
+              : extra.kind === "property"
+              ? "propertyNode"
+              : "mediaNode",
           position,
           measured: existing?.measured,
           selected: existing?.selected,
@@ -1675,7 +2404,17 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
         data: {
           soundtrack: proj.soundtrack,
           voiceover: proj.voiceover,
+          voiceOptions: ttsVoices,
+          elevenLabsVoices,
+          elevenLabsConfigured: elevenLabsStatus.configured,
+          onOpenElevenLabs: () => onOpenTtsSettings?.(),
+          cartesiaVoices,
+          cartesiaConfigured: cartesiaStatus.configured,
+          onOpenTtsSettings,
           musicDisconnected: !graphPlan.musicConnected && Boolean(proj.soundtrack?.prompt),
+          musicCueCount: (proj.musicCues || []).filter((cue) => cue.status === "completed" && cue.audioUrl).length,
+          musicRebuilding,
+          onRebuildMusic: handleRebuildMusic,
           onConnectMusic: () => providerLinkRef.current.connectMusic(),
           onDisconnectMusic: () => providerLinkRef.current.disconnectMusic(),
           runState: runNodeStatuses["node-soundtrack"] || "idle",
@@ -1756,6 +2495,8 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
         height: undefined,
         data: {
           accountId: selectedAccount?.id || proj.targetAccountId || "",
+          account: selectedAccount || null,
+          groupId: (selectedAccount as any)?.groupId,
           profileId: activeProfileId,
           partition: activePartition,
           soundtrack: proj.soundtrack,
@@ -1767,7 +2508,7 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
       // edges. Keyboard delete is reserved for edges so the flow can be cut.
       return nodes.map((node) => ({ ...node, deletable: false }));
     },
-    [onSaveProject, availableAccounts, selectedAccountId, handleRemoveCharacter, runNodeStatuses]
+    [onSaveProject, availableAccounts, selectedAccountId, handleRemoveCharacter, runNodeStatuses, ttsVoices, elevenLabsVoices, elevenLabsStatus.configured, cartesiaVoices, cartesiaStatus.configured, onOpenTtsSettings, handleRebuildMusic, musicRebuilding]
   );
 
   // Edges are persisted project data. Legacy projects without a layout get a
@@ -1836,6 +2577,7 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
       characterNode: ["shotNode"],
       textNode: ["shotNode"],
       mediaNode: ["shotNode"],
+      propertyNode: ["shotNode"],
       shotNode: ["shotNode", "soundtrackNode", "flowBrowserNode", "flowMusicBrowserNode"],
       soundtrackNode: ["flowBrowserNode", "flowMusicBrowserNode"],
       flowBrowserNode: ["flowMusicBrowserNode"],
@@ -1996,13 +2738,19 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
   };
 
   const addCanvasExtraNode = useCallback(
-    async (kind: "text" | "image" | "video") => {
+    async (kind: "text" | "image" | "property" | "video") => {
       const project = activeProjectRef.current;
       if (!project) return;
       let mediaUrl: string | undefined;
       let label =
-        kind === "text" ? "Teks Arahan" : kind === "image" ? "Gambar Referensi" : "Footage Video";
-      if (kind !== "text") {
+        kind === "text"
+          ? "Teks Arahan"
+          : kind === "property"
+          ? "Properti / Objek"
+          : kind === "image"
+          ? "Gambar Referensi"
+          : "Footage Video";
+      if (kind === "image" || kind === "video") {
         const res = await (window as any).api?.studioImportMedia?.(kind);
         if (!res || res.canceled || !res.asset?.filePath) return;
         mediaUrl = res.asset.filePath;
@@ -2222,10 +2970,11 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
   };
 
   const handleUseTemplate = (tpl: FlowTemplate) => {
+    const createdStamp = Date.now();
     const rawShots = tpl.defaultProject.shots || [];
     const clonedShots: ShotItem[] = rawShots.map((s, idx) => ({
       ...s,
-      id: `shot-${Date.now()}-${idx + 1}`,
+      id: `shot-${createdStamp}-${idx + 1}`,
       shotNumber: idx + 1,
       durationSeconds: s.durationSeconds || 5,
       trimStart: 0,
@@ -2236,19 +2985,28 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
       progressPercent: 0,
     }));
 
+    const templateExamples = TEMPLATE_CANVAS_EXAMPLES[tpl.id] || [];
+    const exampleIds = new Map<string, string>();
+    const canvasExamples: CanvasExtraNode[] = templateExamples.map((example, index) => {
+      const id = `${example.node.id}_${createdStamp.toString(36)}_${index}`;
+      exampleIds.set(example.node.id, id);
+      return { ...example.node, id };
+    });
+
     const newProj: StudioProject = {
       schemaVersion: 2,
-      id: `proj_${Date.now()}`,
+      id: `proj_${createdStamp}`,
       templateId: tpl.id,
       title: `${tpl.title} (Salinan)`,
-      createdAt: Date.now(),
-      updatedAt: Date.now(),
+      createdAt: createdStamp,
+      updatedAt: createdStamp,
       aspectRatio: tpl.aspectRatio,
       targetAccountId: availableAccounts[0]?.id || "",
       directorPreset: tpl.badge,
       scriptPayload: tpl.defaultProject.scriptPayload || "",
       characters: tpl.defaultProject.characters ? JSON.parse(JSON.stringify(tpl.defaultProject.characters)) : [],
       shots: clonedShots,
+      canvasNodes: canvasExamples,
       soundtrack: tpl.defaultProject.soundtrack
         ? { ...tpl.defaultProject.soundtrack }
         : {
@@ -2277,10 +3035,38 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
 
     // Hydrate timeline and canvas layout deterministically based on template structure
     newProj.timeline = buildCanonicalTimeline(newProj);
+    const positions = defaultCanvasPositions(newProj);
+    const exampleStartY = 50 + (newProj.characters || []).length * 260;
+    canvasExamples.forEach((node, index) => {
+      positions[node.id] = { x: 50, y: exampleStartY + index * 245 };
+    });
+    const exampleEdges: CanvasEdgeRecord[] = [];
+    templateExamples.forEach((example, index) => {
+      const nodeId = exampleIds.get(example.node.id);
+      if (!nodeId) return;
+      const sourceHandle =
+        example.node.kind === "text"
+          ? "text-out"
+          : example.node.kind === "property"
+          ? "prop-out"
+          : "media-out";
+      example.shotNumbers.forEach((shotNumber) => {
+        const shot = clonedShots[shotNumber - 1];
+        if (!shot) return;
+        exampleEdges.push({
+          id: `edge-example-${index}-${shot.id}`,
+          source: nodeId,
+          target: `shot-${shot.id}`,
+          sourceHandle,
+          targetHandle: "shot-in",
+          animated: true,
+        });
+      });
+    });
     newProj.canvasLayout = {
       version: 2,
-      positions: defaultCanvasPositions(newProj),
-      edges: defaultCanvasEdges(newProj),
+      positions,
+      edges: [...defaultCanvasEdges(newProj), ...exampleEdges],
     };
 
     onSaveProject(newProj);
@@ -2557,7 +3343,7 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
           errorMsg: undefined,
         });
         positions[`shot-${shotId}`] = position;
-      } else if (node.type === "textNode" || node.type === "mediaNode") {
+      } else if (node.type === "textNode" || node.type === "mediaNode" || node.type === "propertyNode") {
         const source = node.data?.node as CanvasExtraNode;
         if (!source) return;
         const nodeId = `${source.kind}_${now}_${index}`;
@@ -2612,7 +3398,10 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
       } else if (node.type === "shotNode" && data?.shot?.id) {
         shotIds.add(data.shot.id);
         deletedNodeIds.add(node.id);
-      } else if ((node.type === "textNode" || node.type === "mediaNode") && data?.node?.id) {
+      } else if (
+        (node.type === "textNode" || node.type === "mediaNode" || node.type === "propertyNode") &&
+        data?.node?.id
+      ) {
         extraIds.add(data.node.id);
         deletedNodeIds.add(node.id);
       }
@@ -2715,11 +3504,14 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
     ? "Siap"
     : flowSessionStatus === "AUTH_REQUIRED" || flowSessionStatus === "AUTHENTICATING"
     ? "Perlu Login"
+    : flowSessionStatus === "LOADING"
+    ? "Memuat..."
+    : flowSessionStatus === "DISCONNECTED"
+    ? "Belum Terhubung"
     : flowSessionStatus === "ERROR" ||
       flowSessionStatus === "PROVIDER_ERROR" ||
       flowSessionStatus === "NAVIGATION_ERROR" ||
-      flowSessionStatus === "FLOW_UNAVAILABLE" ||
-      flowSessionStatus === "DISCONNECTED"
+      flowSessionStatus === "FLOW_UNAVAILABLE"
     ? "Gagal / Terputus"
     : flowSessionStatus === "NOT_INITIALIZED"
     ? "Belum Diperiksa"
@@ -2727,14 +3519,35 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
   const flowStatusDotClass = flowSessionReady
     ? "bg-success animate-pulse"
     : flowSessionStatus === "AUTH_REQUIRED" || flowSessionStatus === "AUTHENTICATING"
-    ? "bg-warning"
+    ? "bg-warning animate-pulse"
+    : flowSessionStatus === "LOADING"
+    ? "bg-blue-400 animate-pulse"
+    : flowSessionStatus === "DISCONNECTED"
+    ? "bg-[#64748B]"
     : flowSessionStatus === "ERROR" ||
       flowSessionStatus === "PROVIDER_ERROR" ||
       flowSessionStatus === "NAVIGATION_ERROR" ||
-      flowSessionStatus === "FLOW_UNAVAILABLE" ||
-      flowSessionStatus === "DISCONNECTED"
+      flowSessionStatus === "FLOW_UNAVAILABLE"
     ? "bg-danger"
     : "bg-text-muted";
+  // Text colour for the compact status label next to the dot.
+  const flowStatusTextClass = flowSessionReady
+    ? "text-success"
+    : flowSessionStatus === "AUTH_REQUIRED" || flowSessionStatus === "AUTHENTICATING"
+    ? "text-warning"
+    : flowSessionStatus === "LOADING"
+    ? "text-blue-400"
+    : flowSessionStatus === "DISCONNECTED"
+    ? "text-slate-400"
+    : flowSessionStatus === "ERROR" ||
+      flowSessionStatus === "PROVIDER_ERROR" ||
+      flowSessionStatus === "NAVIGATION_ERROR" ||
+      flowSessionStatus === "FLOW_UNAVAILABLE"
+    ? "text-danger"
+    : "text-text-muted";
+  const flowAccountLabel =
+    availableAccounts.find((a) => a.id === (selectedAccountId || activeProject?.targetAccountId))?.name ||
+    "Sesi Google One Aktif";
 
   const displayEdges = useMemo(() => {
     const isRunning = (status?: string) =>
@@ -2837,6 +3650,10 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
       if (session.nodeStatuses && typeof session.nodeStatuses === "object") {
         setRunNodeStatuses(session.nodeStatuses);
       }
+      // The pipeline can be started from the Director handoff too, so the side
+      // panel is driven by real progress events instead of the local button.
+      setIsAutoPiloting(!(state === "SUCCESS" || failed));
+      if (!(state === "SUCCESS" || failed)) setProgressPanelDismissed(false);
       setAutoPilotProgress({
         step: state === "SUCCESS" ? 4 : Math.max(1, Math.min(4, Math.ceil(percent / 25) || 1)),
         totalSteps: 4,
@@ -2864,6 +3681,8 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
         return;
       }
       if (data?.project) onSaveProject(data.project);
+      setProgressPanelDismissed(false);
+      setIsAutoPiloting(false);
       setAutoPilotProgress({
         step: 4,
         totalSteps: 4,
@@ -2877,6 +3696,8 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
     });
 
     const unsubError = api.onStudioAutoPilotError?.((err: any) => {
+      setProgressPanelDismissed(false);
+      setIsAutoPiloting(false);
       setAutoPilotProgress((prev) => ({
         ...prev,
         completed: false,
@@ -2893,7 +3714,7 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
 
   // The workflow engine writes shots, overlays and renderState straight to the
   // backend. Refresh the renderer copy as soon as a validated master exists,
-  // otherwise "Buka di Studio Editor" opens the pre-run project and shows a
+  // otherwise "Buka di Video Editor" opens the pre-run project and shows a
   // timeline/preview that differs from the master that was just produced.
   const syncedMasterRef = useRef<string>("");
   useEffect(() => {
@@ -2938,6 +3759,10 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
       setExecutionHistory((prev) => [execution, ...prev.filter((item) => item.executionId !== execution.executionId)].slice(0, 5));
       if (execution.status === "running" || execution.status === "queued" || execution.status === "validating") {
         setIsAutoPiloting(true);
+      } else if (["completed", "failed", "cancelled", "blocked"].includes(execution.status)) {
+        // Terminal state: free the Auto-Pilot button so another run can be
+        // started (or resumed) without dismissing the progress panel first.
+        setIsAutoPiloting(false);
       }
     });
 
@@ -2955,6 +3780,42 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
       unsubscribe?.();
     };
   }, [activeProject?.id, applyExecutionSnapshot]);
+
+  // A run can stop without ever emitting a terminal event (main process
+  // restart, destroyed webview, aborted automation). While the panel believes a
+  // run is still active, confirm with the main process that a live execution
+  // exists; otherwise release the button and tell the user it can be resumed.
+  useEffect(() => {
+    if (!isAutoPiloting || !executionId) return;
+    const api = (window as any).api;
+    const projectId = activeProjectRef.current?.id;
+    if (!api?.studioGetActiveExecution || !projectId) return;
+    let cancelled = false;
+    const reconcile = async () => {
+      try {
+        const active = await api.studioGetActiveExecution(projectId);
+        if (cancelled || active) return;
+        setIsAutoPiloting(false);
+        setAutoPilotProgress((prev) =>
+          prev.completed || prev.error
+            ? prev
+            : {
+                ...prev,
+                completed: false,
+                error:
+                  "Eksekusi Auto-Pilot terputus karena mesin otomasi berhenti. Tekan Auto-Pilot lagi untuk melanjutkan; shot yang sudah selesai dipakai ulang.",
+              }
+        );
+      } catch {}
+    };
+    const timer = setInterval(() => {
+      void reconcile();
+    }, 5000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [isAutoPiloting, executionId]);
 
   const startAutoPilot = async () => {
     const project = activeProjectRef.current;
@@ -2985,7 +3846,41 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
       return;
     }
 
+    // Cost preflight: state what this run will ask Google Flow to generate
+    // before it spends credits. Advisory, so a probe failure never blocks a run.
+    if (api.studioPreflightExecution) {
+      try {
+        const preflight = await api.studioPreflightExecution({ project, accountId });
+        const estimate = preflight?.estimate;
+        if (estimate && Number(estimate.totalProviderGenerations) > 0) {
+          const lines = [
+            `Auto-Pilot akan meminta ${estimate.videoShots} render video` +
+              (estimate.reusedShots ? ` (${estimate.reusedShots} shot memakai footage lama)` : "") +
+              (estimate.musicRuns ? ` dan ${estimate.musicRuns} cue musik` : "") +
+              ".",
+            `Perkiraan ${estimate.estimatedCredits} unit kredit; total durasi shot ${estimate.totalRequestedSeconds}s.`,
+            String(estimate.assumptions?.[0] || ""),
+            "Lanjutkan?",
+          ].filter(Boolean);
+          if (!window.confirm(lines.join("\n"))) {
+            setProgressPanelDismissed(false);
+            setAutoPilotProgress({
+              step: 0,
+              totalSteps: 4,
+              currentAction: "Auto-Pilot dibatalkan pada preflight biaya.",
+              completed: false,
+              error: "Auto-Pilot dibatalkan sebelum ada kredit terpakai.",
+            });
+            return;
+          }
+        }
+      } catch {
+        // Preflight is advisory; the start handler still gates on readiness.
+      }
+    }
+
     setIsAutoPiloting(true);
+    setProgressPanelDismissed(false);
     setRunNodeStatuses({});
     setExecutionId(null);
     setExecutionLogs([]);
@@ -3243,7 +4138,7 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
                         <button
                           onClick={() => onOpenEditor(proj)}
                           className="px-2.5 py-1.5 rounded-lg bg-[#D4AF37]/15 border border-[#D4AF37]/40 text-[#D4AF37] text-xs font-semibold hover:bg-[#D4AF37] hover:text-sidebar flex items-center gap-1 transition-all"
-                          title="Buka di Studio Editor"
+                          title="Buka di Video Editor"
                         >
                           <Film size={12} />
                         </button>
@@ -3546,11 +4441,11 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
   return (
     <div className="flex-1 flex flex-col min-h-0 bg-[#0D0F12] text-text-primary relative overflow-hidden">
       {/* CANVAS SUB-HEADER */}
-      <div className="h-14 px-6 border-b border-[#232733] bg-[#14161C] flex items-center justify-between gap-4 shrink-0 z-10">
-        <div className="flex items-center gap-3 min-w-0">
+      <div className="min-h-14 px-3 sm:px-6 py-2 border-b border-[#232733] bg-[#14161C] flex flex-wrap items-center justify-between gap-x-3 gap-y-2 shrink-0 z-10">
+        <div className="flex flex-wrap items-center gap-2 min-w-0 flex-1">
           <button
             onClick={() => onSelectProject(null)}
-            className="h-8 px-2.5 rounded-lg bg-surface border border-border hover:border-[#D4AF37] text-text-secondary hover:text-[#D4AF37] flex items-center gap-1.5 text-xs font-medium transition-all"
+            className="h-8 px-2.5 rounded-lg bg-surface border border-border hover:border-[#D4AF37] text-text-secondary hover:text-[#D4AF37] flex items-center gap-1.5 text-xs font-medium transition-all shrink-0"
             title="Kembali ke Daftar Flow"
           >
             <ArrowLeft size={14} /> Hub
@@ -3568,12 +4463,12 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
                 updatedAt: Date.now(),
               })
             }
-            className="font-bold text-sm bg-transparent border-b border-transparent hover:border-[#3A404F] focus:border-[#D4AF37] px-1 py-0.5 text-text-primary focus:outline-none min-w-[200px]"
+            className="font-bold text-sm bg-transparent border-b border-transparent hover:border-[#3A404F] focus:border-[#D4AF37] px-1 py-0.5 text-text-primary focus:outline-none min-w-[140px] max-w-[240px] w-[22vw] sm:w-auto sm:min-w-[200px] flex-1 sm:flex-none"
             placeholder="Judul Project..."
           />
 
           {/* Aspect Ratio Selector */}
-          <div className="flex items-center bg-[#0D0F12] border border-[#2B303B] rounded-lg p-0.5 text-[11px]">
+          <div className="flex items-center bg-[#0D0F12] border border-[#2B303B] rounded-lg p-0.5 text-[11px] shrink-0">
             {(["16:9", "9:16", "2.39:1", "1:1"] as AspectRatio[]).map((ar) => (
               <button
                 key={ar}
@@ -3590,46 +4485,146 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
           </div>
 
           {/* Project-wide visual style: every shot prompt inherits it. */}
-          <div className="flex items-center gap-1.5 bg-[#0D0F12] border border-[#2B303B] rounded-lg px-2 py-1 text-[11px]" title="Gaya visual ini ditambahkan ke prompt setiap shot agar hasil konsisten">
-            <Palette size={12} className="text-[#D4AF37] shrink-0" />
-            <input
-              type="text"
-              list="visual-style-presets"
-              value={activeProject.visualStyle || ""}
+          <div className="relative min-w-0 shrink">
+            <button
+              type="button"
+              onClick={() => setStylePickerOpen((open) => !open)}
+              className="flex items-center gap-1.5 bg-[#0D0F12] border border-[#2B303B] rounded-lg px-2 py-1 text-[11px] hover:border-[#D4AF37]/60 transition-colors max-w-full"
+              title="Gaya visual ini ditambahkan ke prompt setiap shot agar hasil konsisten"
+            >
+              {(() => {
+                const activePreset = VISUAL_STYLE_PRESETS.find((p) => p.value === (activeProject.visualStyle || ""));
+                if (activePreset?.thumbnail) {
+                  return (
+                    <img
+                      src={activePreset.thumbnail}
+                      alt=""
+                      className="w-3.5 h-3.5 rounded object-cover shrink-0 border border-[#D4AF37]/50 shadow-xs"
+                    />
+                  );
+                }
+                return <Palette size={12} className="text-[#D4AF37] shrink-0" />;
+              })()}
+              <span className="text-text-secondary font-medium truncate max-w-[100px] sm:max-w-[150px]">
+                {VISUAL_STYLE_PRESETS.find((p) => p.value === (activeProject.visualStyle || ""))?.label || "Gaya visual..."}
+              </span>
+            </button>
+            {stylePickerOpen && (
+              <>
+                <div className="fixed inset-0 z-40" onClick={() => { setStylePickerOpen(false); setStyleSearch(""); }} />
+                <div className="absolute top-full left-0 mt-2 z-50 w-[360px] rounded-xl border border-[#2B303B] bg-[#14161C] shadow-2xl overflow-hidden">
+                <div className="p-2 border-b border-[#2B303B]">
+                  <input
+                    type="text"
+                    value={styleSearch}
+                    onChange={(e) => setStyleSearch(e.target.value)}
+                    placeholder="Cari gaya visual..."
+                    className="w-full px-2 py-1.5 rounded-lg bg-[#0D0F12] border border-[#2B303B] text-[11px] text-text-secondary focus:border-[#D4AF37] focus:outline-none"
+                  />
+                </div>
+                <div className="max-h-[320px] overflow-y-auto p-2 space-y-1">
+                  {VISUAL_STYLE_PRESETS.filter((preset) =>
+                    !styleSearch.trim() ||
+                    preset.label.toLowerCase().includes(styleSearch.toLowerCase()) ||
+                    preset.category.toLowerCase().includes(styleSearch.toLowerCase()) ||
+                    preset.description.toLowerCase().includes(styleSearch.toLowerCase())
+                  ).map((preset) => (
+                    <button
+                      key={preset.value || "none"}
+                      type="button"
+                      onClick={() => {
+                        onSaveProject({ ...activeProject, visualStyle: preset.value || undefined, updatedAt: Date.now() });
+                        setStylePickerOpen(false);
+                        setStyleSearch("");
+                      }}
+                      className={`w-full flex items-center gap-2.5 p-2 rounded-lg border transition-colors text-left ${
+                        (activeProject.visualStyle || "") === preset.value
+                          ? "border-[#D4AF37]/60 bg-[#D4AF37]/10"
+                          : "border-transparent hover:bg-[#202530]"
+                      }`}
+                    >
+                      <div className="w-10 h-10 rounded-lg overflow-hidden shrink-0 shadow-md border border-[#2B303B]/80 bg-[#0D0F12] relative group">
+                        {preset.thumbnail ? (
+                          <img
+                            src={preset.thumbnail}
+                            alt={preset.label}
+                            className="w-full h-full object-cover transition-transform duration-200"
+                            loading="lazy"
+                          />
+                        ) : (
+                          <span className={`w-full h-full block bg-gradient-to-br ${preset.gradient} shadow-inner`} />
+                        )}
+                      </div>
+                      <span className="min-w-0 flex-1">
+                        <span className="block text-[11px] font-bold text-text-primary truncate">{preset.label}</span>
+                        <span className="block text-[9px] text-text-muted truncate">{preset.category}</span>
+                        <span className="block text-[9px] text-text-muted/80 leading-tight line-clamp-2">{preset.description}</span>
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+              </>
+            )}
+          </div>
+
+          {/* Project-wide TTS voice: mirrors the Soundtrack node voice selector. */}
+          <div className="flex items-center gap-1.5 bg-[#0D0F12] border border-[#2B303B] rounded-lg px-2 py-1 text-[11px] min-w-0 max-w-[220px] shrink" title="Pilih suara TTS berdasarkan bahasa; tersedia Edge-TTS, Google Translate, Cartesia, dan ElevenLabs">
+            <Mic size={12} className="text-[#D4AF37] shrink-0" />
+            <select
+              value={activeProject.voiceover?.voiceName || "id-ID-ArdiNeural"}
               onChange={(e) =>
                 onSaveProject({
                   ...activeProject,
-                  visualStyle: e.target.value || undefined,
+                  voiceover: {
+                    ...(activeProject.voiceover || { volume: 1, status: "idle" }),
+                    ...voiceSelectionPatch(e.target.value),
+                  },
                   updatedAt: Date.now(),
                 })
               }
-              placeholder="Gaya visual..."
-              className="bg-transparent text-text-secondary placeholder:text-text-muted focus:outline-none w-[130px]"
-            />
-            <datalist id="visual-style-presets">
-              {VISUAL_STYLE_PRESETS.map((preset) => (
-                <option key={preset.value || "none"} value={preset.value}>
-                  {preset.label}
-                </option>
-              ))}
-            </datalist>
+              className="bg-transparent text-text-secondary focus:outline-none min-w-0 max-w-[120px] sm:max-w-[190px] truncate"
+            >
+              <TtsLanguageOptions groups={ttsLanguageGroups} />
+            </select>
+            {ttsCatalogCount > 0 && (
+              <span className="text-[9px] text-text-muted font-mono">
+                {ttsCatalogCount}
+              </span>
+            )}
           </div>
 
-          <div className="h-4 w-[1px] bg-[#2B303B]"></div>
+          {onOpenTtsSettings && (
+            <button
+              type="button"
+              onClick={onOpenTtsSettings}
+              className="flex items-center gap-1.5 bg-[#0D0F12] border border-[#38BDF8]/40 rounded-lg px-2 py-1 text-[11px] text-[#38BDF8] hover:bg-[#38BDF8]/10 transition-colors shrink-0"
+              title="Buka halaman setelan TTS (ElevenLabs / Cartesia / Edge-TTS)"
+            >
+              <Mic size={12} className="shrink-0" />
+              <span className="font-semibold">TTS</span>
+              <span
+                className={`w-1.5 h-1.5 rounded-full ${cartesiaStatus.configured || elevenLabsStatus.configured ? "bg-success" : "bg-text-muted"}`}
+                title={cartesiaStatus.configured || elevenLabsStatus.configured ? "TTS Provider Aktif" : "TTS Provider Belum Dikonfigurasi"}
+              />
+            </button>
+          )}
+
+          <div className="h-4 w-[1px] bg-[#2B303B] hidden sm:block"></div>
 
           {/* Real-time Total Duration Badge */}
-          <div className="flex items-center gap-2 bg-[#0D0F12] border border-[#2B303B] px-3 py-1 rounded-xl text-xs font-mono">
+          <div className="flex items-center gap-2 bg-[#0D0F12] border border-[#2B303B] px-3 py-1 rounded-xl text-xs font-mono shrink-0 whitespace-nowrap">
             <Clock size={13} className="text-[#D4AF37]" />
-            <span className="text-text-muted">Total:</span>
+            <span className="text-text-muted hidden sm:inline">Total:</span>
             <span className="font-bold text-[#D4AF37]">{formatDurationDisplay(totalDurationSeconds)}</span>
-            <span className="text-text-muted text-[10px]">
+            <span className="text-text-muted text-[10px] hidden xl:inline">
               ({activeProject.shots.length} Shot • {totalNarrationWords} kata)
             </span>
           </div>
         </div>
 
         {/* Quick Node Adders */}
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 shrink-0 flex-wrap justify-end">
           {/* Auto-Pace Script Button */}
           <button
             onClick={() => {
@@ -3640,7 +4635,8 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
             title="Pecah naskah cerita jadi shot otomatis berdasarkan tempo bicara"
           >
             <Sparkles size={13} />
-            <span>Auto-Pace Naskah</span>
+            <span className="hidden sm:inline">Auto-Pace Naskah</span>
+            <span className="sm:hidden">Auto</span>
           </button>
 
           <button
@@ -3648,14 +4644,16 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
             className="h-8 px-3 rounded-lg bg-surface border border-[#D4AF37]/50 text-[#D4AF37] hover:bg-[#D4AF37]/15 text-xs font-semibold flex items-center gap-1.5 transition-all"
             title="Fokuskan node Google Flow di canvas"
           >
-            <Film size={13} /> Google Flow
+            <Film size={13} />
+            <span className="hidden lg:inline">Google Flow</span>
           </button>
           <button
             onClick={() => focusCanvasNode(musicBrowserNodeId(), "Flow Music")}
             className="h-8 px-3 rounded-lg bg-surface border border-purple-500/50 text-purple-300 hover:bg-purple-500/15 text-xs font-semibold flex items-center gap-1.5 transition-all"
             title="Fokuskan node Flow Music di canvas"
           >
-            <Music size={13} /> Flow Music
+            <Music size={13} />
+            <span className="hidden lg:inline">Flow Music</span>
           </button>
         </div>
       </div>
@@ -3813,13 +4811,26 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
             <button
               type="button"
               onClick={() => addCanvasExtraNode("image")}
-              aria-label="Tambah node Gambar (karakter / properti)"
+              aria-label="Tambah node Gambar Referensi"
               className="w-9 h-9 rounded-xl flex items-center justify-center text-text-secondary hover:text-[#38BDF8] hover:bg-[#1E232E] transition-colors"
             >
               <ImageIcon size={16} />
             </button>
             <span className="pointer-events-none absolute left-full top-1/2 -translate-y-1/2 ml-2 z-30 whitespace-nowrap rounded-lg bg-[#0D0F12]/98 border border-[#2B303B] px-2.5 py-1 text-[10px] font-medium text-text-primary shadow-xl opacity-0 group-hover:opacity-100 transition-opacity duration-150">
-              Gambar (karakter / properti)
+              Gambar Referensi / Moodboard
+            </span>
+          </div>
+          <div className="relative group">
+            <button
+              type="button"
+              onClick={() => addCanvasExtraNode("property")}
+              aria-label="Tambah node Properti / Objek"
+              className="w-9 h-9 rounded-xl flex items-center justify-center text-text-secondary hover:text-[#F59E0B] hover:bg-[#1E232E] transition-colors"
+            >
+              <Package size={16} />
+            </button>
+            <span className="pointer-events-none absolute left-full top-1/2 -translate-y-1/2 ml-2 z-30 whitespace-nowrap rounded-lg bg-[#0D0F12]/98 border border-[#2B303B] px-2.5 py-1 text-[10px] font-medium text-text-primary shadow-xl opacity-0 group-hover:opacity-100 transition-opacity duration-150">
+              Properti / Objek
             </span>
           </div>
           <div className="relative group">
@@ -3873,57 +4884,153 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
           <Controls className="!bg-[#14161C] !border !border-[#2B303B] !rounded-xl overflow-hidden [&>button]:!bg-[#14161C] [&>button]:!border-b [&>button]:!border-[#2B303B] [&>button]:!text-text-secondary hover:[&>button]:!text-[#D4AF37]" />
         </ReactFlow>
 
-        {/* FLOATING BOTTOM ACTION BAR */}
-        <div className="absolute bottom-6 left-1/2 -translate-x-1/2 z-20 flex items-center gap-3 px-5 py-2.5 rounded-2xl bg-[#14161C]/95 backdrop-blur-md border border-[#2B303B] shadow-[0_10px_35px_rgba(0,0,0,0.7)]">
-          <div className="flex items-center gap-2 text-xs text-text-muted pr-3 border-r border-[#2B303B]">
-            <span className={`w-2 h-2 rounded-full ${flowStatusDotClass}`}></span>
-            <span>
-              Google Flow:{" "}
-              <strong className="text-text-primary">
-                {availableAccounts.find((a) => a.id === (selectedAccountId || activeProject.targetAccountId))?.name ||
-                  "Sesi Google One Aktif"}
-              </strong>
-              <span className="ml-1.5 font-mono text-[10px] text-text-muted" title={flowStatus?.details || "Status kesiapan Google Flow"}>
-                ({flowStatusLabel})
-              </span>
-            </span>
+        {/* FLOATING BOTTOM ACTION BAR — wraps into stacked rows on narrow windows
+            so no label is clipped and the Flow account stays readable. */}
+        <div className="absolute bottom-4 left-0 right-0 z-20 flex justify-center px-3 pointer-events-none">
+          <div className="pointer-events-auto flex flex-wrap items-stretch justify-center gap-2 p-2 w-full max-w-[820px] rounded-2xl bg-[#14161C]/95 backdrop-blur-md border border-[#2B303B] shadow-[0_10px_35px_rgba(0,0,0,0.7)]">
+            {/* Session status + owning Flow account, in one labelled block */}
+            <div
+              className="flex items-center gap-2 min-w-0 flex-1 basis-[228px] max-w-[340px] pl-2.5 pr-1.5 py-1.5 rounded-xl bg-[#0D0F12] border border-[#2B303B]"
+              title={
+                flowSessionReady
+                  ? "Google Flow terhubung & siap generasi. Klik untuk periksa ulang status."
+                  : flowSessionStatus === "DISCONNECTED"
+                  ? `${flowStatus?.details || "Tab Google Flow belum terbuka."} Klik ikon monitor di samping untuk membuka tab.`
+                  : flowStatus?.details || "Status kesiapan Google Flow"
+              }
+            >
+              <button
+                type="button"
+                onClick={() => onRefreshFlowStatus?.()}
+                disabled={isCheckingFlowStatus}
+                title="Periksa ulang status koneksi Google Flow"
+                className="p-0.5 rounded hover:bg-white/5 transition-colors cursor-pointer shrink-0 disabled:cursor-wait"
+              >
+                <span
+                  className={`w-2 h-2 rounded-full block ${
+                    isCheckingFlowStatus ? "bg-amber-400 animate-ping" : flowStatusDotClass
+                  }`}
+                />
+              </button>
+              <div className="min-w-0 flex-1 flex flex-col gap-0.5">
+                <div className="flex items-center gap-1.5 leading-none">
+                  <span className="text-[9px] uppercase tracking-[0.08em] text-text-muted">Google Flow</span>
+                  <button
+                    type="button"
+                    onClick={() => onRefreshFlowStatus?.()}
+                    disabled={isCheckingFlowStatus}
+                    title="Klik untuk periksa ulang status"
+                    className="flex items-center gap-1 group text-left outline-none cursor-pointer disabled:cursor-wait"
+                  >
+                    <span
+                      className={`text-[9px] font-semibold group-hover:underline ${
+                        isCheckingFlowStatus ? "text-amber-400" : flowStatusTextClass
+                      }`}
+                    >
+                      {isCheckingFlowStatus ? "Memeriksa..." : flowStatusLabel}
+                    </span>
+                    <RefreshCw
+                      size={8}
+                      className={`text-text-muted group-hover:text-text-primary transition-all ${
+                        isCheckingFlowStatus ? "animate-spin text-amber-400" : "opacity-0 group-hover:opacity-100"
+                      }`}
+                    />
+                  </button>
+                </div>
+                <div className="flex items-center gap-1 min-w-0">
+                  <User size={11} className="text-[#D4AF37] shrink-0" />
+                  <select
+                    value={selectedAccountId || ""}
+                    onChange={(e) => onSelectAccount?.(e.target.value)}
+                    disabled={!availableAccounts.length}
+                    title={`Akun Google Flow yang dipakai Canvas & Auto-Pilot: ${flowAccountLabel}`}
+                    className="bg-transparent min-w-0 flex-1 truncate text-[11.5px] font-semibold text-text-primary outline-none focus:text-[#D4AF37] disabled:cursor-not-allowed disabled:text-text-muted [&>option]:bg-[#14161C] [&>option]:text-text-primary"
+                  >
+                    {availableAccounts.length > 0 ? (
+                      availableAccounts.map((acc) => (
+                        <option key={acc.id} value={acc.id}>
+                          {acc.name}
+                        </option>
+                      ))
+                    ) : (
+                      <option value="">Belum ada akun Flow</option>
+                    )}
+                  </select>
+                  {selectedAccountId && onOpenAccountTab && (
+                    <button
+                      type="button"
+                      onClick={() => onOpenAccountTab(selectedAccountId)}
+                      className="h-5 w-5 rounded-md text-text-muted hover:text-[#D4AF37] hover:bg-white/5 flex items-center justify-center shrink-0 transition-colors"
+                      title="Buka Tab Google Flow langsung di browser app"
+                    >
+                      <Monitor size={11} />
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            {/* Actions — kept on one clean row, wrapping as a group when needed */}
+            <div className="flex flex-wrap items-center justify-center gap-2 shrink-0">
+              <button
+                onClick={() => setShowAssetDrawer(!showAssetDrawer)}
+                className={`h-9 px-3 rounded-xl border text-[11.5px] font-semibold whitespace-nowrap flex items-center gap-1.5 transition-all ${
+                  showAssetDrawer
+                    ? "bg-[#D4AF37]/20 border-[#D4AF37] text-[#D4AF37]"
+                    : "bg-surface border-border text-text-muted hover:text-text-primary hover:border-[#3A4150]"
+                }`}
+                title="Buka panel kelola aset & pulihkan video"
+              >
+                <Film size={13} />
+                <span>Aset ({canonicalAssets.length})</span>
+              </button>
+
+              <button
+                onClick={() => {
+                  const project = activeProjectRef.current;
+                  if (!project) return;
+                  const plan = analyzeCanvasExecution(project);
+                  notify(
+                    plan.errors.length ? "warning" : "info",
+                    "Dry Run Auto-Pilot",
+                    `Shot diantre: ${plan.queuedShotIds.length}; terputus: ${plan.disconnectedShotIds.length}; musik: ${plan.musicConnected ? "aktif" : "nonaktif"}; ${plan.errors.concat(plan.warnings).join(" ") || "Rencana valid."}`
+                  );
+                }}
+                disabled={isAutoPiloting}
+                className="h-9 px-3 rounded-xl bg-surface border border-border text-text-muted hover:text-text-primary font-semibold text-[11.5px] whitespace-nowrap"
+                title="Periksa rencana eksekusi tanpa menjalankan"
+              >
+                <span>Dry Run</span>
+              </button>
+
+              <button
+                onClick={startAutoPilot}
+                disabled={isAutoPiloting}
+                className="h-9 px-3.5 rounded-xl bg-gradient-to-r from-amber-500 to-yellow-600 text-sidebar font-bold text-[11.5px] whitespace-nowrap shadow-gold-glow hover:brightness-110 transition-all flex items-center gap-1.5 disabled:opacity-50"
+                title="Jalankan seluruh pipeline render otomatis"
+              >
+                <Zap size={13} className="fill-current" />
+                <span>1-Click Auto-Pilot</span>
+              </button>
+
+              <button
+                onClick={() => onOpenEditor(activeProject)}
+                className="h-9 px-3.5 rounded-xl bg-surface border border-[#D4AF37]/50 text-[#D4AF37] hover:bg-[#D4AF37] hover:text-sidebar font-bold text-[11.5px] whitespace-nowrap shadow-md transition-all flex items-center gap-1.5"
+              >
+                <span>Buka di Video Editor</span>
+                <ArrowRight size={13} />
+              </button>
+            </div>
           </div>
-
-          {/* DUAL BUTTON ACTIONS */}
-          <button
-            onClick={() => setShowAssetDrawer(!showAssetDrawer)}
-            className={`h-9 px-3.5 rounded-xl border text-xs font-semibold flex items-center gap-1.5 transition-all ${
-              showAssetDrawer
-                ? "bg-[#D4AF37]/20 border-[#D4AF37] text-[#D4AF37]"
-                : "bg-surface border-border text-text-muted hover:text-text-primary"
-            }`}
-            title="Buka panel kelola aset & pulihkan video"
-          >
-            <Film size={14} />
-            <span>Aset ({canonicalAssets.length})</span>
-          </button>
-
-          <button
-            onClick={startAutoPilot}
-            disabled={isAutoPiloting}
-            className="h-9 px-4 rounded-xl bg-gradient-to-r from-amber-500 to-yellow-600 text-sidebar font-bold text-xs shadow-gold-glow hover:brightness-110 transition-all flex items-center gap-2 disabled:opacity-50"
-          >
-            <Zap size={14} className="fill-current" />
-            <span>1-Click Auto-Pilot</span>
-          </button>
-
-          <button
-            onClick={() => onOpenEditor(activeProject)}
-            className="h-9 px-4 rounded-xl bg-surface border border-[#D4AF37]/50 text-[#D4AF37] hover:bg-[#D4AF37] hover:text-sidebar font-bold text-xs shadow-md transition-all flex items-center gap-2"
-          >
-            <span>Buka di Studio Editor</span>
-            <ArrowRight size={14} />
-          </button>
         </div>
       </div>
 
       {/* AUTO-PILOT PROGRESS PANEL — docks to the right of the canvas instead of covering it */}
-      {isAutoPiloting && (
+      {(isAutoPiloting ||
+        autoPilotProgress.completed ||
+        Boolean(autoPilotProgress.error) ||
+        (autoPilotProgress.progressPercent ?? 0) > 0) &&
+        !progressPanelDismissed && (
         <aside
           className="w-[340px] shrink-0 h-full overflow-y-auto border-l border-[#2B303B] bg-[#0F1116] text-text-primary animate-in slide-in-from-right-4 duration-200"
           aria-label="Auto-Pilot progress"
@@ -3947,6 +5054,13 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
                   ? "Berhenti"
                   : `Step ${autoPilotProgress.step} dari ${autoPilotProgress.totalSteps}`}
               </span>
+              <button
+                onClick={() => setProgressPanelDismissed(true)}
+                className="p-1 rounded hover:bg-surface text-text-muted hover:text-text-primary shrink-0"
+                title="Sembunyikan panel proses"
+              >
+                <X size={12} />
+              </button>
               {executionId && !autoPilotProgress.completed && !autoPilotProgress.error && (
                 <button
                   onClick={async () => {
@@ -4047,10 +5161,13 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
                     }}
                     className="px-4 py-2.5 rounded-xl bg-surface border border-border text-xs font-semibold text-text-primary hover:border-[#D4AF37] hover:text-[#D4AF37] flex items-center gap-1.5"
                   >
-                    <Film size={14} /> Buka di Studio Editor untuk Edit Detail
+                    <Film size={14} /> Buka di Video Editor untuk Edit Detail
                   </button>
                   <button
-                    onClick={() => setIsAutoPiloting(false)}
+                    onClick={() => {
+                      setIsAutoPiloting(false);
+                      setProgressPanelDismissed(true);
+                    }}
                     className="px-4 py-2.5 rounded-xl gold-btn-gradient text-sidebar text-xs font-bold shadow-gold-glow hover:brightness-110"
                   >
                     Selesai & Simpan
@@ -4067,7 +5184,10 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
                 </div>
                 <div className="flex justify-end gap-3">
                   <button
-                    onClick={() => setIsAutoPiloting(false)}
+                    onClick={() => {
+                      setIsAutoPiloting(false);
+                      setProgressPanelDismissed(true);
+                    }}
                     className="px-4 py-2 rounded-xl bg-surface border border-border text-xs text-text-primary hover:border-danger/50"
                   >
                     Tutup

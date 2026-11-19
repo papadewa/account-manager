@@ -311,6 +311,62 @@ describe("Studio timeline production invariants", () => {
     expect(evaluateComposition(composition, 5.5).visuals.some((clip) => clip.id === "ov_media")).toBe(true);
   });
 
+  it("plays the newest soundtrack instead of a stale automatic cue", () => {
+    const project = makeProject();
+    project.soundtrack = {
+      ...project.soundtrack,
+      audioUrl: "C:/media/new-flow-music.mp3",
+      updatedAt: 2000,
+      duration: 12,
+      volume: 0.4,
+    };
+    project.musicCues = [
+      {
+        id: "old_cue",
+        mood: "calm",
+        prompt: "old library cue",
+        startTime: 0,
+        duration: 15,
+        audioUrl: "C:/media/old-library-cue.mp3",
+        status: "completed",
+        volume: 0.7,
+        updatedAt: 1000,
+      },
+    ];
+
+    const composition = buildComposition(project, { fps: 30 });
+    const a3 = composition.audios.filter((clip) => clip.trackId === "a3");
+    expect(a3.map((clip) => clip.mediaPath)).toEqual(["C:/media/new-flow-music.mp3"]);
+    // The 12s BGM keeps the playhead alive past the 9s video.
+    expect(composition.durationFrames).toBe(360);
+    // The A3 fader is baked into clip gain so preview and export agree.
+    expect(a3[0].gain).toBeCloseTo(0.4, 5);
+    expect(composition.tracks.a3.volume).toBe(1);
+  });
+
+  it("lets newer automatic cues supersede an older soundtrack bed", () => {
+    const project = makeProject();
+    project.soundtrack = { ...project.soundtrack, updatedAt: 1000 };
+    project.musicCues = [
+      {
+        id: "new_cue",
+        mood: "tense",
+        prompt: "newly generated cue",
+        startTime: 0,
+        duration: 12,
+        audioUrl: "C:/media/new-cue.mp3",
+        status: "completed",
+        volume: 0.35,
+        updatedAt: 2000,
+      },
+    ];
+
+    const composition = buildComposition(project, { fps: 30 });
+    const a3 = composition.audios.filter((clip) => clip.trackId === "a3");
+    expect(a3.map((clip) => clip.mediaPath)).toEqual(["C:/media/new-cue.mp3"]);
+    expect(composition.durationFrames).toBe(360);
+  });
+
   it("matches the golden composition signature", () => {
     const project = makeProject();
     expect(compositionSignature(project)).toMatchSnapshot();

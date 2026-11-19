@@ -41,9 +41,9 @@ import {
   ArrowUpToLine,
   ArrowDownToLine
 } from "lucide-react";
-import type { StudioProject, ShotItem, OverlayClip, SfxClip, ClipTransitionType, ExtraTrack } from "./types";
+import type { StudioProject, ShotItem, OverlayClip, SfxClip, ClipTransitionType, ExtraTrack, MusicCue } from "./types";
 import { buildCanonicalTimeline } from "./timelineHelper";
-import { buildComposition, normalizeTextStyle } from "./composition";
+import { buildComposition, isSoundtrackActive, normalizeTextStyle } from "./composition";
 import {
   TRANSITION_DEFAULT_SECONDS,
   TRANSITION_MAX_SECONDS,
@@ -602,6 +602,10 @@ export function StudioEditor({
 
   // Single canonical composition (frame-based) shared with preview and export.
   const composition = useMemo(() => buildComposition(project), [project]);
+  // A generated/imported soundtrack is the active A3 bed. Automatic mood cues
+  // only take over when there is no single bed; otherwise the editor showed an
+  // old library cue while the timeline already stored the new Flow Music file.
+  const soundtrackIsActive = isSoundtrackActive(project);
   const totalTrackHeight = useMemo(
     () => tracks.reduce((sum, track) => sum + trackHeight(track.id), 0),
     [tracks, trackHeight]
@@ -630,10 +634,6 @@ export function StudioEditor({
         return [{ shot, start, end: start + dur, dur }];
       });
   }, [composition, shotById]);
-
-  const activeRangeUnderPlayhead = useMemo(() => {
-    return clipRanges.find((r) => currentTime >= r.start && currentTime < r.end) || clipRanges[0];
-  }, [clipRanges, currentTime]);
 
   const selectedShot = project.shots.find((s) => s.id === selectedShotId) || project.shots[0];
   const selectedNarrationShot = project.shots.find((s) => s.id === selectedNarrationShotId) || null;
@@ -690,36 +690,278 @@ export function StudioEditor({
   // PROFESSIONAL EDITING OPERATIONS
   // ---------------------------------------------------------------------------
 
-  // 1. SPLIT AT PLAYHEAD
+  // 1. SPLIT AT PLAYHEAD (scoped to the selected strip, never a neighbour)
   const handleSplitAtPlayhead = () => {
+    const splitAt = Number(currentTime.toFixed(2));
+
+    // V2 / T1: split the selected overlay, including its source trim.
+    if (selectedOverlayId) {
+      const target = (project.overlays || []).find((overlay) => overlay.id === selectedOverlayId);
+      if (!target) return;
+      const lane = target.trackId || (target.kind === "text" ? "t1" : "v2");
+      if (isTrackLocked(tracks, lane)) {
+        alert(`Track ${lane.toUpperCase()} terkunci. Buka kunci track untuk memotong strip.`);
+        return;
+      }
+      const start = Math.max(0, num(target.startTime, 0));
+      const end = start + Math.max(0.3, num(target.duration, 3));
+      if (splitAt <= start + 0.05 || splitAt >= end - 0.05) {
+        alert("Letakkan playhead di dalam strip yang dipilih (bukan di tepinya).");
+        return;
+      }
+      const firstDuration = Number((splitAt - start).toFixed(2));
+      const secondDuration = Number((end - splitAt).toFixed(2));
+      const first = { ...target, duration: firstDuration };
+      const second = {
+        ...target,
+        id: `ov_${Date.now()}`,
+        title: `${target.title} (2)`,
+        startTime: splitAt,
+        duration: secondDuration,
+        trimStart:
+          target.kind === "video"
+            ? Number((num(target.trimStart, 0) + firstDuration).toFixed(2))
+            : num(target.trimStart, 0),
+      };
+      pushHistory({
+        ...project,
+        overlays: (project.overlays || []).flatMap((overlay) =>
+          overlay.id === target.id ? [first, second] : [overlay]
+        ),
+        updatedAt: Date.now(),
+      });
+      setSelectedOverlayId(second.id);
+      return;
+    }
+
+    // A2 / optional audio lanes: split the selected SFX clip.
+    if (selectedSfxId) {
+      const target = (project.sfxClips || []).find((clip) => clip.id === selectedSfxId);
+      if (!target) return;
+      if (isTrackLocked(tracks, target.trackId || "a2")) {
+        alert(`Track ${(target.trackId || "a2").toUpperCase()} terkunci. Buka kunci track untuk memotong strip.`);
+        return;
+      }
+      const start = Math.max(0, num(target.startTime, 0));
+      const end = start + Math.max(0.3, num(target.duration, 2));
+      if (splitAt <= start + 0.05 || splitAt >= end - 0.05) {
+        alert("Letakkan playhead di dalam strip yang dipilih (bukan di tepinya).");
+        return;
+      }
+      const firstDuration = Number((splitAt - start).toFixed(2));
+      const secondDuration = Number((end - splitAt).toFixed(2));
+      const first = { ...target, duration: firstDuration };
+      const second = {
+        ...target,
+        id: `sfx_${Date.now()}`,
+        title: `${target.title} (2)`,
+        startTime: splitAt,
+        duration: secondDuration,
+        trimStart: Number((num(target.trimStart, 0) + firstDuration).toFixed(2)),
+      };
+      pushHistory({
+        ...project,
+        sfxClips: (project.sfxClips || []).flatMap((clip) =>
+          clip.id === target.id ? [first, second] : [clip]
+        ),
+        updatedAt: Date.now(),
+      });
+      setSelectedSfxId(second.id);
+      return;
+    }
+
+    // Music cues split into two cues that keep playing from their own in-point.
+    if (bgmSelected) {
+      const cue = selectedCueId
+        ? (project.musicCues || []).find((candidate) => candidate.id === selectedCueId)
+        : null;
+      if (cue) {
+        const lane = cue.trackId || "a3";
+        if (isTrackLocked(tracks, lane)) {
+          alert(`Track ${lane.toUpperCase()} terkunci. Buka kunci track untuk memotong strip.`);
+          return;
+        }
+        const start = Math.max(0, num(cue.startTime, 0));
+        const end = start + Math.max(0.3, num(cue.duration, duration));
+        if (splitAt <= start + 0.05 || splitAt >= end - 0.05) {
+          alert("Letakkan playhead di dalam strip musik yang dipilih (bukan di tepinya).");
+          return;
+        }
+        const firstDuration = Number((splitAt - start).toFixed(2));
+        const secondDuration = Number((end - splitAt).toFixed(2));
+        const trimStart = Math.max(0, num(cue.trimStart, 0));
+        const first: MusicCue = { ...cue, duration: firstDuration };
+        const second: MusicCue = {
+          ...cue,
+          id: `cue_${Date.now()}`,
+          startTime: splitAt,
+          duration: secondDuration,
+          trimStart: Number((trimStart + firstDuration).toFixed(2)),
+          updatedAt: Date.now(),
+        };
+        pushHistory({
+          ...project,
+          musicCues: (project.musicCues || []).flatMap((candidate) =>
+            candidate.id === cue.id ? [first, second] : [candidate]
+          ),
+          updatedAt: Date.now(),
+        });
+        setSelectedCueId(second.id);
+        return;
+      }
+
+      // The single soundtrack bed becomes two cues when split, so each half
+      // keeps its own in-point instead of replaying the bed.
+      const bed = project.soundtrack;
+      if (!bed?.audioUrl) return;
+      const bedLane = bed.trackId || "a3";
+      if (isTrackLocked(tracks, bedLane)) {
+        alert(`Track ${bedLane.toUpperCase()} terkunci. Buka kunci track untuk memotong strip.`);
+        return;
+      }
+      const start = Math.max(0, num(bed.startTime, 0));
+      const end = start + Math.max(0.3, num(bed.duration, duration));
+      if (splitAt <= start + 0.05 || splitAt >= end - 0.05) {
+        alert("Letakkan playhead di dalam strip BGM yang dipilih (bukan di tepinya).");
+        return;
+      }
+      const firstDuration = Number((splitAt - start).toFixed(2));
+      const secondDuration = Number((end - splitAt).toFixed(2));
+      const trimStart = Math.max(0, num(bed.trimStart, 0));
+      const base = {
+        mood: bed.genreOrMood || "Musik",
+        prompt: bed.prompt || "Soundtrack",
+        audioUrl: bed.audioUrl,
+        status: "completed" as const,
+        source: "manual" as const,
+        volume: bed.volume,
+        trackId: bed.trackId,
+        fadeIn: bed.fadeIn,
+        fadeOut: bed.fadeOut,
+        updatedAt: Date.now(),
+      };
+      const stamp = Date.now();
+      const cues: MusicCue[] = [
+        { ...base, id: `cue_${stamp}_a`, startTime: start, duration: firstDuration, trimStart },
+        {
+          ...base,
+          id: `cue_${stamp}_b`,
+          startTime: splitAt,
+          duration: secondDuration,
+          trimStart: Number((trimStart + firstDuration).toFixed(2)),
+        },
+      ];
+      pushHistory({
+        ...project,
+        soundtrack: { ...bed, excludedFromRender: true },
+        musicCues: [...(project.musicCues || []), ...cues],
+        updatedAt: Date.now(),
+      });
+      setSelectedCueId(cues[1].id);
+      return;
+    }
+
+    // A shot owns at most one narration, so splitting a voice strip detaches it
+    // into two free clips on A1 instead of silently doing nothing.
+    if (selectedNarrationShotId) {
+      const shot = project.shots.find((s) => s.id === selectedNarrationShotId);
+      const range = clipRanges.find((r) => r.shot.id === selectedNarrationShotId);
+      if (!shot || !range) return;
+      if (v1Locked) {
+        alert("Track V1 terkunci. Buka kunci track untuk memotong narasi.");
+        return;
+      }
+      const start = range.start + num(shot.narrationStartOffset, 0);
+      const voiceDuration = Math.max(
+        0.1,
+        num(shot.narrationDuration, num(shot.ttsDuration, range.dur))
+      );
+      const end = start + voiceDuration;
+      if (splitAt <= start + 0.05 || splitAt >= end - 0.05) {
+        alert("Letakkan playhead di dalam strip narasi yang dipilih (bukan di tepinya).");
+        return;
+      }
+      const firstDuration = Number((splitAt - start).toFixed(2));
+      const secondDuration = Number((end - splitAt).toFixed(2));
+      const trimStart = num(shot.narrationTrimStart, shot.ttsTrimStart || 0);
+      const stamp = Date.now();
+      const baseClip = {
+        trackId: "a1",
+        title: (shot.narration || "Voiceover").slice(0, 40),
+        mediaUrl: shot.ttsAudioPath || "",
+        sourceDuration: num(shot.ttsDuration, voiceDuration),
+        gain: num(shot.narrationGain, 1),
+        fadeIn: Math.max(0, num(project.voiceover?.fadeIn, 0)),
+        fadeOut: Math.max(0, num(project.voiceover?.fadeOut, 0)),
+        enabled: true,
+      };
+      const clips: SfxClip[] = [
+        {
+          ...baseClip,
+          id: `sfx_${stamp}_a`,
+          startTime: Number(start.toFixed(2)),
+          duration: firstDuration,
+          trimStart,
+        },
+        {
+          ...baseClip,
+          id: `sfx_${stamp}_b`,
+          startTime: splitAt,
+          duration: secondDuration,
+          trimStart: Number((trimStart + firstDuration).toFixed(2)),
+        },
+      ];
+      pushHistory({
+        ...project,
+        shots: project.shots.map((s) =>
+          s.id === shot.id
+            ? {
+                ...s,
+                narration: "",
+                ttsAudioPath: undefined,
+                ttsDuration: undefined,
+                ttsTrimStart: 0,
+              }
+            : s
+        ),
+        sfxClips: [...(project.sfxClips || []), ...clips],
+        updatedAt: Date.now(),
+      });
+      setSelectedNarrationShotId(null);
+      setSelectedSfxId(clips[1].id);
+      return;
+    }
+
     if (!requireV1Unlocked("Track V1 terkunci. Buka kunci track untuk memotong klip.")) {
       return;
     }
 
-    if (!activeRangeUnderPlayhead) return;
-    const { shot, start } = activeRangeUnderPlayhead;
-    const split = splitShotTiming(shot, currentTime - start);
+    // Only the selected V1 shot is split. Splitting whatever happens to sit
+    // under the playhead is what made an unrelated strip get cut.
+    const range = clipRanges.find((candidate) => candidate.shot.id === selectedShotId);
+    if (!range || splitAt <= range.start + 0.05 || splitAt >= range.end - 0.05) {
+      alert("Pilih strip V1 dan letakkan playhead di dalam strip tersebut.");
+      return;
+    }
+    const split = splitShotTiming(range.shot, splitAt - range.start);
     if (!split) {
       alert("Posisi playhead terlalu dekat dengan batas klip atau sisa durasi sumber terlalu pendek.");
       return;
     }
 
-    const shotIndex = project.shots.findIndex((s) => s.id === shot.id);
+    const shotIndex = project.shots.findIndex((s) => s.id === range.shot.id);
     if (shotIndex === -1) return;
 
     const firstShot: ShotItem = { ...split.first };
-
     const secondShot: ShotItem = {
       ...split.second,
       id: `shot-${Date.now()}`,
       shotNumber: project.shots.length + 1,
-      visualPrompt: `${shot.visualPrompt} (Part 2)`,
+      visualPrompt: `${range.shot.visualPrompt} (Part 2)`,
     };
 
     const newShots = [...project.shots];
     newShots.splice(shotIndex, 1, firstShot, secondShot);
-
-    // Re-index shot numbers
     const reindexed = newShots.map((s, idx) => ({ ...s, shotNumber: idx + 1 }));
 
     pushHistory({
@@ -997,6 +1239,8 @@ export function StudioEditor({
     overlayId: string;
   } | null>(null);
   const [draggedOverlayId, setDraggedOverlayId] = useState<string | null>(null);
+  /** Lane under the pointer while a strip is dragged vertically. */
+  const [dragLaneTarget, setDragLaneTarget] = useState<string | null>(null);
 
   // V1 transitions: a draggable palette plus on-strip editing. `transitionPreview`
   // shows an uncommitted duration while a strip handle or slider is being dragged
@@ -1058,7 +1302,15 @@ export function StudioEditor({
         points.add(Number((r.start + offset + dur).toFixed(2)));
       }
     }
-    // A3 BGM strip.
+    // A3 BGM strips: automatic mood cues, or the single fallback bed. Hidden
+    // cues must not leave invisible snap targets on the ruler.
+    if (!soundtrackIsActive) {
+      for (const cue of project.musicCues || []) {
+        if (!cue.audioUrl || cue.excludedFromRender || cue.status === "failed") continue;
+        points.add(Number(num(cue.startTime, 0).toFixed(2)));
+        points.add(Number((num(cue.startTime, 0) + num(cue.duration, duration)).toFixed(2)));
+      }
+    }
     if (project.soundtrack?.audioUrl && !project.soundtrack?.excludedFromRender) {
       const bgmStart = num(project.soundtrack.startTime, 0);
       const bgmDur = num(project.soundtrack.duration, duration);
@@ -1066,12 +1318,18 @@ export function StudioEditor({
       points.add(Number((bgmStart + bgmDur).toFixed(2)));
     }
     return Array.from(points);
-  }, [currentTime, clipRanges, project.overlays, project.sfxClips, project.timelineMarkers, inPoint, outPoint, duration]);
+  }, [currentTime, clipRanges, project.overlays, project.sfxClips, project.musicCues, project.soundtrack, project.timelineMarkers, inPoint, outPoint, duration, soundtrackIsActive]);
 
   const [clipDragOffsetX, setClipDragOffsetX] = useState<number>(0);
   const [overlayDragPreview, setOverlayDragPreview] = useState<{
     id: string;
     startTime: number;
+  } | null>(null);
+  const [overlayTrimPreview, setOverlayTrimPreview] = useState<{
+    id: string;
+    startTime: number;
+    duration: number;
+    trimStart: number;
   } | null>(null);
   const [sfxDragPreview, setSfxDragPreview] = useState<{
     id: string;
@@ -1096,7 +1354,14 @@ export function StudioEditor({
     duration: number;
     trimStart: number;
   } | null>(null);
+  const [cueTrimPreview, setCueTrimPreview] = useState<{
+    id: string;
+    startTime: number;
+    duration: number;
+  } | null>(null);
   const [bgmSelected, setBgmSelected] = useState(false);
+  /** Selected music cue (auto-scored or split bed) for the BGM inspector. */
+  const [selectedCueId, setSelectedCueId] = useState<string | null>(null);
   const clipInspectorVisible =
     !selectedOverlayId && !selectedSfxId && !bgmSelected && !selectedNarrationShotId;
   const [sfxFadePreview, setSfxFadePreview] = useState<{
@@ -1353,27 +1618,41 @@ export function StudioEditor({
   };
 
   // Group / Ungroup: detach a shot's voiceover into a standalone SFX clip on A2.
-  const handleUngroupVoiceover = (shotId: string) => {
+  /**
+   * A narration strip is owned by its shot, so giving it lane freedom means
+   * turning it into a free audio clip on that lane (same model as A2 strips).
+   * That is what makes a voice strip movable and splittable.
+   */
+  const handleUngroupVoiceover = (
+    shotId: string,
+    lane: string = "a2",
+    startTimeOverride?: number
+  ) => {
     const shot = project.shots.find((s) => s.id === shotId);
-    if (!shot || !shot.narration?.trim()) return;
-    const shotStart = clipRanges.find((r) => r.shot.id === shotId)?.start || 0;
+    if (!shot || !(shot.narration?.trim() || shot.ttsAudioPath)) return;
+    const shotRange = clipRanges.find((r) => r.shot.id === shotId);
+    const shotStart = shotRange?.start || 0;
     const voiceDur = Math.max(
       0.05,
       Number.isFinite(shot.ttsDuration) && (shot.ttsDuration || 0) > 0
         ? Math.min(shot.durationSeconds || 4, (shot.ttsDuration || 0) - (shot.ttsTrimStart || 0))
         : shot.durationSeconds || 4
     );
+    const narrationDuration = Math.max(0.05, num(shot.narrationDuration, voiceDur));
     const newSfx: SfxClip = {
       id: `sfx_${Date.now()}`,
-      title: shot.narration.slice(0, 40) || "Voiceover",
+      trackId: lane === "a2" ? undefined : lane,
+      title: (shot.narration || "Voiceover").slice(0, 40),
       mediaUrl: shot.ttsAudioPath || "",
-      startTime: shotStart,
-      duration: voiceDur,
-      sourceDuration: shot.ttsDuration || voiceDur,
-      trimStart: shot.ttsTrimStart || 0,
-      gain: 1,
-      fadeIn: 0,
-      fadeOut: 0,
+      startTime: Number(
+        (startTimeOverride ?? shotStart + num(shot.narrationStartOffset, 0)).toFixed(2)
+      ),
+      duration: narrationDuration,
+      sourceDuration: num(shot.ttsDuration, voiceDur),
+      trimStart: num(shot.narrationTrimStart, shot.ttsTrimStart || 0),
+      gain: num(shot.narrationGain, 1),
+      fadeIn: Math.max(0, num(project.voiceover?.fadeIn, 0)),
+      fadeOut: Math.max(0, num(project.voiceover?.fadeOut, 0)),
       enabled: true,
     };
     const newShots = project.shots.map((s) =>
@@ -1388,6 +1667,7 @@ export function StudioEditor({
       updatedAt: Date.now(),
     });
     setSelectedSfxId(newSfx.id);
+    setSelectedNarrationShotId(null);
   };
 
   // Group / Ungroup: attach a selected SFX clip to the selected V1 shot as voiceover.
@@ -1514,15 +1794,44 @@ export function StudioEditor({
   };
 
   // V2 Overlay Horizontal Dragging with Magnetic Snapping
+  /**
+   * A strip can be dragged into another lane of the same kind (V2 ↔ extra video,
+   * T1 ↔ extra text, A2/A3 ↔ extra audio). The lane is read from the DOM under
+   * the pointer so trim handles and nested spans still report their lane.
+   */
+  const laneTargetFor = (
+    clientX: number,
+    clientY: number,
+    category: "video" | "text" | "audio",
+    currentLane: string,
+    /** Music beds may return to the A3 lane; free strips cannot live there. */
+    allowMusicLane = false
+  ): string | null => {
+    const el = document.elementFromPoint(clientX, clientY) as HTMLElement | null;
+    const laneEl = el?.closest?.("[data-track-lane]") as HTMLElement | null;
+    const laneId = laneEl?.getAttribute("data-track-lane");
+    if (!laneId || laneId === currentLane) return null;
+    // V1 holds the shot sequence and A1 is the per-shot narration lane; neither
+    // accepts strips from another lane.
+    if (laneId === "v1" || laneId === "a1") return null;
+    if (laneId === "a3" && !allowMusicLane) return null;
+    const lane = tracks.find((track) => track.id === laneId);
+    if (!lane || lane.type !== category || lane.isLocked) return null;
+    return laneId;
+  };
+
   const startOverlayDrag = (event: React.MouseEvent, overlayId: string, currentStartTime: number) => {
     if (event.button !== 0) return;
     const draggedOverlay = (project.overlays || []).find((o) => o.id === overlayId);
     // Captions belong to T1, media to V2, and optional lanes lock themselves.
     const overlayLane = draggedOverlay?.trackId || (draggedOverlay?.kind === "text" ? "t1" : "v2");
     if (isTrackLocked(tracks, overlayLane)) return;
+    const overlayCategory: "video" | "text" = draggedOverlay?.kind === "text" ? "text" : "video";
+    let lastLane = overlayLane;
     event.stopPropagation();
 
     const startX = event.clientX;
+    const startY = event.clientY;
     const startScrollLeft = timelineScrollRef.current?.scrollLeft || 0;
     let isDragging = false;
     let lastStartTime = currentStartTime;
@@ -1534,7 +1843,9 @@ export function StudioEditor({
       const deltaX =
         moveEv.clientX - startX +
         ((timelineScrollRef.current?.scrollLeft || 0) - startScrollLeft);
-      if (!isDragging && Math.abs(deltaX) > 4) {
+      // A vertical move alone must start the drag too: dropping a strip on
+      // another lane is a mostly-vertical gesture.
+      if (!isDragging && (Math.abs(deltaX) > 4 || Math.abs(moveEv.clientY - startY) > 4)) {
         isDragging = true;
         setDraggedOverlayId(overlayId);
       }
@@ -1574,6 +1885,9 @@ export function StudioEditor({
         }
 
         lastStartTime = candidateTime;
+        const laneId = laneTargetFor(moveEv.clientX, moveEv.clientY, overlayCategory, lastLane);
+        if (laneId) lastLane = laneId;
+        setDragLaneTarget(lastLane !== overlayLane ? lastLane : null);
         // Live preview of the strip position while dragging.
         setOverlayDragPreview({ id: overlayId, startTime: candidateTime });
       }
@@ -1586,12 +1900,107 @@ export function StudioEditor({
         const curOverlays = project.overlays || [];
         pushHistory({
           ...project,
-          overlays: curOverlays.map((o) => (o.id === overlayId ? { ...o, startTime: lastStartTime } : o)),
+          overlays: curOverlays.map((o) =>
+            o.id === overlayId
+              ? { ...o, startTime: lastStartTime, ...(lastLane !== overlayLane ? { trackId: lastLane } : {}) }
+              : o
+          ),
           updatedAt: Date.now(),
         });
       }
       setDraggedOverlayId(null);
       setOverlayDragPreview(null);
+      setDragLaneTarget(null);
+      setSnapIndicator(null);
+    };
+
+    window.addEventListener("mousemove", handleMouseMove);
+    window.addEventListener("mouseup", handleMouseUp);
+  };
+
+  // Trim handles for V2/T1 strips: text duration is free, video is clamped to
+  // the remaining source, and images can be held for any duration.
+  const startOverlayTrimDrag = (
+    event: React.MouseEvent,
+    overlayId: string,
+    edge: "left" | "right"
+  ) => {
+    if (event.button !== 0) return;
+    const target = overlays.find((o) => o.id === overlayId);
+    if (!target) return;
+    const lane = target.trackId || (target.kind === "text" ? "t1" : "v2");
+    if (isTrackLocked(tracks, lane)) return;
+    event.stopPropagation();
+    event.preventDefault();
+    const startX = event.clientX;
+    const startScrollLeft = timelineScrollRef.current?.scrollLeft || 0;
+    const baseStart = Math.max(0, num(target.startTime, 0));
+    const baseDuration = Math.max(0.3, num(target.duration, 3));
+    const baseTrim = Math.max(0, num(target.trimStart, 0));
+    const sourceDuration = Math.max(0.3, num(target.sourceDuration, baseDuration));
+    let isDragging = false;
+    let last = { startTime: baseStart, duration: baseDuration, trimStart: baseTrim };
+
+    const handleMouseMove = (moveEv: MouseEvent) => {
+      maybeAutoScroll(moveEv.clientX);
+      const deltaX =
+        moveEv.clientX - startX + ((timelineScrollRef.current?.scrollLeft || 0) - startScrollLeft);
+      if (!isDragging && Math.abs(deltaX) > 4) isDragging = true;
+      if (!isDragging) return;
+      const deltaSec = deltaX / Math.max(1, pxPerSec);
+
+      if (edge === "left") {
+        const minDelta = target.kind === "video" ? -baseTrim : -baseStart;
+        const actual = Math.max(minDelta, Math.min(baseDuration - 0.3, deltaSec));
+        last = {
+          startTime: Number((baseStart + actual).toFixed(2)),
+          duration: Number((baseDuration - actual).toFixed(2)),
+          trimStart:
+            target.kind === "video" ? Number((baseTrim + actual).toFixed(2)) : baseTrim,
+        };
+      } else {
+        const maxDuration =
+          target.kind === "video" ? Math.max(0.3, sourceDuration - baseTrim) : Number.POSITIVE_INFINITY;
+        last = {
+          startTime: baseStart,
+          duration: Number(Math.max(0.3, Math.min(maxDuration, baseDuration + deltaSec)).toFixed(2)),
+          trimStart: baseTrim,
+        };
+      }
+      setOverlayTrimPreview({ id: overlayId, ...last });
+      if (shouldSnap()) {
+        const snapThresholdSec = 8 / Math.max(1, pxPerSec);
+        const edgeTime = edge === "left" ? last.startTime : last.startTime + last.duration;
+        if (Math.abs(edgeTime - currentTime) <= snapThresholdSec) {
+          setSnapIndicator({ x: currentTime * pxPerSec, label: `Snap Playhead: ${formatTime(currentTime)}` });
+        } else {
+          setSnapIndicator(null);
+        }
+      } else {
+        setSnapIndicator(null);
+      }
+    };
+
+    const handleMouseUp = () => {
+      window.removeEventListener("mousemove", handleMouseMove);
+      window.removeEventListener("mouseup", handleMouseUp);
+      if (isDragging) {
+        pushHistory({
+          ...project,
+          overlays: (project.overlays || []).map((overlay) =>
+            overlay.id === overlayId
+              ? {
+                  ...overlay,
+                  startTime: last.startTime,
+                  duration: last.duration,
+                  trimStart: last.trimStart,
+                }
+              : overlay
+          ),
+          updatedAt: Date.now(),
+        });
+      }
+      setOverlayTrimPreview(null);
       setSnapIndicator(null);
     };
 
@@ -1725,8 +2134,21 @@ export function StudioEditor({
   // ---------------------------------------------------------------------------
   const overlays = project.overlays || [];
   const sfxClips = project.sfxClips || [];
+  const musicCues = soundtrackIsActive
+    ? []
+    : (project.musicCues || []).filter(
+        (cue) =>
+          Boolean(cue.audioUrl) &&
+          cue.status !== "failed" &&
+          !cue.excludedFromRender &&
+          project.soundtrack?.excludedFromRender !== true
+      );
   const selectedOverlay = overlays.find((o) => o.id === selectedOverlayId) || null;
   const selectedSfx = sfxClips.find((s) => s.id === selectedSfxId) || null;
+  /** Audio lanes a strip can be moved to (base lanes + added audio tracks). */
+  const audioLaneOptions = tracks
+    .filter((track) => track.type === "audio")
+    .map((track) => ({ id: track.id, name: track.name }));
 
   const updateOverlay = (id: string, patch: Partial<OverlayClip>) => {
     pushHistory({ ...project, overlays: overlays.map((o) => (o.id === id ? { ...o, ...patch } : o)) });
@@ -1804,12 +2226,15 @@ export function StudioEditor({
   const startSfxDrag = (event: React.MouseEvent, sfxId: string, currentStartTime: number) => {
     if (event.button !== 0) return;
     const target = (project.sfxClips || []).find((s) => s.id === sfxId);
-    if (isTrackLocked(tracks, target?.trackId || "a2")) return;
+    const sfxLane = target?.trackId || "a2";
+    if (isTrackLocked(tracks, sfxLane)) return;
     event.stopPropagation();
     const startX = event.clientX;
+    const startY = event.clientY;
     const startScrollLeft = timelineScrollRef.current?.scrollLeft || 0;
     let isDragging = false;
     let lastStartTime = currentStartTime;
+    let lastLane = sfxLane;
     const sfxDuration = target?.duration || 1;
 
     const handleMouseMove = (moveEv: MouseEvent) => {
@@ -1817,7 +2242,7 @@ export function StudioEditor({
       const deltaX =
         moveEv.clientX - startX +
         ((timelineScrollRef.current?.scrollLeft || 0) - startScrollLeft);
-      if (!isDragging && Math.abs(deltaX) > 4) {
+      if (!isDragging && (Math.abs(deltaX) > 4 || Math.abs(moveEv.clientY - startY) > 4)) {
         isDragging = true;
         setDraggedOverlayId(null);
       }
@@ -1852,6 +2277,9 @@ export function StudioEditor({
         }
 
         lastStartTime = candidateTime;
+        const laneId = laneTargetFor(moveEv.clientX, moveEv.clientY, "audio", lastLane);
+        if (laneId) lastLane = laneId;
+        setDragLaneTarget(lastLane !== sfxLane ? lastLane : null);
         setSfxDragPreview({ id: sfxId, startTime: candidateTime });
       }
     };
@@ -1862,11 +2290,16 @@ export function StudioEditor({
         const cur = project.sfxClips || [];
         pushHistory({
           ...project,
-          sfxClips: cur.map((s) => (s.id === sfxId ? { ...s, startTime: lastStartTime } : s)),
+          sfxClips: cur.map((s) =>
+            s.id === sfxId
+              ? { ...s, startTime: lastStartTime, ...(lastLane !== sfxLane ? { trackId: lastLane } : {}) }
+              : s
+          ),
           updatedAt: Date.now(),
         });
       }
       setSfxDragPreview(null);
+      setDragLaneTarget(null);
       setSnapIndicator(null);
     };
     window.addEventListener("mousemove", handleMouseMove);
@@ -1967,15 +2400,19 @@ export function StudioEditor({
     if (v1Locked) return;
     event.stopPropagation();
     const startX = event.clientX;
+    const startY = event.clientY;
     const startScrollLeft = timelineScrollRef.current?.scrollLeft || 0;
     let isDragging = false;
     const currentOffset = num(shot.narrationStartOffset, 0);
     const a1Duration = num(shot.narrationDuration, num(shot.ttsDuration, num(shot.durationSeconds, 1)));
     let lastOffset = currentOffset;
+    // Dropping the strip on another audio lane detaches it from the shot so it
+    // can live (and be split) on that lane as a normal voice clip.
+    let lastLane = "a1";
     const handleMouseMove = (moveEv: MouseEvent) => {
       maybeAutoScroll(moveEv.clientX);
       const deltaX = moveEv.clientX - startX + ((timelineScrollRef.current?.scrollLeft || 0) - startScrollLeft);
-      if (!isDragging && Math.abs(deltaX) > 4) isDragging = true;
+      if (!isDragging && (Math.abs(deltaX) > 4 || Math.abs(moveEv.clientY - startY) > 4)) isDragging = true;
       if (!isDragging) return;
       const deltaSec = deltaX / Math.max(1, pxPerSec);
       let candidateStart = Math.max(0, shotStart + currentOffset + deltaSec);
@@ -2007,18 +2444,26 @@ export function StudioEditor({
       }
 
       lastOffset = Number((candidateStart - shotStart).toFixed(2));
+      const laneId = laneTargetFor(moveEv.clientX, moveEv.clientY, "audio", lastLane);
+      if (laneId) lastLane = laneId;
+      setDragLaneTarget(lastLane !== "a1" ? lastLane : null);
       setA1DragPreview({ shotId: shot.id, offset: lastOffset });
     };
     const handleMouseUp = () => {
       window.removeEventListener("mousemove", handleMouseMove);
       window.removeEventListener("mouseup", handleMouseUp);
       if (isDragging) {
-        const updated = project.shots.map((s) =>
-          s.id === shot.id ? { ...s, narrationStartOffset: lastOffset } : s
-        );
-        pushHistory({ ...project, shots: updated, updatedAt: Date.now() });
+        if (lastLane !== "a1") {
+          handleUngroupVoiceover(shot.id, lastLane, shotStart + lastOffset);
+        } else {
+          const updated = project.shots.map((s) =>
+            s.id === shot.id ? { ...s, narrationStartOffset: lastOffset } : s
+          );
+          pushHistory({ ...project, shots: updated, updatedAt: Date.now() });
+        }
       }
       setA1DragPreview(null);
+      setDragLaneTarget(null);
       setSnapIndicator(null);
     };
     window.addEventListener("mousemove", handleMouseMove);
@@ -2094,18 +2539,21 @@ export function StudioEditor({
   // Drag/trim BGM (A3) independently.
   const startBgmDrag = (event: React.MouseEvent) => {
     if (event.button !== 0) return;
-    if (isTrackLocked(tracks, "a3")) return;
+    const bgmLane = project.soundtrack?.trackId || "a3";
+    if (isTrackLocked(tracks, bgmLane)) return;
     event.stopPropagation();
     const startX = event.clientX;
+    const startY = event.clientY;
     const startScrollLeft = timelineScrollRef.current?.scrollLeft || 0;
     let isDragging = false;
     const currentStart = num(project.soundtrack?.startTime, 0);
     const bgmDuration = num(project.soundtrack?.duration, duration);
     let lastStart = currentStart;
+    let lastLane = bgmLane;
     const handleMouseMove = (moveEv: MouseEvent) => {
       maybeAutoScroll(moveEv.clientX);
       const deltaX = moveEv.clientX - startX + ((timelineScrollRef.current?.scrollLeft || 0) - startScrollLeft);
-      if (!isDragging && Math.abs(deltaX) > 4) isDragging = true;
+      if (!isDragging && (Math.abs(deltaX) > 4 || Math.abs(moveEv.clientY - startY) > 4)) isDragging = true;
       if (!isDragging) return;
       const deltaSec = deltaX / Math.max(1, pxPerSec);
       let candidateStart = Math.max(0, currentStart + deltaSec);
@@ -2137,6 +2585,9 @@ export function StudioEditor({
       }
 
       lastStart = Number(candidateStart.toFixed(2));
+      const laneId = laneTargetFor(moveEv.clientX, moveEv.clientY, "audio", lastLane, true);
+      if (laneId) lastLane = laneId;
+      setDragLaneTarget(lastLane !== bgmLane ? lastLane : null);
       setBgmDragPreview(lastStart);
     };
     const handleMouseUp = () => {
@@ -2145,11 +2596,164 @@ export function StudioEditor({
       if (isDragging) {
         pushHistory({
           ...project,
-          soundtrack: { ...project.soundtrack, startTime: lastStart },
+          soundtrack: {
+            ...project.soundtrack,
+            startTime: lastStart,
+            trackId: lastLane === "a3" ? undefined : lastLane,
+          },
           updatedAt: Date.now(),
         });
       }
       setBgmDragPreview(null);
+      setDragLaneTarget(null);
+      setSnapIndicator(null);
+    };
+    window.addEventListener("mousemove", handleMouseMove);
+    window.addEventListener("mouseup", handleMouseUp);
+  };
+
+  /** Moves a music cue in time and, when dropped on another audio lane, across
+   *  lanes as well, so an added BGM track can host it. */
+  const startCueDrag = (event: React.MouseEvent, cue: MusicCue) => {
+    if (event.button !== 0) return;
+    const cueLane = cue.trackId || "a3";
+    if (isTrackLocked(tracks, cueLane)) return;
+    event.stopPropagation();
+    const startX = event.clientX;
+    const startY = event.clientY;
+    const startScrollLeft = timelineScrollRef.current?.scrollLeft || 0;
+    const baseStart = Math.max(0, num(cue.startTime, 0));
+    const cueDuration = Math.max(0.3, num(cue.duration, duration));
+    let isDragging = false;
+    let lastStart = baseStart;
+    let lastLane = cueLane;
+
+    const handleMouseMove = (moveEv: MouseEvent) => {
+      maybeAutoScroll(moveEv.clientX);
+      const deltaX =
+        moveEv.clientX - startX + ((timelineScrollRef.current?.scrollLeft || 0) - startScrollLeft);
+      if (!isDragging && (Math.abs(deltaX) > 4 || Math.abs(moveEv.clientY - startY) > 4)) isDragging = true;
+      if (!isDragging) return;
+      let candidateStart = Math.max(0, baseStart + deltaX / Math.max(1, pxPerSec));
+      candidateStart = Math.round(candidateStart * 20) / 20;
+
+      if (shouldSnap()) {
+        const snapThresholdSec = 8 / Math.max(1, pxPerSec);
+        let snapHit: number | null = null;
+        for (const pt of getSnapPoints()) {
+          if (Math.abs(candidateStart - pt) <= snapThresholdSec) {
+            candidateStart = pt;
+            snapHit = pt;
+            break;
+          }
+          if (Math.abs(candidateStart + cueDuration - pt) <= snapThresholdSec) {
+            candidateStart = Math.max(0, Number((pt - cueDuration).toFixed(2)));
+            snapHit = pt;
+            break;
+          }
+        }
+        setSnapIndicator(
+          snapHit !== null ? { x: snapHit * pxPerSec, label: `Snap: ${formatTime(snapHit)}` } : null
+        );
+      } else {
+        setSnapIndicator(null);
+      }
+
+      lastStart = Number(candidateStart.toFixed(2));
+      const laneId = laneTargetFor(moveEv.clientX, moveEv.clientY, "audio", lastLane, true);
+      if (laneId) lastLane = laneId;
+      setDragLaneTarget(lastLane !== cueLane ? lastLane : null);
+      setCueTrimPreview({ id: cue.id, startTime: lastStart, duration: cueDuration });
+    };
+
+    const handleMouseUp = () => {
+      window.removeEventListener("mousemove", handleMouseMove);
+      window.removeEventListener("mouseup", handleMouseUp);
+      if (isDragging) {
+        pushHistory({
+          ...project,
+          musicCues: (project.musicCues || []).map((candidate) =>
+            candidate.id === cue.id
+              ? {
+                  ...candidate,
+                  startTime: lastStart,
+                  trackId: lastLane === "a3" ? undefined : lastLane,
+                }
+              : candidate
+          ),
+          updatedAt: Date.now(),
+        });
+      }
+      setCueTrimPreview(null);
+      setDragLaneTarget(null);
+      setSnapIndicator(null);
+    };
+
+    window.addEventListener("mousemove", handleMouseMove);
+    window.addEventListener("mouseup", handleMouseUp);
+  };
+
+  // Mood cues need the same trim affordance as the single soundtrack bed;
+  // without handles a long auto-scored strip could not be shortened at all.
+  const startCueTrimDrag = (event: React.MouseEvent, cue: MusicCue, edge: "left" | "right") => {
+    if (event.button !== 0) return;
+    if (isTrackLocked(tracks, cue.trackId || "a3")) return;
+    event.stopPropagation();
+    event.preventDefault();
+    const startX = event.clientX;
+    const startScrollLeft = timelineScrollRef.current?.scrollLeft || 0;
+    const baseStart = Math.max(0, num(cue.startTime, 0));
+    const baseDuration = Math.max(0.3, num(cue.duration, duration));
+    let isDragging = false;
+    let last = { startTime: baseStart, duration: baseDuration };
+
+    const handleMouseMove = (moveEv: MouseEvent) => {
+      maybeAutoScroll(moveEv.clientX);
+      const deltaX =
+        moveEv.clientX - startX + ((timelineScrollRef.current?.scrollLeft || 0) - startScrollLeft);
+      if (!isDragging && Math.abs(deltaX) > 4) isDragging = true;
+      if (!isDragging) return;
+      const deltaSec = deltaX / Math.max(1, pxPerSec);
+      if (edge === "left") {
+        const newStart = Math.max(0, baseStart + deltaSec);
+        last = {
+          startTime: Number(newStart.toFixed(2)),
+          duration: Number(Math.max(0.3, baseDuration - (newStart - baseStart)).toFixed(2)),
+        };
+      } else {
+        last = {
+          startTime: baseStart,
+          duration: Number(Math.max(0.3, baseDuration + deltaSec).toFixed(2)),
+        };
+      }
+      setCueTrimPreview({ id: cue.id, ...last });
+      if (shouldSnap()) {
+        const snapThresholdSec = 8 / Math.max(1, pxPerSec);
+        const edgeTime = edge === "left" ? last.startTime : last.startTime + last.duration;
+        if (Math.abs(edgeTime - currentTime) <= snapThresholdSec) {
+          setSnapIndicator({ x: currentTime * pxPerSec, label: `Snap Playhead: ${formatTime(currentTime)}` });
+        } else {
+          setSnapIndicator(null);
+        }
+      } else {
+        setSnapIndicator(null);
+      }
+    };
+    const handleMouseUp = () => {
+      window.removeEventListener("mousemove", handleMouseMove);
+      window.removeEventListener("mouseup", handleMouseUp);
+      if (isDragging) {
+        pushHistory({
+          ...project,
+          musicCues: (project.musicCues || []).map((candidate) =>
+            candidate.id === cue.id
+              ? { ...candidate, startTime: last.startTime, duration: last.duration }
+              : candidate
+          ),
+          updatedAt: Date.now(),
+        });
+      }
+      setCueTrimPreview(null);
       setSnapIndicator(null);
     };
     window.addEventListener("mousemove", handleMouseMove);
@@ -2627,6 +3231,7 @@ export function StudioEditor({
           audioUrl: asset.filePath,
           assetId: asset.id,
           status: "completed",
+          updatedAt: Date.now(),
           volume: project.soundtrack?.volume ?? 0.35,
           excludedFromRender: false,
         },
@@ -2754,7 +3359,8 @@ export function StudioEditor({
                   composition={composition}
                   currentTime={currentTime}
                   isPlaying={isPlaying}
-                  muted={isMuted || Boolean(tracks.find((t) => t.id === "v1")?.isMuted)}
+                  muted={isMuted}
+                  v1Muted={Boolean(tracks.find((t) => t.id === "v1")?.isMuted)}
                   volume={volume}
                   onTimeUpdate={setCurrentTime}
                   onEnded={() => setIsPlaying(false)}
@@ -3068,6 +3674,27 @@ export function StudioEditor({
                       </div>
                     </div>
 
+                    <div>
+                      <div className="text-[11px] text-text-muted">Track / Lane</div>
+                      <select
+                        value="a1"
+                        onChange={(e) => {
+                          if (e.target.value !== "a1") handleUngroupVoiceover(shot.id, e.target.value);
+                        }}
+                        className="w-full h-7 px-1.5 rounded bg-[#0E1015] border border-[#2A3040] text-[11px] text-emerald-300"
+                        title="Pilih lane lain untuk memindahkan narasi menjadi klip voice bebas di lane itu"
+                      >
+                        <option value="a1">A1 • Voiceover (default)</option>
+                        {audioLaneOptions
+                          .filter((lane) => !["a1", "a2", "a3"].includes(lane.id))
+                          .map((lane) => (
+                            <option key={lane.id} value={lane.id}>
+                              {lane.name}
+                            </option>
+                          ))}
+                      </select>
+                    </div>
+
                     <div className="text-[11px] text-text-muted">Teks Narasi</div>
                     <textarea
                       value={shot.narration || ""}
@@ -3155,7 +3782,7 @@ export function StudioEditor({
               })()}
 
               {/* A3 BGM inspector */}
-              {bgmSelected && project.soundtrack?.audioUrl && (
+              {bgmSelected && soundtrackIsActive && project.soundtrack?.audioUrl && (
                 <div className="p-3 bg-[#181C26] rounded-xl border border-purple-500/30 space-y-2.5 text-xs">
                   <div className="flex items-center justify-between">
                     <span className="font-semibold text-purple-300 truncate">
@@ -3177,6 +3804,28 @@ export function StudioEditor({
                       {project.soundtrack.excludedFromRender ? <EyeOff size={12} /> : <Eye size={12} />}
                       <span>{project.soundtrack.excludedFromRender ? "Nonaktif" : "Aktif"}</span>
                     </button>
+                  </div>
+                  <div>
+                    <div className="text-[11px] text-text-muted">Track / Lane</div>
+                    <select
+                      value={project.soundtrack.trackId || "a3"}
+                      onChange={(e) =>
+                        pushHistory({
+                          ...project,
+                          soundtrack: {
+                            ...project.soundtrack,
+                            trackId: e.target.value === "a3" ? undefined : e.target.value,
+                          },
+                        })
+                      }
+                      className="w-full h-7 px-1.5 rounded bg-[#0E1015] border border-[#2A3040] text-[11px] text-purple-300"
+                    >
+                      {audioLaneOptions.map((lane) => (
+                        <option key={lane.id} value={lane.id}>
+                          {lane.name}
+                        </option>
+                      ))}
+                    </select>
                   </div>
                   <div className="text-[11px] text-text-muted">Volume ({(project.soundtrack.volume * 100).toFixed(0)}%)</div>
                   <input
@@ -3292,6 +3941,134 @@ export function StudioEditor({
                   </button>
                 </div>
               )}
+
+              {/* Music cue inspector: lane, trim, fades and split for cues that
+                  were auto-scored or produced by splitting the bed. */}
+              {bgmSelected && selectedCueId && (() => {
+                const cue = (project.musicCues || []).find((candidate) => candidate.id === selectedCueId);
+                if (!cue) return null;
+                const patchCue = (patch: Partial<MusicCue>) =>
+                  pushHistory({
+                    ...project,
+                    musicCues: (project.musicCues || []).map((candidate) =>
+                      candidate.id === cue.id ? { ...candidate, ...patch, updatedAt: Date.now() } : candidate
+                    ),
+                    updatedAt: Date.now(),
+                  });
+                const deleteCue = () => {
+                  pushHistory({
+                    ...project,
+                    musicCues: (project.musicCues || []).filter((candidate) => candidate.id !== cue.id),
+                    updatedAt: Date.now(),
+                  });
+                  setSelectedCueId(null);
+                  setBgmSelected(false);
+                };
+                return (
+                  <div className="p-3 bg-[#181C26] rounded-xl border border-purple-500/30 space-y-2.5 text-xs">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold text-purple-300 truncate">Musik • {cue.mood}</span>
+                      <button onClick={deleteCue} className="text-danger text-[11px] hover:underline">
+                        Hapus
+                      </button>
+                    </div>
+                    <div>
+                      <div className="text-[11px] text-text-muted">Track / Lane</div>
+                      <select
+                        value={cue.trackId || "a3"}
+                        onChange={(e) =>
+                          patchCue({ trackId: e.target.value === "a3" ? undefined : e.target.value })
+                        }
+                        className="w-full h-7 px-1.5 rounded bg-[#0E1015] border border-[#2A3040] text-[11px] text-purple-300"
+                      >
+                        {audioLaneOptions.map((lane) => (
+                          <option key={lane.id} value={lane.id}>
+                            {lane.name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <div className="text-[11px] text-text-muted">Mulai (s)</div>
+                        <input
+                          type="number"
+                          step={0.1}
+                          min={0}
+                          value={num(cue.startTime, 0)}
+                          onChange={(e) => patchCue({ startTime: Math.max(0, Number(e.target.value)) })}
+                          className="w-full h-7 px-2 rounded bg-[#0E1015] border border-[#2A3040] font-mono text-[11px] text-purple-300"
+                        />
+                      </div>
+                      <div>
+                        <div className="text-[11px] text-text-muted">Durasi (s)</div>
+                        <input
+                          type="number"
+                          step={0.1}
+                          min={0.3}
+                          value={num(cue.duration, duration)}
+                          onChange={(e) => patchCue({ duration: Math.max(0.3, Number(e.target.value)) })}
+                          className="w-full h-7 px-2 rounded bg-[#0E1015] border border-[#2A3040] font-mono text-[11px] text-purple-300"
+                        />
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-3 gap-2">
+                      <div>
+                        <div className="text-[11px] text-text-muted">Trim (s)</div>
+                        <input
+                          type="number"
+                          step={0.1}
+                          min={0}
+                          value={num(cue.trimStart, 0)}
+                          onChange={(e) => patchCue({ trimStart: Math.max(0, Number(e.target.value)) })}
+                          className="w-full h-7 px-2 rounded bg-[#0E1015] border border-[#2A3040] font-mono text-[11px] text-purple-300"
+                        />
+                      </div>
+                      <div>
+                        <div className="text-[11px] text-text-muted">Fade In (s)</div>
+                        <input
+                          type="number"
+                          step={0.05}
+                          min={0}
+                          value={num(cue.fadeIn, 0)}
+                          onChange={(e) => patchCue({ fadeIn: Math.max(0, Number(e.target.value)) })}
+                          className="w-full h-7 px-2 rounded bg-[#0E1015] border border-[#2A3040] font-mono text-[11px] text-purple-300"
+                        />
+                      </div>
+                      <div>
+                        <div className="text-[11px] text-text-muted">Fade Out (s)</div>
+                        <input
+                          type="number"
+                          step={0.05}
+                          min={0}
+                          value={num(cue.fadeOut, 0)}
+                          onChange={(e) => patchCue({ fadeOut: Math.max(0, Number(e.target.value)) })}
+                          className="w-full h-7 px-2 rounded bg-[#0E1015] border border-[#2A3040] font-mono text-[11px] text-purple-300"
+                        />
+                      </div>
+                    </div>
+                    <div className="text-[11px] text-text-muted">
+                      Volume ({((num(cue.volume, 0.35)) * 100).toFixed(0)}%)
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={1}
+                      step={0.01}
+                      value={num(cue.volume, 0.35)}
+                      onChange={(e) => patchCue({ volume: Number(e.target.value) })}
+                      className="w-full accent-purple-400 cursor-pointer"
+                    />
+                    <button
+                      onClick={handleSplitAtPlayhead}
+                      className="w-full h-7 rounded border border-purple-500/40 bg-purple-500/10 text-[11px] text-purple-300 hover:bg-purple-500/20"
+                      title="Split cue ini pada playhead (S)"
+                    >
+                      Split di Playhead
+                    </button>
+                  </div>
+                );
+              })()}
 
               {/* V2 overlay inspector */}
               {selectedOverlay && (
@@ -3485,10 +4262,37 @@ export function StudioEditor({
                       Hapus
                     </button>
                   </div>
+                  <div>
+                    <div className="text-[11px] text-text-muted">Track / Lane</div>
+                    <select
+                      value={selectedSfx.trackId || "a2"}
+                      onChange={(e) =>
+                        updateSfx(selectedSfx.id, {
+                          trackId: e.target.value === "a2" ? undefined : e.target.value,
+                        })
+                      }
+                      className="w-full h-7 px-1.5 rounded bg-[#0E1015] border border-[#2A3040] text-[11px] text-amber-300"
+                    >
+                      {audioLaneOptions
+                        .filter((lane) => lane.id !== "a3")
+                        .map((lane) => (
+                          <option key={lane.id} value={lane.id}>
+                            {lane.name}
+                          </option>
+                        ))}
+                    </select>
+                  </div>
                   <div className="text-[11px] text-text-muted">Gain ({(selectedSfx.gain * 100).toFixed(0)}%)</div>
                   <input type="range" min={0} max={2} step={0.01} value={selectedSfx.gain}
                     onChange={(e) => updateSfx(selectedSfx.id, { gain: Number(e.target.value) })}
                     className="w-full accent-amber-400 cursor-pointer" />
+                  <button
+                    onClick={handleSplitAtPlayhead}
+                    className="w-full h-7 rounded border border-amber-500/40 bg-amber-500/10 text-[11px] text-amber-300 hover:bg-amber-500/20"
+                    title="Split strip audio ini pada playhead (S)"
+                  >
+                    Split di Playhead
+                  </button>
                   <div className="grid grid-cols-2 gap-2">
                     <div>
                       <div className="text-[11px] text-text-muted">Mulai (s)</div>
@@ -3719,13 +4523,13 @@ export function StudioEditor({
           style={{ height: `${timelineHeight}px` }}
         >
           {/* Timeline Action Toolbar */}
-          <div className="h-9 px-4 border-b border-[#202530] bg-[#141720] flex items-center justify-between z-10">
+          <div className="min-h-9 px-4 py-1.5 border-b border-[#202530] bg-[#141720] flex flex-wrap items-center justify-between gap-2 z-10">
             {/* Edit Tools */}
-            <div className="flex items-center gap-2 min-w-0 overflow-x-auto">
+            <div className="flex flex-wrap items-center gap-2 min-w-0">
               <button
                 onClick={handleSplitAtPlayhead}
                 title="Split Klip pada Playhead (Tombol S)"
-                className="px-2.5 py-1 rounded bg-surface hover:bg-[#D4AF37]/20 border border-border hover:border-[#D4AF37] text-text-primary text-xs flex items-center gap-1.5 transition-colors cursor-pointer"
+                className="px-2.5 py-1 rounded bg-surface hover:bg-[#D4AF37]/20 border border-border hover:border-[#D4AF37] text-text-primary text-xs flex items-center gap-1.5 transition-colors cursor-pointer shrink-0 whitespace-nowrap"
               >
                 <Scissors size={13} className="text-[#D4AF37]" />
                 <span className="font-medium">Split (S)</span>
@@ -3734,7 +4538,7 @@ export function StudioEditor({
               <button
                 onClick={handleDuplicateClip}
                 title="Duplikat Klip Terpilih"
-                className="px-2.5 py-1 rounded bg-surface hover:bg-[#D4AF37]/20 border border-border hover:border-[#D4AF37] text-text-primary text-xs flex items-center gap-1.5 transition-colors cursor-pointer"
+                className="px-2.5 py-1 rounded bg-surface hover:bg-[#D4AF37]/20 border border-border hover:border-[#D4AF37] text-text-primary text-xs flex items-center gap-1.5 transition-colors cursor-pointer shrink-0 whitespace-nowrap"
               >
                 <Copy size={13} className="text-[#D4AF37]" />
                 <span className="font-medium">Duplicate</span>
@@ -3743,7 +4547,7 @@ export function StudioEditor({
               <button
                 onClick={handleDeleteSelectedShot}
                 title="Hapus semua strip terpilih (Delete / Backspace)"
-                className="px-2.5 py-1 rounded bg-surface hover:bg-danger/20 border border-border hover:border-danger text-text-muted hover:text-danger text-xs flex items-center gap-1.5 transition-colors cursor-pointer"
+                className="px-2.5 py-1 rounded bg-surface hover:bg-danger/20 border border-border hover:border-danger text-text-muted hover:text-danger text-xs flex items-center gap-1.5 transition-colors cursor-pointer shrink-0 whitespace-nowrap"
               >
                 <Trash2 size={13} />
                 <span>Delete</span>
@@ -3752,7 +4556,7 @@ export function StudioEditor({
               <button
                 onClick={selectAllShots}
                 title="Seleksi semua strip pada track V1 (Ctrl+A)"
-                className="px-2.5 py-1 rounded bg-surface hover:bg-[#D4AF37]/20 border border-border hover:border-[#D4AF37] text-text-primary text-xs flex items-center gap-1.5 transition-colors cursor-pointer"
+                className="px-2.5 py-1 rounded bg-surface hover:bg-[#D4AF37]/20 border border-border hover:border-[#D4AF37] text-text-primary text-xs flex items-center gap-1.5 transition-colors cursor-pointer shrink-0 whitespace-nowrap"
               >
                 <span className="font-medium">Pilih Semua</span>
                 <span className="text-[10px] font-mono text-text-muted">
@@ -3766,7 +4570,7 @@ export function StudioEditor({
                 onClick={() => selectedShotId && handleMoveClip(selectedShotId, "left")}
                 disabled={!selectedShotId}
                 title="Pindah Urutan Klip ke Kiri"
-                className="px-2 py-1 rounded bg-surface hover:bg-[#D4AF37]/20 border border-border hover:border-[#D4AF37] text-text-primary text-xs flex items-center gap-1 transition-colors disabled:opacity-40 cursor-pointer"
+                className="px-2 py-1 rounded bg-surface hover:bg-[#D4AF37]/20 border border-border hover:border-[#D4AF37] text-text-primary text-xs flex items-center gap-1 transition-colors disabled:opacity-40 cursor-pointer shrink-0 whitespace-nowrap"
               >
                 <ChevronLeft size={13} className="text-[#D4AF37]" />
                 <span className="font-medium text-[11px]">Geser Kiri</span>
@@ -3776,7 +4580,7 @@ export function StudioEditor({
                 onClick={() => selectedShotId && handleMoveClip(selectedShotId, "right")}
                 disabled={!selectedShotId}
                 title="Pindah Urutan Klip ke Kanan"
-                className="px-2 py-1 rounded bg-surface hover:bg-[#D4AF37]/20 border border-border hover:border-[#D4AF37] text-text-primary text-xs flex items-center gap-1 transition-colors disabled:opacity-40 cursor-pointer"
+                className="px-2 py-1 rounded bg-surface hover:bg-[#D4AF37]/20 border border-border hover:border-[#D4AF37] text-text-primary text-xs flex items-center gap-1 transition-colors disabled:opacity-40 cursor-pointer shrink-0 whitespace-nowrap"
               >
                 <span className="font-medium text-[11px]">Geser Kanan</span>
                 <ChevronRight size={13} className="text-[#D4AF37]" />
@@ -3787,7 +4591,7 @@ export function StudioEditor({
               <button
                 onClick={handleAddManualShot}
                 title="Tambah Footage Baru ke Track Video"
-                className="px-2.5 py-1 rounded bg-surface hover:border-[#D4AF37] text-text-secondary hover:text-[#D4AF37] border border-border text-xs flex items-center gap-1.5 transition-colors cursor-pointer"
+                className="px-2.5 py-1 rounded bg-surface hover:border-[#D4AF37] text-text-secondary hover:text-[#D4AF37] border border-border text-xs flex items-center gap-1.5 transition-colors cursor-pointer shrink-0 whitespace-nowrap"
               >
                 <Plus size={13} />
                 <span>Tambah Klip Video</span>
@@ -3797,7 +4601,7 @@ export function StudioEditor({
                 onClick={() => selectedShotId && handleReplaceFootage(selectedShotId)}
                 disabled={!selectedShotId}
                 title="Ganti Berkas Video untuk Klip Terpilih"
-                className="px-2.5 py-1 rounded bg-surface hover:border-[#D4AF37] text-text-secondary hover:text-[#D4AF37] border border-border text-xs flex items-center gap-1.5 transition-colors disabled:opacity-40 cursor-pointer"
+                className="px-2.5 py-1 rounded bg-surface hover:border-[#D4AF37] text-text-secondary hover:text-[#D4AF37] border border-border text-xs flex items-center gap-1.5 transition-colors disabled:opacity-40 cursor-pointer shrink-0 whitespace-nowrap"
               >
                 <RefreshCw size={13} className="text-[#D4AF37]" />
                 <span>Ganti Media</span>
@@ -3805,7 +4609,7 @@ export function StudioEditor({
             </div>
 
             {/* Zoom Controls */}
-            <div className="flex items-center gap-1.5 text-xs shrink-0">
+            <div className="flex flex-wrap items-center gap-1.5 text-xs shrink-0 ml-auto">
               <button
                 onClick={() => setSnapEnabled((value) => !value)}
                 className={`p-1.5 rounded border transition-colors ${
@@ -3913,7 +4717,7 @@ export function StudioEditor({
                 max={240}
                 value={pxPerSec}
                 onChange={(e) => zoomTo(Number(e.target.value))}
-                className="w-24 accent-[#D4AF37] cursor-pointer h-1"
+                className="w-20 xl:w-24 accent-[#D4AF37] cursor-pointer h-1"
                 title="Zoom Timeline (Ctrl/Cmd + scroll)"
               />
 
@@ -4416,7 +5220,7 @@ export function StudioEditor({
                 </div>
 
                 {/* TRACK 2: V2 OVERLAY & JUDUL */}
-                <div data-track-lane="v2" className="relative flex items-center bg-[#0B0E14]/30 border-b border-[#1B202A] shrink-0" style={{ height: trackHeight("v2"), order: laneOrder("v2") }}>
+                <div data-track-lane="v2" className={`relative flex items-center bg-[#0B0E14]/30 border-b border-[#1B202A] shrink-0 ${dragLaneTarget === "v2" ? "ring-1 ring-inset ring-[#D4AF37]/70" : ""}`} style={{ height: trackHeight("v2"), order: laneOrder("v2") }}>
                   {/* Cross-track V2 Drop Target Preview */}
                   {dragTargetTrack === "v2" && dropIndicatorX !== null && (
                     <div
@@ -4459,18 +5263,35 @@ export function StudioEditor({
                           : "bg-sky-950/40 border-sky-500/30 text-sky-300"
                       }`}
                       style={{
-                        left: `${(overlayDragPreview?.id === ov.id ? overlayDragPreview.startTime : ov.startTime) * pxPerSec}px`,
-                        width: `${Math.max(24, ov.duration * pxPerSec)}px`,
+                        left: `${(overlayDragPreview?.id === ov.id
+                          ? overlayDragPreview.startTime
+                          : overlayTrimPreview?.id === ov.id
+                          ? overlayTrimPreview.startTime
+                          : ov.startTime) * pxPerSec}px`,
+                        width: `${Math.max(
+                          24,
+                          (overlayTrimPreview?.id === ov.id ? overlayTrimPreview.duration : ov.duration) * pxPerSec
+                        )}px`,
                         top: Math.max(3, (trackHeight("v2") - Math.max(18, trackHeight("v2") - 14)) / 2),
                         height: Math.max(18, trackHeight("v2") - 14),
                         zIndex: overlayDragPreview?.id === ov.id ? 20 : undefined,
                       }}
                       title={`${ov.title} • opasitas ${(ov.opacity * 100).toFixed(0)}% (Tarik untuk geser waktu mulai, klik kanan untuk opsi)`}
                     >
+                      <div
+                        onMouseDown={(e) => startOverlayTrimDrag(e, ov.id, "left")}
+                        className="absolute left-0 top-0 bottom-0 w-1.5 cursor-ew-resize hover:bg-sky-200/70 z-30"
+                        title="Trim kiri V2"
+                      />
                       <span className="truncate font-mono">
                         {ov.kind === "text" ? "T" : ov.kind === "image" ? "IMG" : "VID"} • {ov.title}
                       </span>
                       <span className="opacity-70 shrink-0">{(ov.opacity * 100).toFixed(0)}%</span>
+                      <div
+                        onMouseDown={(e) => startOverlayTrimDrag(e, ov.id, "right")}
+                        className="absolute right-0 top-0 bottom-0 w-1.5 cursor-ew-resize hover:bg-sky-200/70 z-30"
+                        title="Trim kanan V2"
+                      />
                     </div>
                   ))}
                   {overlays.filter((o) => o.kind !== "text" && (o.trackId || "v2") === "v2").length === 0 && (
@@ -4497,7 +5318,7 @@ export function StudioEditor({
                 </div>
 
                 {/* TRACK 2b: T1 TEXT & SUBTITLE */}
-                <div data-track-lane="t1" className="relative flex items-center bg-[#10131A]/40 border-b border-[#1B202A] shrink-0" style={{ height: trackHeight("t1"), order: laneOrder("t1") }}>
+                <div data-track-lane="t1" className={`relative flex items-center bg-[#10131A]/40 border-b border-[#1B202A] shrink-0 ${dragLaneTarget === "t1" ? "ring-1 ring-inset ring-[#D4AF37]/70" : ""}`} style={{ height: trackHeight("t1"), order: laneOrder("t1") }}>
                   {overlays
                     .filter((o) => o.kind === "text" && (o.trackId || "t1") === "t1")
                     .map((ov) => (
@@ -4539,16 +5360,35 @@ export function StudioEditor({
                             : "bg-violet-950/40 border-violet-500/30 text-violet-300"
                         } ${ov.enabled === false ? "opacity-40" : ""}`}
                         style={{
-                          left: `${(overlayDragPreview?.id === ov.id ? overlayDragPreview.startTime : ov.startTime) * pxPerSec}px`,
-                          width: `${Math.max(40, ov.duration * pxPerSec)}px`,
+                          left: `${(overlayDragPreview?.id === ov.id
+                            ? overlayDragPreview.startTime
+                            : overlayTrimPreview?.id === ov.id
+                            ? overlayTrimPreview.startTime
+                            : ov.startTime) * pxPerSec}px`,
+                          width: `${Math.max(
+                            40,
+                            (overlayTrimPreview?.id === ov.id ? overlayTrimPreview.duration : ov.duration) * pxPerSec
+                          )}px`,
                           top: Math.max(3, (trackHeight("t1") - Math.max(18, trackHeight("t1") - 14)) / 2),
                           height: Math.max(18, trackHeight("t1") - 14),
                           zIndex: overlayDragPreview?.id === ov.id ? 20 : undefined,
                         }}
                         title={`${ov.title} • ${ov.text || ""} (Tarik untuk geser waktu mulai, double-click untuk mengubah teks)`}
                       >
+                        <div
+                          onMouseDown={(e) => startOverlayTrimDrag(e, ov.id, "left")}
+                          className="absolute left-0 top-0 bottom-0 w-1.5 cursor-ew-resize hover:bg-violet-200/70 z-30"
+                          title="Trim kiri teks"
+                        />
                         <span className="truncate font-mono">T • {ov.text || ov.title}</span>
-                        <span className="opacity-70 shrink-0">{ov.duration.toFixed(1)}s</span>
+                        <span className="opacity-70 shrink-0">
+                          {(overlayTrimPreview?.id === ov.id ? overlayTrimPreview.duration : ov.duration).toFixed(1)}s
+                        </span>
+                        <div
+                          onMouseDown={(e) => startOverlayTrimDrag(e, ov.id, "right")}
+                          className="absolute right-0 top-0 bottom-0 w-1.5 cursor-ew-resize hover:bg-violet-200/70 z-30"
+                          title="Trim kanan teks"
+                        />
                       </div>
                     ))}
                   {overlays.filter((o) => o.kind === "text" && (o.trackId || "t1") === "t1").length === 0 && (
@@ -4638,10 +5478,41 @@ export function StudioEditor({
                       </div>
                     );
                   })}
+                  {/* Voice clips detached from their shot share the A1 lane. */}
+                  {sfxClips.filter((sfx) => sfx.trackId === "a1").map((sfx) => (
+                    <div
+                      key={sfx.id}
+                      onClick={() => {
+                        setSelectedSfxId(sfx.id);
+                        setSelectedNarrationShotId(null);
+                        setSelectedOverlayId(null);
+                        setBgmSelected(false);
+                        setSelectedCueId(null);
+                      }}
+                      onMouseDown={(e) => startSfxDrag(e, sfx.id, sfx.startTime)}
+                      className={`absolute rounded border px-2 flex items-center justify-between gap-2 text-[10px] font-mono cursor-grab active:cursor-grabbing overflow-hidden ${
+                        selectedSfxId === sfx.id
+                          ? "bg-emerald-500/25 border-emerald-400 text-emerald-200"
+                          : "bg-emerald-950/40 border-emerald-500/30 text-emerald-300"
+                      } ${isTrackLocked(tracks, "a1") ? "opacity-60 cursor-not-allowed" : ""}`}
+                      style={{
+                        left: `${(sfxDragPreview?.id === sfx.id ? sfxDragPreview.startTime : sfxTrimPreview?.id === sfx.id ? sfxTrimPreview.startTime : sfx.startTime) * pxPerSec}px`,
+                        width: `${Math.max(24, (sfxTrimPreview?.id === sfx.id ? sfxTrimPreview.duration : sfx.duration) * pxPerSec)}px`,
+                        top: Math.max(3, (trackHeight("a1") - Math.max(18, trackHeight("a1") - 14)) / 2),
+                        height: Math.max(18, trackHeight("a1") - 14),
+                      }}
+                      title={`${sfx.title} • voice lepas dari shot (bisa dipindah & di-split)`}
+                    >
+                      <ClipWaveform mediaPath={sfx.mediaUrl} />
+                      <div onMouseDown={(e) => { e.stopPropagation(); startSfxTrimDrag(e, sfx.id, "left"); }} className="absolute left-0 top-0 bottom-0 w-1.5 cursor-ew-resize hover:bg-emerald-200/70 z-30" title="Trim kiri" />
+                      <span className="relative z-10 truncate">🎙️ {sfx.title}</span>
+                      <div onMouseDown={(e) => { e.stopPropagation(); startSfxTrimDrag(e, sfx.id, "right"); }} className="absolute right-0 top-0 bottom-0 w-1.5 cursor-ew-resize hover:bg-emerald-200/70 z-30" title="Trim kanan" />
+                    </div>
+                  ))}
                 </div>
 
                 {/* TRACK 4: A2 SFX FOLEY */}
-                <div data-track-lane="a2" className="relative flex items-center bg-[#15120E]/40 border-b border-[#1B202A] shrink-0" style={{ height: trackHeight("a2"), order: laneOrder("a2") }}>
+                <div data-track-lane="a2" className={`relative flex items-center bg-[#15120E]/40 border-b border-[#1B202A] shrink-0 ${dragLaneTarget === "a2" ? "ring-1 ring-inset ring-[#D4AF37]/70" : ""}`} style={{ height: trackHeight("a2"), order: laneOrder("a2") }}>
                   {sfxClips.filter((sfx) => (sfx.trackId || "a2") === "a2").map((sfx) => (
                     <div
                       key={sfx.id}
@@ -4755,10 +5626,64 @@ export function StudioEditor({
                 </div>
 
                 {/* TRACK 5: A3 FLOW MUSIC */}
-                <div data-track-lane="a3" className="relative flex items-center bg-[#140E1A]/40 border-b border-[#1B202A] shrink-0" style={{ height: trackHeight("a3"), order: laneOrder("a3") }}>
+                <div data-track-lane="a3" className={`relative flex items-center bg-[#140E1A]/40 border-b border-[#1B202A] shrink-0 ${dragLaneTarget === "a3" ? "ring-1 ring-inset ring-[#D4AF37]/70" : ""}`} style={{ height: trackHeight("a3"), order: laneOrder("a3") }}>
+                  {musicCues.filter((cue) => (cue.trackId || "a3") === "a3").map((cue) => {
+                    const trim = cueTrimPreview?.id === cue.id ? cueTrimPreview : null;
+                    const cueStart = trim?.startTime ?? num(cue.startTime, 0);
+                    const cueDuration = Math.max(0.5, trim?.duration ?? num(cue.duration, duration));
+                    return (
+                      <div
+                        key={cue.id}
+                        onMouseDown={(e) => startCueDrag(e, cue)}
+                        onClick={() => {
+                          setBgmSelected(true);
+                          setSelectedCueId(cue.id);
+                          setSelectedNarrationShotId(null);
+                          setSelectedShotIds([]);
+                          setSelectedOverlayId(null);
+                          setSelectedSfxId(null);
+                        }}
+                        className={`absolute rounded bg-purple-950/50 border px-2 flex items-center justify-between text-[10px] font-mono text-purple-200 overflow-hidden cursor-pointer ${
+                          bgmSelected
+                            ? "border-purple-400 shadow-[0_0_8px_rgba(168,85,247,0.3)]"
+                            : "border-purple-500/40 hover:border-purple-400/70"
+                        }`}
+                        style={{
+                          left: `${cueStart * pxPerSec}px`,
+                          width: `${Math.max(28, cueDuration * pxPerSec)}px`,
+                          top: Math.max(3, (trackHeight("a3") - Math.max(18, trackHeight("a3") - 14)) / 2),
+                          height: Math.max(18, trackHeight("a3") - 14),
+                        }}
+                        title={`${cue.mood} • ${cue.prompt}\n${cue.source === "library" ? "Dipakai ulang dari library" : "Dibuat Flow Music"}`}
+                      >
+                        <div
+                          onMouseDown={(e) => startCueTrimDrag(e, cue, "left")}
+                          className="absolute left-0 top-0 bottom-0 w-1.5 cursor-ew-resize hover:bg-purple-200/70 z-30"
+                          title="Trim kiri cue"
+                        />
+                        <ClipWaveform mediaPath={cue.audioUrl} />
+                        <div className="relative z-10 flex items-center gap-1.5 truncate">
+                          <span>🎵</span>
+                          <span className="font-semibold truncate capitalize">{cue.mood}</span>
+                        </div>
+                        <span className="relative z-10 text-[9px] opacity-75 shrink-0">
+                          {cue.source === "library" ? "LIB" : "AUTO"}
+                        </span>
+                        <div
+                          onMouseDown={(e) => startCueTrimDrag(e, cue, "right")}
+                          className="absolute right-0 top-0 bottom-0 w-1.5 cursor-ew-resize hover:bg-purple-200/70 z-30"
+                          title="Trim kanan cue"
+                        />
+                      </div>
+                    );
+                  })}
+                  {musicCues.filter((cue) => (cue.trackId || "a3") === "a3").length === 0 &&
+                    project.soundtrack?.audioUrl &&
+                    (project.soundtrack.trackId || "a3") === "a3" && (
                   <div
                     onClick={() => {
                       setBgmSelected(true);
+                      setSelectedCueId(null);
                       setSelectedNarrationShotId(null);
                       setSelectedShotIds([]);
                       setSelectedOverlayId(null);
@@ -4794,9 +5719,10 @@ export function StudioEditor({
                       </span>
                     </div>
                     <span className="relative z-10 text-[10px] opacity-75 shrink-0">
-                      {project.soundtrack?.genreOrMood || "Cinematic Ambient"} • {duration.toFixed(1)}s
+                      {project.soundtrack?.genreOrMood || "Cinematic Ambient"} • {num(project.soundtrack?.duration, duration).toFixed(1)}s
                     </span>
                   </div>
+                  )}
                 </div>
 
                 {/* OPTIONAL USER TRACKS (added from + Track) */}
@@ -4809,14 +5735,30 @@ export function StudioEditor({
                   const audioClips = extra.type === "audio"
                     ? sfxClips.filter((sfx) => (sfx.trackId || "a2") === extra.id)
                     : [];
-                  const empty = visualClips.length === 0 && audioClips.length === 0;
+                  // Music beds (cues or the single soundtrack) can now live on
+                  // an added BGM lane as well.
+                  const laneCues = extra.type === "audio"
+                    ? musicCues.filter((cue) => (cue.trackId || "a3") === extra.id)
+                    : [];
+                  const laneSoundtrack =
+                    extra.type === "audio" &&
+                    soundtrackIsActive &&
+                    project.soundtrack?.audioUrl &&
+                    (project.soundtrack.trackId || "a3") === extra.id
+                      ? project.soundtrack
+                      : null;
+                  const empty =
+                    visualClips.length === 0 &&
+                    audioClips.length === 0 &&
+                    laneCues.length === 0 &&
+                    !laneSoundtrack;
                   return (
                     <div
                       key={extra.id}
                       data-track-lane={extra.id}
                       className={`relative flex items-center border-b border-[#1B202A] shrink-0 ${
                         extra.type === "video" ? "bg-[#0B0E14]/30" : extra.type === "text" ? "bg-[#10131A]/40" : "bg-[#15120E]/40"
-                      }`}
+                      } ${dragLaneTarget === extra.id ? "ring-1 ring-inset ring-[#D4AF37]/70" : ""}`}
                       style={{ height: trackHeight(extra.id), order: laneOrder(extra.id) }}
                     >
                       {visualClips.map((ov) => (
@@ -4838,17 +5780,34 @@ export function StudioEditor({
                               : "bg-sky-950/40 border-sky-500/30 text-sky-300"
                           } ${ov.enabled === false ? "opacity-40" : ""} ${laneLocked ? "cursor-not-allowed opacity-60" : ""}`}
                           style={{
-                            left: `${(overlayDragPreview?.id === ov.id ? overlayDragPreview.startTime : ov.startTime) * pxPerSec}px`,
-                            width: `${Math.max(32, ov.duration * pxPerSec)}px`,
+                            left: `${(overlayDragPreview?.id === ov.id
+                              ? overlayDragPreview.startTime
+                              : overlayTrimPreview?.id === ov.id
+                              ? overlayTrimPreview.startTime
+                              : ov.startTime) * pxPerSec}px`,
+                            width: `${Math.max(
+                              32,
+                              (overlayTrimPreview?.id === ov.id ? overlayTrimPreview.duration : ov.duration) * pxPerSec
+                            )}px`,
                             top: Math.max(3, (trackHeight(extra.id) - Math.max(18, trackHeight(extra.id) - 14)) / 2),
                             height: Math.max(18, trackHeight(extra.id) - 14),
                           }}
                           title={`${ov.title} • geser untuk ubah waktu`}
                         >
+                          <div
+                            onMouseDown={(e) => startOverlayTrimDrag(e, ov.id, "left")}
+                            className="absolute left-0 top-0 bottom-0 w-1.5 cursor-ew-resize hover:bg-sky-200/70 z-30"
+                            title="Trim kiri overlay"
+                          />
                           <span className="truncate font-mono">
                             {ov.kind === "text" ? `T • ${ov.text || ov.title}` : `${ov.kind === "image" ? "IMG" : "VID"} • ${ov.title}`}
                           </span>
                           <span className="opacity-70 shrink-0">{ov.duration.toFixed(1)}s</span>
+                          <div
+                            onMouseDown={(e) => startOverlayTrimDrag(e, ov.id, "right")}
+                            className="absolute right-0 top-0 bottom-0 w-1.5 cursor-ew-resize hover:bg-sky-200/70 z-30"
+                            title="Trim kanan overlay"
+                          />
                         </div>
                       ))}
                       {audioClips.map((sfx) => (
@@ -4890,6 +5849,66 @@ export function StudioEditor({
                           <span className="relative z-10 opacity-70 shrink-0">{(sfx.gain * 100).toFixed(0)}%</span>
                         </div>
                       ))}
+                      {laneCues.map((cue) => {
+                        const trim = cueTrimPreview?.id === cue.id ? cueTrimPreview : null;
+                        const cueStart = trim?.startTime ?? num(cue.startTime, 0);
+                        const cueDuration = Math.max(0.5, trim?.duration ?? num(cue.duration, duration));
+                        return (
+                          <div
+                            key={cue.id}
+                            onMouseDown={(e) => startCueDrag(e, cue)}
+                            onClick={() => {
+                              setBgmSelected(true);
+                              setSelectedCueId(cue.id);
+                              setSelectedOverlayId(null);
+                              setSelectedSfxId(null);
+                              setSelectedNarrationShotId(null);
+                              setSelectedShotIds([]);
+                            }}
+                            className={`absolute rounded bg-purple-950/50 border px-2 flex items-center justify-between text-[10px] font-mono text-purple-200 overflow-hidden cursor-grab active:cursor-grabbing ${
+                              bgmSelected && selectedCueId === cue.id
+                                ? "border-purple-400 shadow-[0_0_8px_rgba(168,85,247,0.3)]"
+                                : "border-purple-500/40 hover:border-purple-400/70"
+                            } ${laneLocked ? "cursor-not-allowed opacity-60" : ""}`}
+                            style={{
+                              left: `${cueStart * pxPerSec}px`,
+                              width: `${Math.max(28, cueDuration * pxPerSec)}px`,
+                              top: Math.max(3, (trackHeight(extra.id) - Math.max(18, trackHeight(extra.id) - 14)) / 2),
+                              height: Math.max(18, trackHeight(extra.id) - 14),
+                            }}
+                            title={`${cue.mood} • ${cue.prompt}`}
+                          >
+                            <ClipWaveform mediaPath={cue.audioUrl} />
+                            <span className="relative z-10 truncate">🎵 {cue.mood}</span>
+                          </div>
+                        );
+                      })}
+                      {laneSoundtrack && (
+                        <div
+                          onMouseDown={(e) => startBgmDrag(e)}
+                          onClick={() => {
+                            setBgmSelected(true);
+                            setSelectedCueId(null);
+                            setSelectedOverlayId(null);
+                            setSelectedSfxId(null);
+                            setSelectedNarrationShotId(null);
+                            setSelectedShotIds([]);
+                          }}
+                          className={`absolute rounded bg-purple-950/40 border px-3 flex items-center justify-between text-[10px] font-mono text-purple-300 overflow-hidden cursor-grab active:cursor-grabbing ${
+                            bgmSelected && !selectedCueId ? "border-purple-400" : "border-purple-500/30"
+                          } ${laneLocked ? "cursor-not-allowed opacity-60" : ""}`}
+                          style={{
+                            left: `${(bgmDragPreview !== null ? bgmDragPreview : num(laneSoundtrack.startTime, 0)) * pxPerSec}px`,
+                            width: `${Math.max(24, num(laneSoundtrack.duration, duration) * pxPerSec)}px`,
+                            top: Math.max(3, (trackHeight(extra.id) - Math.max(18, trackHeight(extra.id) - 14)) / 2),
+                            height: Math.max(18, trackHeight(extra.id) - 14),
+                          }}
+                          title={`${laneSoundtrack.prompt || "Soundtrack"} • BGM`}
+                        >
+                          <ClipWaveform mediaPath={laneSoundtrack.audioUrl} />
+                          <span className="relative z-10 truncate">🎵 {laneSoundtrack.prompt || "Soundtrack"}</span>
+                        </div>
+                      )}
                       {empty && (
                         <span className="absolute left-3 text-[10px] text-text-muted">
                           Track tambahan kosong — klik + untuk menambah isi.
@@ -5378,3 +6397,6 @@ export function StudioEditor({
     </div>
   );
 }
+
+/** Public name for the timeline editor. StudioEditor stays as the internal alias. */
+export const VideoEditor = StudioEditor;

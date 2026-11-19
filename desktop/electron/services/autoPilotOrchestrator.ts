@@ -5,6 +5,7 @@ import { execFile } from "child_process";
 import { getDataRoot } from "../portable.js";
 import { autoPilotJobManager, AutoPilotSession, AutoPilotState } from "./autoPilotJobManager.js";
 import { googleFlowService } from "./googleFlowService.js";
+import { canvasWebviewRegistry } from "./flowAutomation/canvasWebviewRegistry.js";
 import { validateVideoFile } from "./mediaValidator.js";
 import { buildMultitrackTimeline } from "./studioTimelineBuilder.js";
 import { studioRenderMaster } from "./studioService.js";
@@ -14,9 +15,12 @@ import { compileProjectToWorkflow } from "./workflow/projectWorkflowCompiler.js"
 import { workflowValidator } from "./workflow/workflowValidator.js";
 import { workflowEngine } from "./workflow/workflowEngine.js";
 import { musicAutomationController } from "./flowAutomation/musicAutomationController.js";
+import { buildAutomaticMusicCues } from "./filmScoringService.js";
+import type { MusicCue } from "../../src/studio/types.js";
+import { synthesizeVoiceover } from "./ttsService.js";
 import { analyzeCanvasExecution } from "../../../shared/canvasExecution.js";
 import { composeShotPrompt } from "../../../shared/shotPrompt.js";
-import { normalizeFlowAspectRatio, resolveFlowDuration } from "./flowAutomation/flowConfig.js";
+import { normalizeFlowAspectRatio } from "./flowAutomation/flowConfig.js";
 import { buildCanvasOverlayClips } from "../../../shared/canvasOverlays.js";
 
 // Helper to run executable with promise
@@ -142,6 +146,16 @@ class AutoPilotOrchestrator {
         activeNodeId: "node-script",
         nodeStatuses: initialNodeStatuses,
       });
+
+      // Auto-Pilot may only drive the Flow Canvas the user sees. Without a
+      // registered canvas webview the service would fall back to a hidden
+      // background worker, which can be signed into a different Google
+      // identity than the account shown in the canvas.
+      if (!canvasWebviewRegistry.resolve(accountId, "google_flow")) {
+        throw new Error(
+          "Auto-Pilot hanya berjalan melalui Tab Flow Canvas. Buka Flow Canvas untuk akun Google Flow yang dipilih, pastikan node Google Flow sudah tampil, lalu jalankan Auto-Pilot lagi."
+        );
+      }
 
       const flowCheck = await googleFlowService.checkAccountStatus(accountId);
       if (flowCheck.status === "AUTH_REQUIRED" || flowCheck.status === "AUTHENTICATING") {
@@ -291,8 +305,10 @@ class AutoPilotOrchestrator {
           accountId,
           prompt: composedPrompt.prompt,
           aspectRatio: normalizeFlowAspectRatio(project.aspectRatio),
-          durationSeconds: resolveFlowDuration(shot.durationSeconds),
+          durationSeconds: Math.max(1, Math.round(Number(shot.durationSeconds) || 8)),
           shotNumber: shot.shotNumber,
+          referenceImagePath: composedPrompt.referenceImage,
+          referenceImagePaths: composedPrompt.referenceImages,
         });
 
         if (!genResult.success || !genResult.job) {
@@ -325,7 +341,7 @@ class AutoPilotOrchestrator {
         let pollAttempts = 0;
         let downloadedPath = "";
 
-        while (!jobCompleted && pollAttempts < 120) {
+        while (!jobCompleted && pollAttempts < 240) {
           if (!this.activeSessions.get(sessionId)) break;
           pollAttempts++;
           await new Promise((r) => setTimeout(r, 2500));
@@ -382,7 +398,7 @@ class AutoPilotOrchestrator {
 
         if (!jobCompleted || !downloadedPath) {
           liveStatuses[`shot-${shot.id}`] = "failed";
-          const timeoutMessage = `Waktu tunggu render video Shot #${shot.shotNumber} habis setelah 5 menit. Provider tidak menyelesaikan generasi.`;
+          const timeoutMessage = `Waktu tunggu render video Shot #${shot.shotNumber} habis setelah 10 menit. Provider tidak menyelesaikan generasi.`;
           updateState("FAILED", shotProgressBase, timeoutMessage, {
             activeNodeId: `shot-${shot.id}`,
             nodeStatuses: liveStatuses,
@@ -462,11 +478,7 @@ class AutoPilotOrchestrator {
         if (s.narration && s.narration.trim()) {
           const ttsFile = path.join(tempAudioDir, `tts_${s.id}_${Date.now()}.mp3`);
           try {
-            await runCommand("edge-tts", [
-              "--voice", voiceModel,
-              "--text", s.narration.trim(),
-              "--write-media", ttsFile,
-            ]);
+            await synthesizeVoiceover(voiceModel, s.narration.trim(), ttsFile);
             if (fs.existsSync(ttsFile) && fs.statSync(ttsFile).size > 100) {
               s.ttsAudioPath = ttsFile;
               // Register TTS asset centrally
@@ -488,12 +500,25 @@ class AutoPilotOrchestrator {
         }
       }
 
+      // The canvas gate decides the timeline: shots disconnected from the Flow
+      // node are excluded from the composition and master render, but stay in
+      // the project so reconnecting them restores the shot.
+      const renderShots = updatedShots
+        .filter((shot) => queuedShotIds.has(shot.id))
+        .map((shot) => ({ ...shot, excludedFromRender: false }));
+
       // -----------------------------------------------------------------------
-      // PHASE 4B: SOUNDTRACK GENERATION (GOOGLE FLOW MUSIC / MUSICFX - PHASE 15E)
+      // PHASE 4B: AUTOMATIC FILM SCORING (GOOGLE FLOW MUSIC / MUSICFX)
       // -----------------------------------------------------------------------
-      // A soundtrack disconnected from Flow Music is skipped, not generated.
-      if (project.soundtrack?.prompt && !project.soundtrack.audioUrl && graphPlan.musicConnected) {
-        updateState("ASSEMBLING_TIMELINE", 72, "Menghasilkan musik soundtrack via Google Flow Music / MusicFX...", {
+      // One continuous cue per mood run, not one cue per shot. The library is
+      // checked first so repeated moods reuse music instead of regenerating it.
+      let musicCues: MusicCue[] = Array.isArray(project.musicCues) ? project.musicCues : [];
+      let completedMusicCues = musicCues.filter(
+        (cue) => cue.status === "completed" && Boolean(cue.audioUrl)
+      );
+
+      if (graphPlan.musicConnected) {
+        updateState("ASSEMBLING_TIMELINE", 72, "Menganalisis mood setiap shot dan menyusun cue musik otomatis...", {
           activeNodeId: "node-music-browser",
           nodeStatuses: {
             ...ttsStatuses,
@@ -503,22 +528,68 @@ class AutoPilotOrchestrator {
         });
 
         try {
-          const musicRes = await musicAutomationController.generateMusic({
-            projectId: project.id,
+          const scoring = await buildAutomaticMusicCues({
+            project: { ...project, shots: renderShots },
+            shots: renderShots,
             accountId,
             profileId,
-            prompt: project.soundtrack.prompt,
-            genreOrMood: project.soundtrack.genreOrMood,
-            durationSeconds: project.soundtrack.durationSeconds || 15,
+            fps: project.exportSettings?.fps || 30,
+            onProgress: (progress) => {
+              const nodeStatuses: Record<string, string> = {
+                ...ttsStatuses,
+                "node-soundtrack": "running",
+                "node-music-browser": "running",
+              };
+              updateState("ASSEMBLING_TIMELINE", 72, progress.message, {
+                activeNodeId: progress.phase === "generating" ? "node-music-browser" : "node-soundtrack",
+                nodeStatuses,
+              });
+            },
           });
-
-          if (musicRes.success && musicRes.audioPath) {
-            project.soundtrack.audioUrl = musicRes.audioPath;
-            project.soundtrack.assetId = musicRes.assetId;
-            project.soundtrack.status = "completed";
+          musicCues = scoring.cues;
+          completedMusicCues = musicCues.filter(
+            (cue) => cue.status === "completed" && Boolean(cue.audioUrl)
+          );
+          project.musicCues = musicCues;
+          if (scoring.failed > 0) {
+            console.warn(
+              `[AutoPilot] Film scoring: ${scoring.generated} generated, ${scoring.reused} reused, ${scoring.failed} failed.`
+            );
           }
-        } catch (musicErr) {
-          console.warn("[AutoPilot] MusicFX generation notice:", musicErr);
+        } catch (scoringErr) {
+          console.warn("[AutoPilot] Film scoring notice:", scoringErr);
+        }
+
+        // If every cue failed, fall back to the old single-bed soundtrack so
+        // the film still has music rather than silence.
+        if (completedMusicCues.length === 0 && project.soundtrack?.prompt) {
+          updateState("ASSEMBLING_TIMELINE", 73, "Scoring per-mood gagal; memakai satu soundtrack Flow Music sebagai fallback...", {
+            activeNodeId: "node-music-browser",
+            nodeStatuses: {
+              ...ttsStatuses,
+              "node-soundtrack": "running",
+              "node-music-browser": "running",
+            },
+          });
+          try {
+            const musicRes = await musicAutomationController.generateMusic({
+              projectId: project.id,
+              accountId,
+              profileId,
+              prompt: project.soundtrack.prompt,
+              genreOrMood: project.soundtrack.genreOrMood,
+              durationSeconds: project.soundtrack.durationSeconds || 15,
+            });
+
+            if (musicRes.success && musicRes.audioPath) {
+              project.soundtrack.audioUrl = musicRes.audioPath;
+              project.soundtrack.assetId = musicRes.assetId;
+              project.soundtrack.status = "completed";
+              project.soundtrack.updatedAt = Date.now();
+            }
+          } catch (musicErr) {
+            console.warn("[AutoPilot] MusicFX fallback notice:", musicErr);
+          }
         }
       }
 
@@ -537,17 +608,12 @@ class AutoPilotOrchestrator {
         nodeStatuses: timelineStatuses,
       });
 
-      // The canvas gate decides the timeline: shots disconnected from the Flow
-      // node are excluded from the composition and master render, but stay in
-      // the project so reconnecting them restores the shot.
-      const renderShots = updatedShots
-        .filter((shot) => queuedShotIds.has(shot.id))
-        .map((shot) => ({ ...shot, excludedFromRender: false }));
       // Disconnecting Soundtrack from Flow Music removes BGM from this render
       // while keeping the generated asset in the project data.
       const renderSoundtrack = graphPlan.musicConnected
         ? { ...(project.soundtrack || {}), excludedFromRender: false }
         : { ...(project.soundtrack || {}), audioUrl: undefined, assetId: undefined, excludedFromRender: true };
+      const renderMusicCues = graphPlan.musicConnected ? musicCues : [];
       // Media cards wired to a shot are composited over that shot's window.
       const canvasOverlays = buildCanvasOverlayClips({
         shots: renderShots,
@@ -562,6 +628,7 @@ class AutoPilotOrchestrator {
         ...project,
         shots: renderShots,
         soundtrack: renderSoundtrack,
+        musicCues: renderMusicCues,
         overlays: renderOverlays,
       });
 
@@ -578,6 +645,7 @@ class AutoPilotOrchestrator {
         soundtrack: project.soundtrack
           ? { ...project.soundtrack, excludedFromRender: !graphPlan.musicConnected }
           : project.soundtrack,
+        musicCues: graphPlan.musicConnected ? musicCues : project.musicCues,
         timeline,
         updatedAt: Date.now(),
       };
@@ -591,7 +659,12 @@ class AutoPilotOrchestrator {
       });
 
       const renderRes = await studioRenderMaster({
-        project: { ...updatedProject, shots: finalShots, soundtrack: renderSoundtrack },
+        project: {
+          ...updatedProject,
+          shots: finalShots,
+          soundtrack: renderSoundtrack,
+          musicCues: renderMusicCues,
+        },
         isAutoPilot: true,
       });
 

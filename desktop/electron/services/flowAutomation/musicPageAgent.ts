@@ -17,6 +17,18 @@ export interface MusicPageAgentEvidence {
   audioUrl?: string;
 }
 
+/**
+ * Snapshot of the song list before a prompt is submitted. Flow Music keeps
+ * earlier generations in the chat, so completion detection must only accept
+ * links that appeared after this snapshot. Without it the previous song is
+ * downloaded again and every mood gets the same audio.
+ */
+export interface MusicPageBaseline {
+  songUrls: string[];
+  audioSrcs: string[];
+  mediaHrefs: string[];
+}
+
 export type MusicMockProviderFn = (
   payload: MusicFXPromptPayload
 ) => Promise<{ success: boolean; audioBuffer?: Buffer; error?: string }>;
@@ -41,7 +53,13 @@ export class MusicPageAgent {
   public async submitPrompt(
     webContents: any,
     payload: MusicFXPromptPayload
-  ): Promise<{ success: boolean; submissionId?: string; error?: string; evidence?: MusicPageAgentEvidence }> {
+  ): Promise<{
+    success: boolean;
+    submissionId?: string;
+    error?: string;
+    evidence?: MusicPageAgentEvidence;
+    baseline?: MusicPageBaseline;
+  }> {
     if (this.mockProvider) {
       const subId = `music_sub_${Date.now()}`;
       return {
@@ -60,6 +78,7 @@ export class MusicPageAgent {
       return { success: false, error: "WEBCONTENTS_DESTROYED: WebContents worker sesi tidak tersedia." };
     }
 
+    const baseline = await this.captureBaseline(webContents);
     const escapedPrompt = JSON.stringify(payload.prompt);
 
     const script = `
@@ -90,6 +109,7 @@ export class MusicPageAgent {
           if (inputEl.tagName === 'INPUT' || inputEl.tagName === 'TEXTAREA') {
             const proto = inputEl.tagName === 'TEXTAREA' ? window.HTMLTextAreaElement.prototype : window.HTMLInputElement.prototype;
             const setter = Object.getOwnPropertyDescriptor(proto, 'value').set;
+            inputEl.focus();
             setter.call(inputEl, ${escapedPrompt});
             inputEl.dispatchEvent(new Event('input', { bubbles: true }));
             inputEl.dispatchEvent(new Event('change', { bubbles: true }));
@@ -117,38 +137,28 @@ export class MusicPageAgent {
       }
 
       // Flow Music's chat composer ignores synthetic .click() in some builds,
-      // so submit with a trusted CDP mouse click on the Send control.
-      await new Promise((r) => setTimeout(r, 350));
-      const sendRect = await this.findSendButtonRect(webContents);
+      // so submit with a trusted CDP mouse click on the Send control. Wait for
+      // React to enable Send; clicking the wrong (Generate/Create) button here
+      // silently starts unrelated work and then waits forever for a new song.
+      await new Promise((r) => setTimeout(r, 500));
+      const sendRect = await this.findSendButtonRect(webContents, 5000);
       let submitted = sendRect ? await this.trustedClick(webContents, sendRect.x, sendRect.y) : false;
+      if (submitted) submitted = await this.waitForComposerCleared(webContents, 3000);
 
       if (!submitted) {
-        // Fallbacks: in-page click, then Enter from the composer.
+        // Fallbacks: exact Send control in-page, then Enter from the composer.
         const fallback = await webContents.executeJavaScript(`
           (function() {
             const selectors = [
               'button[aria-label*="Send message" i]',
-              'button[aria-label*="send" i]',
-              'button[data-testid*="send" i]',
-              'button[type="submit"]'
+              'button[aria-label*="send" i]'
             ];
             let btn = null;
             for (const sel of selectors) {
               const b = document.querySelector(sel);
               if (b && !b.disabled) { btn = b; break; }
             }
-            if (!btn) {
-              btn = Array.from(document.querySelectorAll('button')).find(
-                (b) => !b.disabled && /send|submit|generate|create/i.test(b.innerText || b.getAttribute('aria-label') || '')
-              );
-            }
             if (btn) { btn.click(); return { ok: true, via: 'click' }; }
-            const input = document.querySelector('textarea[aria-label*="Chat message" i], textarea, [contenteditable="true"]');
-            if (input) {
-              input.focus();
-              input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true }));
-              return { ok: true, via: 'enter' };
-            }
             return { ok: false };
           })();
         `);
@@ -156,9 +166,15 @@ export class MusicPageAgent {
       }
 
       if (!submitted) {
+        submitted = await this.pressEnter(webContents);
+      }
+
+      if (submitted) submitted = await this.waitForComposerCleared(webContents, 3000);
+
+      if (!submitted) {
         return {
           success: false,
-          error: "GENERATE_BUTTON_NOT_FOUND: Tombol eksekusi generasi musik tidak ditemukan atau dinonaktifkan.",
+          error: "CHAT_SEND_FAILED: Prompt musik tidak terkirim (tombol Send tidak aktif atau composer tidak merespons). Pastikan node Flow Music sudah login.",
         };
       }
 
@@ -166,6 +182,7 @@ export class MusicPageAgent {
       return {
         success: true,
         submissionId: subId,
+        baseline,
         evidence: {
           timestamp: res.timestamp || Date.now(),
           prompt: payload.prompt,
@@ -179,38 +196,129 @@ export class MusicPageAgent {
   }
 
   /**
-   * Locates the enabled Send control and returns its viewport center.
+   * Captures the songs already on the page before submitting a new prompt.
    */
-  private async findSendButtonRect(webContents: any): Promise<{ x: number; y: number } | null> {
+  private async captureBaseline(webContents: any): Promise<MusicPageBaseline> {
+    const empty: MusicPageBaseline = { songUrls: [], audioSrcs: [], mediaHrefs: [] };
     try {
-      const rect = await webContents.executeJavaScript(`
+      const snapshot = await webContents.executeJavaScript(`
         (function() {
-          const selectors = [
-            'button[aria-label*="Send message" i]',
-            'button[aria-label*="send" i]',
-            'button[data-testid*="send" i]',
-            'button[type="submit"]'
-          ];
-          let btn = null;
-          for (const sel of selectors) {
-            const b = document.querySelector(sel);
-            if (b && !b.disabled) { btn = b; break; }
-          }
-          if (!btn) {
-            btn = Array.from(document.querySelectorAll('button')).find(
-              (b) => !b.disabled && /send|submit|generate|create/i.test(b.innerText || b.getAttribute('aria-label') || '')
-            );
-          }
-          if (!btn) return null;
-          btn.scrollIntoView({ block: 'center', inline: 'center' });
-          const r = btn.getBoundingClientRect();
-          if (!r.width || !r.height) return null;
-          return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) };
+          const songUrls = Array.from(document.querySelectorAll('a[href*="/song/"]'))
+            .map((a) => a.getAttribute('href'))
+            .filter(Boolean);
+          const audioSrcs = Array.from(document.querySelectorAll('audio[src], audio source[src], audio'))
+            .map((el) => el.src || el.getAttribute('src') || el.querySelector('source')?.getAttribute('src'))
+            .filter(Boolean);
+          const mediaHrefs = Array.from(document.querySelectorAll('a[href], button[data-href]'))
+            .map((el) => el.getAttribute('href') || el.getAttribute('data-href'))
+            .filter((href) => href && /\\.(mp3|wav|ogg|m4a|aac)(\\?|$)/i.test(href));
+          return { songUrls, audioSrcs, mediaHrefs };
         })();
       `);
-      return rect || null;
+      return {
+        songUrls: Array.isArray(snapshot?.songUrls) ? snapshot.songUrls : [],
+        audioSrcs: Array.isArray(snapshot?.audioSrcs) ? snapshot.audioSrcs : [],
+        mediaHrefs: Array.isArray(snapshot?.mediaHrefs) ? snapshot.mediaHrefs : [],
+      };
     } catch {
-      return null;
+      return empty;
+    }
+  }
+
+  /**
+   * Waits for the exact Send control to become enabled and returns its center.
+   */
+  private async findSendButtonRect(
+    webContents: any,
+    timeoutMs = 5000
+  ): Promise<{ x: number; y: number } | null> {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      try {
+        const rect = await webContents.executeJavaScript(`
+          (function() {
+            const btn = document.querySelector('button[aria-label="Send message" i]') ||
+              document.querySelector('button[aria-label*="Send message" i]');
+            if (!btn || btn.disabled) return null;
+            btn.scrollIntoView({ block: 'center', inline: 'center' });
+            const r = btn.getBoundingClientRect();
+            if (!r.width || !r.height) return null;
+            return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) };
+          })();
+        `);
+        if (rect) return rect;
+      } catch {
+        return null;
+      }
+      await new Promise((r) => setTimeout(r, 150));
+    }
+    return null;
+  }
+
+  /**
+   * Checks whether the chat composer cleared, which proves the prompt was sent.
+   */
+  private async waitForComposerCleared(webContents: any, timeoutMs = 3000): Promise<boolean> {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      try {
+        const cleared = await webContents.executeJavaScript(`
+          (function() {
+            const el = document.querySelector('textarea[aria-label*="Chat message" i]');
+            if (!el) return true;
+            return el.value.trim().length === 0;
+          })();
+        `);
+        if (cleared) return true;
+      } catch {
+        return false;
+      }
+      await new Promise((r) => setTimeout(r, 150));
+    }
+    return false;
+  }
+
+  /**
+   * Sends the composer prompt with a trusted Enter key press.
+   */
+  private async pressEnter(webContents: any): Promise<boolean> {
+    let attachedHere = false;
+    try {
+      try {
+        webContents.debugger.attach("1.3");
+        attachedHere = true;
+      } catch (attachError: any) {
+        if (!/already attached/i.test(String(attachError?.message || attachError))) throw attachError;
+      }
+      await webContents.executeJavaScript(`
+        (function() {
+          const el = document.querySelector('textarea[aria-label*="Chat message" i], textarea, [contenteditable="true"]');
+          if (el) { el.focus(); return true; }
+          return false;
+        })();
+      `);
+      await webContents.debugger.sendCommand("Input.dispatchKeyEvent", {
+        type: "keyDown",
+        key: "Enter",
+        code: "Enter",
+        windowsVirtualKeyCode: 13,
+        nativeVirtualKeyCode: 13,
+      });
+      await webContents.debugger.sendCommand("Input.dispatchKeyEvent", {
+        type: "keyUp",
+        key: "Enter",
+        code: "Enter",
+        windowsVirtualKeyCode: 13,
+        nativeVirtualKeyCode: 13,
+      });
+      await new Promise((r) => setTimeout(r, 400));
+      return true;
+    } catch {
+      return false;
+    } finally {
+      if (attachedHere) {
+        try { webContents.debugger.detach(); } catch {}
+      }
     }
   }
 
@@ -248,7 +356,8 @@ export class MusicPageAgent {
   public async monitorGeneration(
     webContents: any,
     submissionId: string,
-    timeoutMs: number = 30000
+    timeoutMs: number = 30000,
+    baseline: MusicPageBaseline = { songUrls: [], audioSrcs: [], mediaHrefs: [] }
   ): Promise<{ success: boolean; state: MusicGenerationState; audioUrl?: string; audioBuffer?: Buffer; error?: string }> {
     if (this.mockProvider) {
       const mockRes = await this.mockProvider({ prompt: "mock", projectId: "p", accountId: "acc_mock", profileId: "prof_mock" });
@@ -271,46 +380,49 @@ export class MusicPageAgent {
       return { success: false, state: "FAILED", error: "WEBCONTENTS_DESTROYED" };
     }
 
+    const baselineSongs = new Set(baseline.songUrls || []);
+    const baselineAudio = new Set(baseline.audioSrcs || []);
+    const baselineMedia = new Set(baseline.mediaHrefs || []);
+
     const startTime = Date.now();
     while (Date.now() - startTime < timeoutMs) {
       const pollScript = `
         (function() {
-          const audioEl = document.querySelector('audio[src], audio source[src], audio');
-          if (audioEl) {
-            const src = audioEl.src || audioEl.getAttribute('src') || audioEl.querySelector('source')?.getAttribute('src');
-            if (src && src.length > 5) return { completed: true, url: src };
-          }
-          const downloadBtn = document.querySelector('a[download][href], [data-testid*="download"][href], a[href*=".mp3"], a[href*=".wav"], a[href*="audio"]');
-          if (downloadBtn) {
-            const href = downloadBtn.getAttribute('href');
-            if (href) return { completed: true, url: href };
-          }
-          // Look for any link/button with audio file extension
-          const links = Array.from(document.querySelectorAll('a[href], button[data-href]'));
-          for (const l of links) {
-            const h = (l.getAttribute('href') || l.getAttribute('data-href') || '').toLowerCase();
-            const clean = h.split('?')[0];
-            if (clean.endsWith('.mp3') || clean.endsWith('.wav') || clean.endsWith('.ogg') || clean.endsWith('.m4a') || clean.endsWith('.aac')) return { completed: true, url: h };
-          }
+          const audioSrcs = Array.from(document.querySelectorAll('audio[src], audio source[src], audio'))
+            .map((el) => el.src || el.getAttribute('src') || el.querySelector('source')?.getAttribute('src'))
+            .filter((src) => src && src.length > 5);
+          const mediaHrefs = Array.from(document.querySelectorAll('a[href], button[data-href]'))
+            .map((el) => el.getAttribute('href') || el.getAttribute('data-href'))
+            .filter((href) => href && /\\.(mp3|wav|ogg|m4a|aac)(\\?|$)/i.test(href));
           // Flow Music (chat UI) renders completed songs as /song/<id> links.
-          const songLinks = Array.from(document.querySelectorAll('a[href*="/song/"]'));
-          const songUrls = songLinks.map((a) => a.getAttribute('href')).filter(Boolean);
+          const songUrls = Array.from(document.querySelectorAll('a[href*="/song/"]'))
+            .map((a) => a.getAttribute('href'))
+            .filter(Boolean);
           const creating = /creating/i.test(document.body.innerText || '');
-          if (songUrls.length > 0 && !creating) {
-            return { completed: true, url: songUrls[songUrls.length - 1], songCount: songUrls.length };
-          }
           const errorEl = document.querySelector('[class*="error" i], [aria-live="assertive"]');
-          if (errorEl && errorEl.innerText) {
-            return { completed: false, error: errorEl.innerText };
-          }
-          return { completed: false };
+          return {
+            audioSrcs,
+            mediaHrefs,
+            songUrls,
+            creating,
+            error: errorEl && errorEl.innerText ? errorEl.innerText : '',
+          };
         })();
       `;
 
       try {
         const check = await webContents.executeJavaScript(pollScript);
-        if (check?.completed && check.url) {
-          return { success: true, state: "COMPLETED", audioUrl: check.url };
+        const newAudio = (check?.audioSrcs || []).find((src: string) => !baselineAudio.has(src));
+        if (newAudio) {
+          return { success: true, state: "COMPLETED", audioUrl: newAudio };
+        }
+        const newMedia = (check?.mediaHrefs || []).find((href: string) => !baselineMedia.has(href));
+        if (newMedia) {
+          return { success: true, state: "COMPLETED", audioUrl: newMedia };
+        }
+        const newSongs = (check?.songUrls || []).filter((url: string) => !baselineSongs.has(url));
+        if (newSongs.length > 0 && !check?.creating) {
+          return { success: true, state: "COMPLETED", audioUrl: newSongs[newSongs.length - 1] };
         }
         if (check?.error) {
           return { success: false, state: "FAILED", error: check.error };

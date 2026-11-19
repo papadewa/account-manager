@@ -57,6 +57,21 @@ export function buildMultitrackTimeline(project: {
     ttsDuration?: number;
     videoUrl?: string;
     validatedDuration?: number;
+    musicMood?: string;
+  }>;
+  musicCues?: Array<{
+    id: string;
+    mood: string;
+    prompt: string;
+    startTime?: number;
+    duration?: number;
+    audioUrl?: string;
+    assetId?: string;
+    source?: "library" | "generated" | "manual";
+    status?: "idle" | "rendering" | "completed" | "failed";
+    volume?: number;
+    shotIds?: string[];
+    excludedFromRender?: boolean;
   }>;
   soundtrack?: {
     prompt?: string;
@@ -89,6 +104,7 @@ export function buildMultitrackTimeline(project: {
     (shot: any) => !shot.excludedFromRender
   );
   const updatedShots = [...renderableShots];
+  const shotWindowById = new Map<string, { start: number; duration: number }>();
 
   for (let i = 0; i < updatedShots.length; i++) {
     const shot = updatedShots[i];
@@ -114,6 +130,10 @@ export function buildMultitrackTimeline(project: {
       trimEnd: trimStart + actualDuration,
       sourceDuration,
     };
+    shotWindowById.set(shot.id, {
+      start: currentTimelineCursor,
+      duration: actualDuration,
+    });
 
     // V1 Clip: Main Video Footage
     v1Clips.push({
@@ -233,8 +253,56 @@ export function buildMultitrackTimeline(project: {
     });
   }
 
-  // A3 Clip: Background Music across the full project
-  if (project.soundtrack && !(project.soundtrack as any).excludedFromRender) {
+  // A3 Clips: one continuous cue per mood run. This is the key difference from
+  // the old single-bed model: the music changes only when the mood changes.
+  const completedCues = (project.musicCues || []).filter(
+    (cue) =>
+      Boolean(cue.audioUrl) &&
+      cue.status !== "failed" &&
+      !cue.excludedFromRender &&
+      (project.soundtrack as any)?.excludedFromRender !== true
+  );
+
+  if (completedCues.length > 0) {
+    for (const cue of completedCues) {
+      const cueWindows = (cue.shotIds || [])
+        .map((shotId) => shotWindowById.get(shotId))
+        .filter((window): window is { start: number; duration: number } => Boolean(window));
+      const derivedStart = cueWindows.length > 0 ? cueWindows[0].start : 0;
+      const derivedEnd =
+        cueWindows.length > 0
+          ? cueWindows[cueWindows.length - 1].start + cueWindows[cueWindows.length - 1].duration
+          : derivedStart + Math.max(0.5, Number(cue.duration) || 0);
+      const storedStart = Number(cue.startTime);
+      const startTime = Math.max(
+        0,
+        Number.isFinite(storedStart) && storedStart > 0 ? storedStart : derivedStart
+      );
+      const duration = Math.max(0.5, derivedEnd - startTime);
+      a3Clips.push({
+        id: `clip_a3_${cue.id}`,
+        trackId: "a3",
+        title: `BGM: ${cue.mood} • ${cue.prompt.split(",")[0] || "Cinematic score"}`,
+        startTime,
+        duration,
+        sourceDuration: duration,
+        trimStart: 0,
+        trimEnd: duration,
+        type: "audio",
+        mediaUrl: cue.audioUrl,
+        color: cue.mood === "tension" || cue.mood === "action" ? "#EF4444" : "#8B5CF6",
+        volume: cue.volume ?? project.soundtrack?.volume ?? 0.35,
+        metadata: {
+          musicCueId: cue.id,
+          mood: cue.mood,
+          prompt: cue.prompt,
+          source: cue.source,
+          assetId: cue.assetId,
+          volume: cue.volume ?? project.soundtrack?.volume ?? 0.35,
+        },
+      });
+    }
+  } else if (project.soundtrack && !(project.soundtrack as any).excludedFromRender) {
     a3Clips.push({
       id: `clip_a3_bgm`,
       trackId: "a3",
@@ -356,6 +424,7 @@ export function reconcileTimeline(project: {
   id: string;
   title: string;
   shots: any[];
+  musicCues?: any[];
   soundtrack?: any;
   voiceover?: any;
   timeline?: MultitrackTimelineModel;
@@ -416,6 +485,19 @@ export function reconcileTimeline(project: {
     if (c.mediaUrl && !fs.existsSync(c.mediaUrl)) {
       issues.push({ code: "INVALID_ASSET_REF", message: `Clip ${c.id} media file is missing: ${c.mediaUrl}` });
     }
+  }
+
+  // A3 is derived from automatic mood cues. A persisted single bed would
+  // silently drop the cue changes during export, so treat it as stale too.
+  const derivedA3 = derived.tracks.find((track) => track.id === "a3")?.clips || [];
+  const persistedA3 = persisted.tracks.find((track) => track.id === "a3")?.clips || [];
+  const derivedA3Ids = derivedA3.map((clip) => clip.id).join("|");
+  const persistedA3Ids = persistedA3.map((clip) => clip.id).join("|");
+  if (derivedA3Ids !== persistedA3Ids) {
+    issues.push({
+      code: "STALE_TIMELINE",
+      message: "A3 music cues differ from the current automatic score; rebuilding for export.",
+    });
   }
 
   if (issues.length > 0) {

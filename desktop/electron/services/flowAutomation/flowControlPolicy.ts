@@ -94,13 +94,11 @@ export function classifyPageInspection(
     };
   }
 
-  const ready =
-    inspection.hasPromptInput &&
-    inspection.hasGenerateButton &&
-    inspection.isInputEditable;
-  // Google Flow disables the Generate control while the prompt is empty. The
-  // pre-submission gate must therefore accept a present, editable prompt; the
-  // submission gate re-checks that the button became enabled after injection.
+  // Google Flow hides/disables the Generate control while the prompt is empty.
+  // The pre-submission gate must therefore accept a present, editable prompt;
+  // the submission gate re-checks that the button became enabled after
+  // injection. Requiring hasGenerateButton here blocks every empty editor.
+  const ready = inspection.hasPromptInput && inspection.isInputEditable;
 
   return {
     pageType: "PAGE_EDITOR",

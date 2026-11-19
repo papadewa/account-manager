@@ -48,6 +48,11 @@
 ::-webkit-scrollbar-thumb { background: rgba(212,175,55,0.25); border-radius:999px; }
 ::-webkit-scrollbar-thumb:hover { background: rgba(212,175,55,0.45); }
 ::-webkit-scrollbar-track { background: transparent; }
+/* Director tab: keyboard focus stays visible on every interactive control. */
+#director-root :is(button, [role="tab"], input, select, textarea):focus-visible {
+  outline: 2px solid rgb(var(--t-accent));
+  outline-offset: 2px;
+}
 .drag-window { -webkit-app-region: drag; }
 .no-drag { -webkit-app-region: no-drag; }
 

@@ -1,6 +1,7 @@
-import { app, BrowserWindow, ipcMain, session, shell, protocol, net, dialog, nativeImage, Menu, clipboard } from "electron";
+import { app, BrowserWindow, ipcMain, session, shell, protocol, net, dialog, nativeImage, Menu, clipboard, Notification } from "electron";
 import fs from "fs";
 import path from "path";
+import { Readable } from "stream";
 import { fileURLToPath } from "url";
 import { initPortable, getPortableInfo, checkWritable, ensurePortableDirs, getIconsDir, getDataRoot } from "./portable.js";
 // Init portable BEFORE any store/settings import side-effects that call app.getPath
@@ -107,14 +108,35 @@ import { assertPresetColor, assertPresetId, buildPresetSnapshot, matchPresetTabI
 import type { PresetColorToken } from "../../shared/presetColor.js";
 import { reconcileMultiViewOrder, validateNativeBounds, type BrowserViewMode } from "../src/lib/multiViewCore.js";
 import { studioRenderMaster } from "./services/studioService.js";
+import { listEdgeVoices } from "./services/ttsService.js";
+import {
+  clearElevenLabsApiKey,
+  getElevenLabsStatus,
+  listElevenLabsVoices,
+  saveElevenLabsApiKey,
+} from "./services/elevenLabsService.js";
+import {
+  clearCartesiaApiKey,
+  getCartesiaStatus,
+  listCartesiaVoices,
+  saveCartesiaApiKey,
+} from "./services/cartesiaService.js";
 import { googleFlowService } from "./services/googleFlowService.js";
+import { autoLoginMusic, inspectMusicSession } from "./services/flowAutomation/musicSessionService.js";
 import { studioJobManager } from "./services/studioJobManager.js";
 import { flowSessionManager } from "./services/flowSessionManager.js";
+import { listDirectorSkills } from "./services/director/skillRegistry.js";
+import { generateDirectorData } from "./services/director/directorAgent.js";
+import { directorLlmSession } from "./services/director/directorSession.js";
+import { hostFromUrl, resolveDirectorProvider, selectDirectorTab } from "./services/director/providerRegistry.js";
 import { studioAuthAuthority } from "./services/studioAuthAuthority.js";
 import { autoPilotOrchestrator } from "./services/autoPilotOrchestrator.js";
 import { autoPilotJobManager } from "./services/autoPilotJobManager.js";
 import { workflowExecutionService } from "./services/workflow/workflowExecutionService.js";
+import { estimateExecutionCost } from "./services/workflow/executionCostEstimate.js";
 import { studioProjectManager } from "./services/studioProjectManager.js";
+import { buildAutomaticMusicCues } from "./services/filmScoringService.js";
+import { buildMultitrackTimeline } from "./services/studioTimelineBuilder.js";
 import { assetManager } from "./services/assetManager.js";
 import { flowBaselineManager } from "./services/flowAutomation/flowBaselineManager.js";
 import { accountAuthLifecycle } from "./services/accountAuthLifecycle.js";
@@ -377,6 +399,34 @@ function createMainWindow(){
     }
   });
   mainWindow.webContents.on('render-process-gone', (_e:any, details:any)=> console.log('[main] render-process-gone', details));
+  mainWindow.webContents.on('context-menu', (_e: any, params: any) => {
+    try {
+      if (!mainWindow || mainWindow.isDestroyed()) return;
+      const flags = params.editFlags || {};
+      const items: any[] = [];
+      const hasSelection = typeof params.selectionText === "string" && params.selectionText.length > 0;
+
+      if (params.isEditable) {
+        if (flags.canUndo) items.push({ role: "undo", label: "Undo" });
+        if (flags.canRedo) items.push({ role: "redo", label: "Redo" });
+        if (items.length > 0) items.push({ type: "separator" });
+
+        if (flags.canCut) items.push({ role: "cut", label: "Cut (Potong)" });
+        if (flags.canCopy) items.push({ role: "copy", label: "Copy (Salin)" });
+        if (flags.canPaste) items.push({ role: "paste", label: "Paste (Tempel)" });
+        if (flags.canSelectAll) items.push({ role: "selectAll", label: "Select All (Pilih Semua)" });
+      } else if (hasSelection) {
+        items.push({ role: "copy", label: "Copy (Salin)" });
+        items.push({ role: "selectAll", label: "Select All (Pilih Semua)" });
+      }
+
+      if (items.length > 0) {
+        Menu.buildFromTemplate(items).popup({ window: mainWindow });
+      }
+    } catch (e: any) {
+      console.warn("[main-context-menu] error:", e?.message);
+    }
+  });
   mainWindow.webContents.on('console-message', (_e:any, level:number, message:string, line:number, sourceId:string)=>{
     const lvl = ['verbose','info','warning','error'][level] || level;
     console.log(`[renderer][${lvl}] ${message} (${sourceId}:${line})`);
@@ -685,6 +735,54 @@ export function setBrowserSurfaceActive(active: boolean): boolean {
 
 export function isBrowserSurfaceActive(): boolean {
   return browserSurfaceActive === true;
+}
+
+/**
+ * Temporarily attach a tab's WebContentsView for provider input without
+ * notifying the renderer. showTab() sends tabs:active/browser:state, which
+ * makes the React app switch away from Director; this quiet variant keeps the
+ * app view intact while giving ProseMirror a laid-out, focused surface.
+ */
+function showTabQuiet(tabId: string): boolean {
+  if (!mainWindow || mainWindow.isDestroyed()) return false;
+  const entry = tabs.get(tabId);
+  const view = entry?.view;
+  if (!entry || !view || view.webContents?.isDestroyed()) return false;
+  try {
+    if (!mainWindow.contentView.children.includes(view)) {
+      mainWindow.contentView.addChildView(view);
+    }
+    if (typeof (view as any).setVisible === "function") {
+      (view as any).setVisible(true);
+    }
+    const b = mainWindow.getContentBounds();
+    // Keep the layout tree active for ProseMirror/Tiptap while keeping the native
+    // view positioned strictly off-screen so it never covers or flashes over Creative Studio.
+    view.setBounds({ x: -20000, y: -20000, width: b.width || 1280, height: b.height || 800 });
+    if (typeof view.webContents?.invalidate === "function") {
+      view.webContents.invalidate();
+    }
+    view.webContents?.focus();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function hideTabQuiet(tabId: string): void {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  const view = tabs.get(tabId)?.view;
+  if (!view) return;
+  try {
+    if (typeof (view as any).setVisible === "function") {
+      (view as any).setVisible(false);
+    }
+    view.setBounds({ x: -10000, y: -10000, width: 0, height: 0 });
+    if (mainWindow.contentView.children.includes(view)) {
+      mainWindow.contentView.removeChildView(view);
+    }
+  } catch {}
+  try { mainWindow.webContents.focus(); } catch {}
 }
 
 /**
@@ -2786,6 +2884,57 @@ ipcMain.handle("studio:flow:checkReadiness", async (_e: any, accountId: string) 
 ipcMain.handle("studio:flow:getWebviewHealth", async (_e: any, accountId: string) => {
   return googleFlowService.getWebviewHealth(accountId);
 });
+ipcMain.handle("studio:flow:getGoogleIdentity", async (_e: any, accountId: string) => {
+  return googleFlowService.getGoogleIdentity(accountId);
+});
+ipcMain.handle("studio:tts:listVoices", async () => {
+  return listEdgeVoices();
+});
+ipcMain.handle("studio:tts:elevenlabs:status", async () => {
+  return getElevenLabsStatus();
+});
+ipcMain.handle("studio:tts:elevenlabs:saveKey", async (_e: any, key: string) => {
+  const status = saveElevenLabsApiKey(key);
+  try {
+    const voices = await listElevenLabsVoices();
+    return { success: true, status, voices };
+  } catch (err: any) {
+    console.error("[tts] ElevenLabs key validation failed:", err?.message || err);
+    clearElevenLabsApiKey();
+    return { success: false, error: err?.message || String(err) };
+  }
+});
+ipcMain.handle("studio:tts:elevenlabs:clearKey", async () => {
+  return clearElevenLabsApiKey();
+});
+ipcMain.handle("studio:tts:elevenlabs:listVoices", async () => {
+  return listElevenLabsVoices();
+});
+ipcMain.handle("studio:tts:cartesia:status", async () => {
+  return getCartesiaStatus();
+});
+ipcMain.handle("studio:tts:cartesia:saveKey", async (_e: any, key: string) => {
+  const status = saveCartesiaApiKey(key);
+  try {
+    const voices = await listCartesiaVoices();
+    return { success: true, status, voices };
+  } catch (err: any) {
+    clearCartesiaApiKey();
+    return { success: false, error: err?.message || String(err) };
+  }
+});
+ipcMain.handle("studio:tts:cartesia:clearKey", async () => {
+  return clearCartesiaApiKey();
+});
+ipcMain.handle("studio:tts:cartesia:listVoices", async () => {
+  return listCartesiaVoices();
+});
+ipcMain.handle("studio:music:session", async (_e: any, accountId: string) => {
+  return inspectMusicSession(accountId);
+});
+ipcMain.handle("studio:music:autoLogin", async (_e: any, accountId: string) => {
+  return autoLoginMusic(accountId);
+});
 ipcMain.handle("studio:flow:registerWebview", async (_e: any, payload: { accountId: string; webContentsId: number; provider?: string }) => {
   if (payload?.accountId && payload?.webContentsId) {
     const registered = googleFlowService.registerCanvasWebview(
@@ -2803,6 +2952,9 @@ ipcMain.handle("studio:flow:unregisterWebview", async (_e: any, payload: { accou
     return { success: true };
   }
   return { success: false };
+});
+ipcMain.handle("studio:flow:canvasReady", async (_e: any, accountId: string) => {
+  return { ready: googleFlowService.isCanvasWebviewReady(String(accountId || "")) };
 });
 ipcMain.handle("studio:flow:submit", async (_e: any, payload: any) => {
   return googleFlowService.submitGeneration(payload);
@@ -3032,6 +3184,91 @@ ipcMain.handle("studio:jobs:getEvents", async (_e: any, payload: any, maybeConte
 ipcMain.handle("studio:jobs:getCorruptionReport", async () => {
   return studioJobManager.getCorruptionReport();
 });
+ipcMain.handle("studio:director:skills", async () => {
+  return listDirectorSkills();
+});
+ipcMain.handle("studio:director:generate", async (_e: any, params: any) => {
+  const concept = String(params?.concept || "").trim();
+  if (!concept) throw new Error("Konsep cerita wajib diisi.");
+  const accountId = String(params?.accountId || "");
+  const account = accountId ? store.getAccount(accountId) : undefined;
+  const group = account ? store.getGroup(account.groupId) : undefined;
+  const mode = params?.mode === "session" ? "session" : "local";
+  const provider = resolveDirectorProvider(group?.url);
+  let usedProvider: string | undefined;
+  const result = await generateDirectorData(
+    {
+      ...params,
+      concept: concept.slice(0, 5000),
+      episodeCount: Math.max(1, Math.min(12, Number(params?.episodeCount) || 1)),
+      targetEpisodeSeconds: Math.max(15, Math.min(600, Number(params?.targetEpisodeSeconds) || 60)),
+      mode,
+      accountId,
+    },
+    mode === "session" && account
+      ? async (prompt, _id) => {
+          if (!provider) {
+            throw new Error(
+              `URL layanan untuk akun ${account.name} tidak valid. Buka Tab Web dan pastikan alamat layanan LLM benar.`
+            );
+          }
+
+          const candidates = [];
+          for (const [tabId, tabEntry] of tabs.entries()) {
+            const wc = tabEntry.view?.webContents;
+            if (!wc || wc.isDestroyed()) continue;
+            candidates.push({
+              id: tabId,
+              accountId: tabEntry.state.accountId,
+              profileId: tabEntry.state.profileId,
+              url: wc.getURL() || tabEntry.state.url,
+              active: tabId === activeTabId,
+              destroyed: false,
+            });
+          }
+
+          const match = selectDirectorTab(candidates, {
+            accountId: account.id,
+            profileId: account.profileId,
+            provider,
+            activeTabId,
+          });
+          if (match) {
+            const entry = tabs.get(match.id);
+            const wc = entry?.view?.webContents;
+            if (wc && !wc.isDestroyed()) {
+              usedProvider = provider.label;
+              console.log(
+                `[Director] provider=${provider.id} tab=${match.id} host=${hostFromUrl(wc.getURL()) || "unknown"}`
+              );
+              // ProseMirror/Tiptap editors (Dola, Gemini) need a laid-out,
+              // focused surface to accept programmatic text. Attach the
+              // provider tab quietly (no renderer navigation) for the whole
+              // generation, then detach it and return to Director.
+              const quiet = !isBrowserSurfaceActive() && showTabQuiet(match.id);
+              try {
+                if (quiet) await new Promise((resolve) => setTimeout(resolve, 600));
+                return await directorLlmSession.generateOnWebContents(
+                  wc,
+                  prompt,
+                  provider,
+                  120000,
+                  true
+                );
+              } finally {
+                if (quiet) hideTabQuiet(match.id);
+              }
+            }
+          }
+
+          usedProvider = provider.label;
+          console.log(`[Director] provider=${provider.id} tab=new host=${hostFromUrl(provider.chatUrl) || "unknown"}`);
+          return directorLlmSession.generate(prompt, account.profileId, provider);
+        }
+      : undefined
+  );
+  return { ...result, sessionProvider: usedProvider || provider?.label };
+});
 ipcMain.handle("studio:autoPilot:start", async (_e: any, params: any) => {
   return autoPilotOrchestrator.startPipeline(params);
 });
@@ -3041,14 +3278,97 @@ ipcMain.handle("studio:autoPilot:cancel", async (_e: any, sessionId: string) => 
 ipcMain.handle("studio:autoPilot:getSession", async (_e: any, sessionId: string) => {
   return autoPilotJobManager.getSession(sessionId);
 });
+// Recomputes only the music score (mood detection, library reuse, Flow Music)
+// so changing a shot's music mood does not require re-rendering every video.
+ipcMain.handle("studio:music:rebuild", async (_e: any, params: any) => {
+  const projectId = String(params?.projectId || "");
+  const accountId = String(params?.accountId || "");
+  if (!projectId) throw new Error("Project ID is required.");
+  const project = studioProjectManager.getProject(projectId);
+  if (!project) throw new Error("Project tidak ditemukan.");
+  const account = accountId ? store?.getAccount?.(accountId) : undefined;
+  if (!account) {
+    throw new Error("Pilih akun Google Flow yang terhubung sebelum menyusun musik otomatis.");
+  }
+  const renderShots = (project.shots || []).filter((shot: any) => !shot.excludedFromRender);
+  if (renderShots.length === 0) {
+    throw new Error("Tidak ada shot yang bisa diberi musik.");
+  }
+
+  const scoring = await buildAutomaticMusicCues({
+    project,
+    shots: renderShots,
+    accountId,
+    profileId: account?.profileId || "default",
+    fps: project.exportSettings?.fps || 30,
+  });
+  if (!scoring.cues.some((cue) => cue.status === "completed" && cue.audioUrl)) {
+    throw new Error("Tidak ada cue musik yang berhasil dibuat. Periksa sesi Google Flow Music lalu coba lagi.");
+  }
+
+  const soundtrack = { ...(project.soundtrack || {}), excludedFromRender: false };
+  const { timeline, updatedShots: finalShots } = buildMultitrackTimeline({
+    ...project,
+    shots: renderShots,
+    soundtrack,
+    musicCues: scoring.cues,
+    overlays: project.overlays,
+    sfxClips: project.sfxClips,
+  });
+  const finalShotById = new Map(finalShots.map((shot: any) => [shot.id, shot]));
+  const updated = studioProjectManager.saveProject({
+    ...project,
+    shots: (project.shots || []).map((shot: any) => ({
+      ...(finalShotById.get(shot.id) || shot),
+      excludedFromRender: Boolean(shot.excludedFromRender),
+    })),
+    soundtrack,
+    musicCues: scoring.cues,
+    timeline,
+    updatedAt: Date.now(),
+  });
+  return {
+    success: true,
+    project: updated,
+    generated: scoring.generated,
+    reused: scoring.reused,
+    failed: scoring.failed,
+  };
+});
 ipcMain.handle("studio:execution:start", async (_e: any, params: any) => {
   const account = store?.getAccount?.(params?.accountId);
+  try {
+    const readiness = await googleFlowService.verifyGenerationReadiness(params?.accountId);
+    if (!readiness?.isReady) {
+      throw new Error(`PREFLIGHT_FAILED: ${readiness?.reason || "Google Flow belum siap untuk generasi."}`);
+    }
+  } catch (err: any) {
+    if (String(err?.message || "").startsWith("PREFLIGHT_FAILED")) throw err;
+    // Do not block execution on a transient readiness probe failure.
+  }
   return workflowExecutionService.startExecution({
     project: params?.project,
     accountId: params?.accountId,
     profileId: account?.profileId,
     expectedProjectRevision: params?.expectedProjectRevision,
   });
+});
+// Pre-run cost preview. Advisory only: it tells the canvas what a run is about
+// to generate before the user confirms, and never blocks a run by itself.
+ipcMain.handle("studio:execution:preflight", async (_e: any, params: any) => {
+  const project = params?.project;
+  try {
+    const estimate = project ? estimateExecutionCost(project) : null;
+    let readiness: any = null;
+    try {
+      readiness = await googleFlowService.verifyGenerationReadiness(params?.accountId);
+    } catch {
+      // Readiness is reported for information; the start handler gates on it.
+    }
+    return { success: true, estimate, readiness };
+  } catch (err: any) {
+    return { success: false, error: err?.message || String(err), estimate: null, readiness: null };
+  }
 });
 ipcMain.handle("studio:execution:cancel", async (_e: any, executionId: string) => {
   return workflowExecutionService.cancelExecution(executionId);
@@ -3704,9 +4024,15 @@ ipcMain.handle("bulk:deleteProfiles", async (_e: any, profileIds: string[]) => {
 
 // Global security: allow controlled webview attachment for Canvas Browser nodes, enforce secure navigation
 app.on("web-contents-created", (_event:any, contents:any)=>{
+  try {
+    if (contents?.getType?.() === "webview") {
+      contents.setBackgroundThrottling?.(false);
+    }
+  } catch {}
   contents.on("will-attach-webview", (_waEvent:any, webPreferences:any, _params:any)=> {
     webPreferences.nodeIntegration = false;
     webPreferences.contextIsolation = true;
+    try { webPreferences.backgroundThrottling = false; } catch {}
   });
   contents.on("will-navigate", (event:any, url:string)=>{
     if(url.startsWith("file://") || url.startsWith("app://") || url.startsWith("http://localhost:5174") || url.startsWith("http://127.0.0.1:5174") || url === "about:blank" || url.startsWith("blob:") || url.startsWith("data:")) return;
@@ -3869,7 +4195,11 @@ app.whenReady().then(async ()=>{
     }
   });
 
-  // Media protocol for serving local Studio video clips safely to renderer
+  // Media protocol for serving local Studio video clips safely to renderer.
+  // Chromium only allows video.currentTime seeking when the response advertises
+  // byte ranges and answers Range requests with 206. Returning a plain 200
+  // stream (the previous behavior) made every clip report seekable [0,0], so the
+  // picture stayed frozen while the playhead moved.
   protocol.handle('media', async (request) => {
     try {
       const url = new URL(request.url);
@@ -3879,18 +4209,75 @@ app.whenReady().then(async ()=>{
       }
       const dataRoot = getDataRoot();
       const resolved = path.resolve(filePath);
-      if (resolved.startsWith(dataRoot) && fs.existsSync(resolved)) {
-        // Expose CORS on media responses so the renderer may draw decoded video
-        // frames into a canvas (timeline thumbnail strips). Without this header
-        // the canvas is tainted and every toDataURL() call throws, which is why
-        // V1 clip thumbnails silently never appeared.
-        const upstream = await net.fetch(`file:///${resolved.replace(/\\/g, '/')}`);
-        const headers = new Headers(upstream.headers);
-        headers.set('Access-Control-Allow-Origin', '*');
-        headers.set('Access-Control-Allow-Headers', '*');
-        return new Response(upstream.body, { status: upstream.status, headers });
+      if (!resolved.startsWith(dataRoot) || !fs.existsSync(resolved)) {
+        return new Response("Not Found", { status: 404 });
       }
-      return new Response("Not Found", { status: 404 });
+      const stat = fs.statSync(resolved);
+      if (!stat.isFile()) return new Response("Not Found", { status: 404 });
+
+      const total = stat.size;
+      const ext = path.extname(resolved).toLowerCase();
+      const mimeTypes: Record<string, string> = {
+        '.mp4': 'video/mp4',
+        '.m4v': 'video/mp4',
+        '.mov': 'video/quicktime',
+        '.webm': 'video/webm',
+        '.mkv': 'video/x-matroska',
+        '.mp3': 'audio/mpeg',
+        '.m4a': 'audio/mp4',
+        '.aac': 'audio/aac',
+        '.wav': 'audio/wav',
+        '.ogg': 'audio/ogg',
+        '.flac': 'audio/flac',
+        '.png': 'image/png',
+        '.jpg': 'image/jpeg',
+        '.jpeg': 'image/jpeg',
+        '.webp': 'image/webp',
+        '.gif': 'image/gif',
+      };
+      const headers = new Headers();
+      headers.set('Content-Type', mimeTypes[ext] || 'application/octet-stream');
+      // Expose CORS on media responses so the renderer may draw decoded video
+      // frames into a canvas (timeline thumbnail strips). Without this header
+      // the canvas is tainted and every toDataURL() call throws.
+      headers.set('Access-Control-Allow-Origin', '*');
+      headers.set('Access-Control-Allow-Headers', '*');
+      headers.set('Accept-Ranges', 'bytes');
+
+      const rangeHeader = request.headers.get('range');
+      let start = 0;
+      let end = Math.max(0, total - 1);
+      let status = 200;
+      if (rangeHeader) {
+        const match = /^bytes=(\d*)-(\d*)$/.exec(rangeHeader.trim());
+        const suffixLength = match && !match[1] && match[2] ? Number(match[2]) : NaN;
+        if (!match) {
+          headers.set('Content-Range', `bytes */${total}`);
+          return new Response(null, { status: 416, headers });
+        }
+        if (Number.isFinite(suffixLength)) {
+          start = Math.max(0, total - suffixLength);
+          end = Math.max(0, total - 1);
+        } else {
+          start = match[1] ? Number(match[1]) : 0;
+          end = match[2] ? Number(match[2]) : Math.max(0, total - 1);
+          end = Math.min(end, Math.max(0, total - 1));
+        }
+        if (start < 0 || start >= total || end < start) {
+          headers.set('Content-Range', `bytes */${total}`);
+          return new Response(null, { status: 416, headers });
+        }
+        status = 206;
+        headers.set('Content-Range', `bytes ${start}-${end}/${total}`);
+      }
+
+      const length = total === 0 ? 0 : end - start + 1;
+      headers.set('Content-Length', String(length));
+      if (request.method === 'HEAD' || length === 0) {
+        return new Response(null, { status, headers });
+      }
+      const stream = fs.createReadStream(resolved, { start, end });
+      return new Response(Readable.toWeb(stream) as unknown as ReadableStream, { status, headers });
     } catch (e: any) {
       return new Response(e.message, { status: 500 });
     }
@@ -3921,7 +4308,26 @@ app.whenReady().then(async ()=>{
       sink: ({ type, execution }) => {
         if (mainWindow && !mainWindow.isDestroyed()) {
           mainWindow.webContents.send("studio:execution:event", { type, execution });
+          try {
+            const progress = Math.max(0, Math.min(100, Number(execution?.progressPercent) || 0));
+            if (execution?.status === "running" || execution?.status === "validating" || execution?.status === "queued") {
+              mainWindow.setProgressBar(progress / 100);
+            } else {
+              mainWindow.setProgressBar(-1);
+            }
+          } catch {}
         }
+        const terminal = execution?.status === "completed" || execution?.status === "failed" || execution?.status === "cancelled";
+        if (terminal && Notification.isSupported()) {
+          try {
+            const title = execution?.status === "completed" ? "Auto-Pilot selesai" : execution?.status === "failed" ? "Auto-Pilot gagal" : execution?.status === "cancelled" ? "Auto-Pilot dibatalkan" : "Auto-Pilot terblokir";
+            const body = execution?.error || execution?.masterVideoPath || `Proyek ${execution?.projectId || ""}`.trim();
+            new Notification({ title, body }).show();
+          } catch {}
+        }
+        try {
+          if (app.dock) app.dock.setBadge(workflowExecutionService.hasActiveExecutions() ? String(workflowExecutionService.listActiveExecutions().length) : "");
+        } catch {}
       },
     });
   } catch (flowInitErr) {
@@ -3968,6 +4374,23 @@ app.on("before-quit", (e:any)=>{
     clearInterval(sleepingTabsCheckTimer);
     sleepingTabsCheckTimer = null;
   }
+  try {
+    if (workflowExecutionService?.hasActiveExecutions?.()) {
+      const choice = dialog.showMessageBoxSync((mainWindow as any) || undefined, {
+        type: "warning",
+        buttons: ["Batal", "Tutup dan batalkan eksekusi"],
+        defaultId: 0,
+        cancelId: 0,
+        title: "Auto-Pilot masih berjalan",
+        message: "Ada eksekusi Auto-Pilot yang masih berjalan. Menutup aplikasi akan membatalkannya; shot yang sudah selesai disimpan dan bisa dilanjutkan nanti.",
+      });
+      if (choice === 0) {
+        e.preventDefault();
+        return;
+      }
+      try { workflowExecutionService.listActiveExecutions().forEach((run) => workflowExecutionService.cancelExecution(run.executionId)); } catch {}
+    }
+  } catch {}
   try { store.flushWorkspaceSave(); } catch {} // Phase P: persist coalesced timestamps before shutdown
   try { void flowSessionManager.shutdownAll(); } catch {}
   console.log("[app] before-quit", e?.preventDefault ? "preventable" : "");

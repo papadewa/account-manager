@@ -176,8 +176,21 @@ contextBridge.exposeInMainWorld("api", {
   showItemInFolder: (p: string) => ipcRenderer.invoke("shell:showItemInFolder", p),
   studioRenderMaster: (payload: any) => ipcRenderer.invoke("studio:renderMaster", payload),
   studioCheckFlowStatus: (accountId: string) => ipcRenderer.invoke("studio:flow:checkStatus", accountId),
+  studioCheckFlowCanvasReady: (accountId: string) => ipcRenderer.invoke("studio:flow:canvasReady", accountId),
   studioCheckFlowReadiness: (accountId: string) => ipcRenderer.invoke("studio:flow:checkReadiness", accountId),
   studioGetFlowWebviewHealth: (accountId: string) => ipcRenderer.invoke("studio:flow:getWebviewHealth", accountId),
+  studioGetGoogleIdentity: (accountId: string) => ipcRenderer.invoke("studio:flow:getGoogleIdentity", accountId),
+  studioListTtsVoices: () => ipcRenderer.invoke("studio:tts:listVoices"),
+  studioGetElevenLabsStatus: () => ipcRenderer.invoke("studio:tts:elevenlabs:status"),
+  studioSaveElevenLabsKey: (key: string) => ipcRenderer.invoke("studio:tts:elevenlabs:saveKey", key),
+  studioClearElevenLabsKey: () => ipcRenderer.invoke("studio:tts:elevenlabs:clearKey"),
+  studioListElevenLabsVoices: () => ipcRenderer.invoke("studio:tts:elevenlabs:listVoices"),
+  studioGetCartesiaStatus: () => ipcRenderer.invoke("studio:tts:cartesia:status"),
+  studioSaveCartesiaKey: (key: string) => ipcRenderer.invoke("studio:tts:cartesia:saveKey", key),
+  studioClearCartesiaKey: () => ipcRenderer.invoke("studio:tts:cartesia:clearKey"),
+  studioListCartesiaVoices: () => ipcRenderer.invoke("studio:tts:cartesia:listVoices"),
+  studioGetMusicSession: (accountId: string) => ipcRenderer.invoke("studio:music:session", accountId),
+  studioAutoLoginMusic: (accountId: string) => ipcRenderer.invoke("studio:music:autoLogin", accountId),
   studioRegisterFlowWebview: (payload: { accountId: string; webContentsId: number; provider?: string }) => ipcRenderer.invoke("studio:flow:registerWebview", payload),
   studioUnregisterFlowWebview: (payload: { accountId: string; provider?: string }) => ipcRenderer.invoke("studio:flow:unregisterWebview", payload),
   studioSubmitFlowGeneration: (payload: any) => ipcRenderer.invoke("studio:flow:submit", payload),
@@ -195,13 +208,20 @@ contextBridge.exposeInMainWorld("api", {
     ipcRenderer.on("studio:flowFileDownloaded", handler);
     return () => ipcRenderer.removeListener("studio:flowFileDownloaded", handler);
   },
+  // Creative Director agent
+  directorSkills: () => ipcRenderer.invoke("studio:director:skills"),
+  directorGenerate: (payload: any) => ipcRenderer.invoke("studio:director:generate", payload),
   // Auto-Pilot End-to-End Pipeline
   studioStartAutoPilot: (payload: { project: any; accountId: string }) => ipcRenderer.invoke("studio:autoPilot:start", payload),
   studioCancelAutoPilot: () => ipcRenderer.invoke("studio:autoPilot:cancel"),
   studioGetAutoPilotSession: () => ipcRenderer.invoke("studio:autoPilot:getSession"),
+  studioRebuildMusicCues: (projectId: string, accountId: string) =>
+    ipcRenderer.invoke("studio:music:rebuild", { projectId, accountId }),
   // Canonical workflow execution API
   studioStartExecution: (payload: { project: any; accountId: string; expectedProjectRevision?: number }) =>
     ipcRenderer.invoke("studio:execution:start", payload),
+  studioPreflightExecution: (payload: { project: any; accountId: string }) =>
+    ipcRenderer.invoke("studio:execution:preflight", payload),
   studioCancelExecution: (executionId: string) => ipcRenderer.invoke("studio:execution:cancel", executionId),
   studioRetryExecution: (executionId: string) => ipcRenderer.invoke("studio:execution:retry", executionId),
   studioGetExecution: (executionId: string) => ipcRenderer.invoke("studio:execution:get", executionId),

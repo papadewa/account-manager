@@ -18,26 +18,34 @@ export interface PromptCharacter {
   id: string;
   name?: string;
   description?: string;
+  imageRef?: string;
 }
 
 export interface PromptShot {
   id: string;
   visualPrompt?: string;
   characters?: string[];
+  referenceImage?: string;
+  /** Additional references already attached to the shot (e.g. a prop card). */
+  referenceImages?: string[];
+  /** Spoken line for the shot. It is written into the prompt so Flow's Veo
+   *  generation speaks and lip-syncs the same text the timeline dubs. */
+  narration?: string;
   /** Optional note that accompanies a reference image attached to the shot. */
   referenceNote?: string;
 }
 
 /**
  * Extra canvas cards (text direction, image/video reference) that can be wired
- * into a shot. Only their text reaches the provider; media files themselves are
- * not uploadable to Flow yet.
+ * into a shot. Media files (imageRef / mediaUrl) can be attached as reference
+ * images for Google Flow generation.
  */
 export interface PromptCanvasNode {
   id: string;
-  kind: "text" | "image" | "video" | string;
+  kind: "text" | "image" | "property" | "video" | string;
   label?: string;
   text?: string;
+  mediaUrl?: string;
 }
 
 export interface PromptEdge {
@@ -53,7 +61,19 @@ export interface ComposedShotPrompt {
   /** Character ids that contributed to this prompt. */
   characterIds: string[];
   characterNames: string[];
+  /** Reference image (character imageRef or shot reference image). */
+  referenceImage?: string;
+  /**
+   * Every reference the graph wires into this shot, ordered: shot reference,
+   * image/property cards, then connected characters. Flow accepts several chips
+   * in one prompt column, so a shot can carry its character plus a prop or
+   * location reference instead of silently dropping all but the first.
+   */
+  referenceImages?: string[];
 }
+
+/** Flow renders one chip per reference; keep the prompt bar readable. */
+export const MAX_SHOT_REFERENCES = 3;
 
 const CHARACTER_HEADER = "Konsistensi karakter (pertahankan di setiap shot):";
 
@@ -168,15 +188,29 @@ export function composeShotPrompt(params: {
     (node) => node && wiredNodeIds.has(String(node.id || ""))
   );
 
+  // Dialogue is part of the video prompt, not only of the TTS track. Veo
+  // renders the spoken line with matching lip movement only when the exact
+  // words reach the prompt, so dubbing later lands on the right mouth shapes.
+  const spokenLine = String(params.shot?.narration || "")
+    .trim()
+    .replace(/\s*\n\s*/g, " ");
+
   const visualReferences: string[] = [];
   const referenceNote = String(params.shot?.referenceNote || "").trim();
   if (referenceNote) visualReferences.push(`Acuan shot: ${referenceNote}`);
   for (const node of connectedNodes) {
-    if (node.kind !== "image" && node.kind !== "video") continue;
+    if (node.kind !== "image" && node.kind !== "property" && node.kind !== "video") continue;
     const text = normalizeCharacterDescription(node.text);
-    if (!text) continue;
-    const label = String(node.label || "").trim() || (node.kind === "image" ? "Gambar" : "Video");
-    visualReferences.push(`${label} (${node.kind === "image" ? "gambar" : "video"}): ${text}`);
+    const kindLabel =
+      node.kind === "property" ? "properti" : node.kind === "image" ? "gambar" : "video";
+    const label =
+      String(node.label || "").trim() ||
+      (node.kind === "property" ? "Properti" : node.kind === "image" ? "Gambar" : "Video");
+    if (text) {
+      visualReferences.push(`${label} (${kindLabel}): ${text}`);
+    } else if (node.mediaUrl || node.kind === "image") {
+      visualReferences.push(`${label} (${kindLabel}): Acu gambar referensi yang dilampirkan agar visual konsisten`);
+    }
   }
 
   const directions = connectedNodes
@@ -192,6 +226,13 @@ export function composeShotPrompt(params: {
   if (lines.length > 0) {
     blocks.push(`${CHARACTER_HEADER}\n${lines.map((line) => `- ${line}`).join("\n")}`);
   }
+  if (spokenLine) {
+    const speakers =
+      characterNames.length > 0 ? ` oleh ${characterNames.join(" dan ")}` : "";
+    blocks.push(
+      `Dialog yang diucapkan${speakers} (gerak bibir sinkron, ucapkan persis teks berikut tanpa menampilkan teks di layar):\n"${spokenLine}"`
+    );
+  }
   if (visualReferences.length > 0) {
     blocks.push(`Referensi visual:\n${visualReferences.map((line) => `- ${line}`).join("\n")}`);
   }
@@ -204,8 +245,30 @@ export function composeShotPrompt(params: {
     .join("\n\n");
   const trailingBlocks = blocks.filter((block) => !block.startsWith("Gaya visual konsisten"));
 
+  // Order matters: the shot's own reference wins, then media cards, then the
+  // characters wired to the shot. Duplicates are dropped so a character that
+  // also has an image card does not consume two chips.
+  const referenceImages: string[] = [];
+  const pushReference = (value?: unknown) => {
+    const text = typeof value === "string" ? value.trim() : "";
+    if (!text || referenceImages.length >= MAX_SHOT_REFERENCES) return;
+    if (!referenceImages.includes(text)) referenceImages.push(text);
+  };
+
+  pushReference(params.shot?.referenceImage);
+  for (const value of params.shot?.referenceImages || []) pushReference(value);
+  for (const node of connectedNodes) {
+    if (node.kind !== "image" && node.kind !== "property") continue;
+    pushReference(node.mediaUrl);
+  }
+  for (const character of allCharacters) {
+    if (!character || !connectedIds.has(String(character.id || "").trim())) continue;
+    pushReference(character.imageRef);
+  }
+  const referenceImage = referenceImages[0];
+
   if (!header && trailingBlocks.length === 0) {
-    return { prompt: basePrompt, basePrompt, characterIds, characterNames };
+    return { prompt: basePrompt, basePrompt, characterIds, characterNames, referenceImage, referenceImages };
   }
 
   return {
@@ -213,5 +276,7 @@ export function composeShotPrompt(params: {
     basePrompt,
     characterIds,
     characterNames,
+    referenceImage,
+    referenceImages,
   };
 }

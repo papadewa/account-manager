@@ -75,6 +75,42 @@ export type DownloadState = "IDLE" | "DOWNLOADING" | "DOWNLOADED" | "FAILED";
 export type ValidationState = "UNVALIDATED" | "VALIDATING" | "VALID" | "INVALID";
 export type RegistrationState = "UNREGISTERED" | "REGISTERED";
 
+export interface ReferenceImageAttachment {
+  /** Position in the requested reference order (0 = primary reference). */
+  index: number;
+  /** Local path, or `inline:<mime>` for a base64 reference. */
+  source: string;
+  sha256?: string;
+  fileName?: string;
+  method?: string;
+  applied: boolean;
+  chipCountBefore?: number;
+  chipCountAfter?: number;
+  chipImageSrc?: string;
+  thumbnailConfirmed?: boolean;
+  warning?: string;
+  verifiedAt: number;
+}
+
+/**
+ * Auditable receipt of what the Google Flow prompt column actually received.
+ * Persisted with the job so a paid render can be explained after the fact.
+ */
+export interface ReferenceImageEvidence {
+  requestedCount: number;
+  attachedCount: number;
+  attachments: ReferenceImageAttachment[];
+  verifiedAt: number;
+  warning?: string;
+}
+
+/** Reference-vs-render comparison sheet a person can judge in one glance. */
+export interface CharacterReferenceSheetRecord {
+  path: string;
+  frames: number[];
+  createdAt: number;
+}
+
 export interface FlowGenerationJob {
   jobId: string;
   projectId: string;
@@ -87,6 +123,11 @@ export interface FlowGenerationJob {
   aspectRatio: "16:9" | "9:16" | "1:1";
   durationSeconds: number;
   shotNumber?: number;
+  referenceImagePath?: string;
+  /** Verified attached as a chip in Flow's prompt column, not just requested. */
+  referenceImageApplied?: boolean;
+  referenceImageEvidence?: ReferenceImageEvidence;
+  characterReferenceSheet?: CharacterReferenceSheetRecord;
   stage?: FlowGenerationStage;
   submissionState?: SubmissionState;
   providerState?: ProviderState;
@@ -133,6 +174,10 @@ export interface FlowGenerationJob {
     durationSeconds?: number;
     mode?: string;
     verifiedAt?: number;
+    /** Config re-read from the live settings pill after the prompt was typed. */
+    reverifiedAfterPrompt?: boolean;
+    /** Duration options the provider settings sheet exposed for this run. */
+    availableDurations?: number[];
   };
   actualOutputConfig?: any;
   error?: string;
@@ -374,6 +419,22 @@ class StudioJobManager {
       updatedAt: now,
     };
     this.jobs.set(jobId, updated);
+
+    // Evidence must survive a restart: the legacy JSON is a cache, while the
+    // SQLite metadata column is what load() restores from.
+    if (
+      updates.referenceImageEvidence !== undefined ||
+      updates.characterReferenceSheet !== undefined
+    ) {
+      try {
+        this.sqliteStore.mergeJobMetadata(jobId, {
+          referenceImageEvidence: updated.referenceImageEvidence,
+          characterReferenceSheet: updated.characterReferenceSheet,
+        });
+      } catch (metaErr) {
+        console.warn(`[StudioJobManager] Warning saving evidence metadata for ${jobId}:`, metaErr);
+      }
+    }
 
     // 1. Checkpoint Synchronization
     if (updates.stage) {

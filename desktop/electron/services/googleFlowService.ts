@@ -1,5 +1,6 @@
 import fs from "fs";
 import path from "path";
+import { createHash } from "crypto";
 import type { WebContents } from "electron";
 import * as electronModule from "electron";
 
@@ -7,7 +8,14 @@ const electronWebContents: any = (electronModule as any)?.webContents || (electr
 const session: any = (electronModule as any)?.session || (electronModule as any)?.default?.session;
 const net: any = (electronModule as any)?.net || (electronModule as any)?.default?.net;
 import { getDataRoot } from "../portable.js";
-import { studioJobManager, FlowGenerationJob, FlowJobStatus, FlowGenerationStage } from "./studioJobManager.js";
+import {
+  studioJobManager,
+  FlowGenerationJob,
+  FlowJobStatus,
+  FlowGenerationStage,
+  ReferenceImageAttachment,
+  ReferenceImageEvidence,
+} from "./studioJobManager.js";
 import { studioProjectManager } from "./studioProjectManager.js";
 import { validateVideoFile } from "./mediaValidator.js";
 import { assetManager } from "./assetManager.js";
@@ -19,12 +27,13 @@ import {
   flowAutomationController,
 } from "./flowAutomation/index.js";
 import { flowBaselineManager } from "./flowAutomation/flowBaselineManager.js";
-import { normalizeFlowAspectRatio, resolveFlowDuration } from "./flowAutomation/flowConfig.js";
+import { normalizeFlowAspectRatio } from "./flowAutomation/flowConfig.js";
 import {
   canvasWebviewRegistry,
   type CanvasWebviewProvider,
 } from "./flowAutomation/canvasWebviewRegistry.js";
 import { flowSessionManager } from "./flowSessionManager.js";
+import { MAX_SHOT_REFERENCES } from "../../../shared/shotPrompt.js";
 
 export type FlowConnectionStatus =
   | "NOT_INITIALIZED"
@@ -62,6 +71,103 @@ export interface SubmitGenerationPayload {
   aspectRatio: "16:9" | "9:16" | "1:1";
   durationSeconds?: number;
   shotNumber: number;
+  referenceImagePath?: string;
+  /** Every reference wired into the shot; the primary reference is first. */
+  referenceImagePaths?: string[];
+}
+
+export function resolveReferenceImageFile(rawRef?: string): { filePath?: string; base64Data?: string; mimeType?: string } {
+  if (!rawRef || typeof rawRef !== "string") return {};
+  const trimmed = rawRef.trim();
+  if (!trimmed) return {};
+
+  // Case 1: Base64 data URL
+  const base64Match = trimmed.match(/^data:(image\/[a-zA-Z0-9\+\-\.]+);base64,(.+)$/);
+  if (base64Match) {
+    const mimeType = base64Match[1];
+    const base64Data = base64Match[2];
+    try {
+      const ext = mimeType.includes("jpeg") || mimeType.includes("jpg") ? ".jpg" : mimeType.includes("webp") ? ".webp" : ".png";
+      const cacheDir = path.join(getDataRoot(), "cache", "flow_references");
+      if (!fs.existsSync(cacheDir)) {
+        fs.mkdirSync(cacheDir, { recursive: true });
+      }
+      const fileName = `ref_${Date.now()}_${Math.random().toString(36).slice(2, 8)}${ext}`;
+      const filePath = path.join(cacheDir, fileName);
+      fs.writeFileSync(filePath, Buffer.from(base64Data, "base64"));
+      return { filePath, base64Data, mimeType };
+    } catch (e) {
+      console.warn("[GoogleFlowService] Gagal menyimpan base64 reference image ke file:", e);
+      return { base64Data, mimeType };
+    }
+  }
+
+  // Case 2: file:/// URI
+  let localPath = trimmed;
+  if (localPath.startsWith("file:///")) {
+    localPath = decodeURIComponent(localPath.replace(/^file:\/\/\/?/, ""));
+    if (/^[a-zA-Z]:/.test(localPath)) {
+      localPath = path.normalize(localPath);
+    }
+  }
+
+  // Case 3: Local file on disk
+  if (fs.existsSync(localPath)) {
+    try {
+      const ext = path.extname(localPath).toLowerCase();
+      const mimeType = ext === ".jpg" || ext === ".jpeg" ? "image/jpeg" : ext === ".webp" ? "image/webp" : "image/png";
+      const base64Data = fs.readFileSync(localPath).toString("base64");
+      return { filePath: path.resolve(localPath), base64Data, mimeType };
+    } catch {
+      return { filePath: path.resolve(localPath) };
+    }
+  }
+
+  return {};
+}
+
+function describeReferenceSource(raw: string): string {
+  const trimmed = raw.trim();
+  // A base64 data URL must never reach the job record verbatim: it is the
+  // image itself, not a locator.
+  if (/^data:image\//i.test(trimmed)) {
+    const mime = trimmed.slice(5, trimmed.indexOf(";")) || "image";
+    return `inline:${mime}`;
+  }
+  return trimmed;
+}
+
+function hashReference(refInfo: { filePath?: string; base64Data?: string }): string | undefined {
+  try {
+    const bytes = refInfo.base64Data
+      ? Buffer.from(refInfo.base64Data, "base64")
+      : refInfo.filePath
+        ? fs.readFileSync(refInfo.filePath)
+        : null;
+    if (!bytes) return undefined;
+    return createHash("sha256").update(bytes).digest("hex");
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * References to attach for one submission, in graph order, de-duplicated and
+ * capped at what Flow's prompt bar can hold.
+ */
+export function resolveReferenceImagePaths(payload: {
+  referenceImagePath?: string;
+  referenceImagePaths?: string[];
+}): string[] {
+  const paths: string[] = [];
+  const push = (value?: unknown) => {
+    const text = typeof value === "string" ? value.trim() : "";
+    if (!text || paths.includes(text) || paths.length >= MAX_SHOT_REFERENCES) return;
+    paths.push(text);
+  };
+  for (const value of payload.referenceImagePaths || []) push(value);
+  push(payload.referenceImagePath);
+  return paths;
 }
 
 export interface ProviderCapability {
@@ -111,6 +217,53 @@ class GoogleFlowService {
   public unregisterCanvasWebview(accountId: string, provider: string = "google_flow") {
     canvasWebviewRegistry.unregister(accountId, provider as CanvasWebviewProvider);
     console.log(`[GoogleFlowService] Unregistered Canvas webview for account ${accountId} (${provider})`);
+  }
+
+  /**
+   * True when the visible Flow Canvas <webview> for this account is mounted and
+   * registered. Auto-Pilot uses this as a gate so it never silently drives a
+   * hidden background worker instead of the surface the user sees.
+   */
+  public isCanvasWebviewReady(accountId: string): boolean {
+    const wc = canvasWebviewRegistry.resolve(accountId, "google_flow");
+    return Boolean(wc && !(wc as any).isDestroyed?.());
+  }
+
+  /**
+   * Reads the Google identity currently signed into the visible Flow canvas.
+   * Flow Music uses its own OAuth handshake, so the selected account's email is
+   * needed to preselect the same Google account and avoid the wrong profile.
+   */
+  public async getGoogleIdentity(accountId: string): Promise<{ email?: string; name?: string; source: string }> {
+    const wc = canvasWebviewRegistry.resolve(accountId, "google_flow");
+    if (!wc || wc.isDestroyed?.()) {
+      return { source: "flow-webview-unavailable" };
+    }
+    try {
+      const identity = await wc.executeJavaScript(`
+        (function() {
+          const nodes = Array.from(document.querySelectorAll('[aria-label*="Akun Google" i], [aria-label*="Google Account" i]'));
+          for (const node of nodes) {
+            const label = node.getAttribute('aria-label') || '';
+            const email = (label.match(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}/) || [])[0] || '';
+            if (email) {
+              const nameMatch = label.match(/Akun Google:\s*([^\n(]+)/i) || label.match(/Google Account:\s*([^\n(]+)/i);
+              return { email, name: nameMatch ? nameMatch[1].trim() : '', source: 'flow-account-button' };
+            }
+          }
+          const text = document.body ? document.body.innerText : '';
+          const email = (text.match(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}/) || [])[0] || '';
+          return { email, name: '', source: email ? 'flow-page-text' : 'not-found' };
+        })();
+      `, true);
+      return {
+        email: identity?.email || undefined,
+        name: identity?.name || undefined,
+        source: identity?.source || "not-found",
+      };
+    } catch (error: any) {
+      return { source: `identity-error:${error?.message || error}` };
+    }
   }
 
   public init(deps: {
@@ -224,7 +377,18 @@ class GoogleFlowService {
         ensureReady: ensureOpen,
       });
       if (workerRes.session && workerRes.session.webContents && !workerRes.session.webContents.isDestroyed()) {
-        return { webContents: workerRes.session.webContents };
+        const workerWc = workerRes.session.webContents;
+        if (workerWc.isLoading()) {
+          await this.waitForPageReady(workerWc, 10000);
+        }
+        // A worker can be alive but sitting on Flow's signed-out marketing
+        // page (no projects, no prompt). Returning it makes Auto-Pilot fail
+        // readiness even though a signed-in tab for the same profile is open.
+        // Prefer a usable worker, otherwise fall through to live tabs.
+        if (await this.isFlowPageUsable(workerWc)) {
+          return { webContents: workerWc };
+        }
+        console.warn(`[GoogleFlowService] Background worker for ${accountId} is not on a usable Flow page; trying open tabs.`);
       }
     } catch (workerErr) {
       console.warn(`[GoogleFlowService] Warning accessing background worker for ${accountId}:`, workerErr);
@@ -257,7 +421,9 @@ class GoogleFlowService {
         if (wc.isLoading()) {
           await this.waitForPageReady(wc, 12000);
         }
-        return { webContents: wc };
+        if (await this.isFlowPageUsable(wc)) {
+          return { webContents: wc };
+        }
       }
     }
 
@@ -274,7 +440,9 @@ class GoogleFlowService {
           } else if (wc.isLoading()) {
             await this.waitForPageReady(wc, 12000);
           }
-          return { webContents: wc };
+          if (await this.isFlowPageUsable(wc)) {
+            return { webContents: wc };
+          }
         }
       }
     }
@@ -296,7 +464,10 @@ class GoogleFlowService {
         : "https://flow.google.com/";
 
       if (this.createTabFn) {
-        const result = this.createTabFn(account, group, undefined, targetUrl, false);
+        // Auto-Pilot needs a laid-out viewport for DOM measurement and trusted
+        // clicks, so open the Flow tab as the active tab instead of a hidden
+        // background tab (which renders at 0x0).
+        const result = this.createTabFn(account, group, undefined, targetUrl, true);
         if (result && result.tabId && this.tabsMap) {
           const entry = this.tabsMap.get(result.tabId);
           if (entry && entry.view && !entry.view.webContents?.isDestroyed()) {
@@ -561,6 +732,36 @@ class GoogleFlowService {
   }
 
   /**
+   * Returns true when a Flow page can actually be automated: either it is
+   * already inside a project editor, or it is a signed-in project list with a
+   * prompt/project control. Signed-out marketing pages return false.
+   */
+  private async isFlowPageUsable(webContents: WebContents): Promise<boolean> {
+    try {
+      const url = webContents.getURL() || "";
+      if (!url.includes("flow.google") && !url.includes("labs.google")) return false;
+      // Background tabs are laid out at 0x0. Their DOM reports zero-width
+      // prompt inputs and negative click coordinates, which breaks the
+      // readiness gate and trusted clicks. Require a real layout viewport.
+      const hasViewport = await webContents.executeJavaScript(
+        "window.innerWidth > 0 && window.innerHeight > 0",
+        true
+      ).catch(() => false);
+      if (!hasViewport) return false;
+      if (/\/project\//.test(url)) return true;
+      return await webContents.executeJavaScript(`(() => {
+        const text = document.body.innerText || '';
+        const hasPrompt = /What do you want to create|Apa yang ingin/i.test(text);
+        const hasProjectAction = /Open project|Buka project|New project|Proyek baru|Buat project/i.test(text);
+        const signedOut = /Continue with Google|Sign in|Masuk dengan Google/i.test(text);
+        return hasPrompt || (hasProjectAction && !signedOut);
+      })()`, true);
+    } catch {
+      return false;
+    }
+  }
+
+  /**
    * Helper to retrieve all currently visible video URLs on the page to prevent false-positive matching.
    */
   private async getExistingVideoUrls(webContents: WebContents): Promise<string[]> {
@@ -606,9 +807,16 @@ class GoogleFlowService {
     }
 
     // The shot is the source of truth. Flow must be configured from it, not
-    // from whatever duration/aspect the provider sheet happened to keep.
+    // from whatever duration/aspect the provider sheet happened to keep. The
+    // raw shot duration is passed through so the settings sheet can select the
+    // exact option the canvas node shows; Flow may only promote it to a longer
+    // clip it can actually render, never to a shorter one.
     const flowAspect = normalizeFlowAspectRatio(payload.aspectRatio);
-    const flowDuration = resolveFlowDuration(payload.durationSeconds || 4);
+    const requestedDuration =
+      Number.isFinite(payload.durationSeconds) && Number(payload.durationSeconds) > 0
+        ? Math.max(1, Math.round(Number(payload.durationSeconds)))
+        : 8;
+    const flowDuration = requestedDuration;
 
     const account = this.store.getAccount(payload.accountId);
     const profileId = account?.profileId || "default";
@@ -643,6 +851,7 @@ class GoogleFlowService {
       status: "VALIDATING",
       progressPercent: 5,
       correlationId,
+      referenceImagePath: payload.referenceImagePath,
       statusMessage: "Mempersiapkan sesi browser Google Flow...",
     });
     this.broadcastJobUpdate(job.jobId);
@@ -763,7 +972,10 @@ class GoogleFlowService {
       if (!configRes.success) {
         throw new Error(configRes.error || "FLOW_CONFIGURATION_FAILED");
       }
-      if (configRes.appliedDuration !== flowDuration) {
+      // Flow rounds a request up to a duration it can render (8s today), but a
+      // clip shorter than the shot node disables the timeline, so that is a
+      // hard failure.
+      if (configRes.appliedDuration < flowDuration) {
         throw new Error(
           `FLOW_DURATION_MISMATCH: diminta ${flowDuration}s, Flow menerapkan ${configRes.appliedDuration}s.`
         );
@@ -793,12 +1005,122 @@ class GoogleFlowService {
       });
       this.broadcastJobUpdate(job.jobId);
 
-      // 5. Inject prompt and submit with evidence check
+      // 5. Safe Generation Pipeline:
+      // Step A: attach every reference the shot carries (character + prop).
+      const referencePaths = resolveReferenceImagePaths(payload);
+      if (referencePaths.length > 0) {
+        studioJobManager.updateJob(job.jobId, {
+          status: "PREPARING_PROMPT",
+          stage: "GENERATION_SUBMITTING",
+          progressPercent: 22,
+          statusMessage:
+            referencePaths.length === 1
+              ? `Memasukkan gambar referensi Shot #${payload.shotNumber} ke kolom prompt Google Flow...`
+              : `Memasukkan ${referencePaths.length} gambar referensi Shot #${payload.shotNumber} ke kolom prompt Google Flow...`,
+        });
+        this.broadcastJobUpdate(job.jobId);
+
+        const attachments: ReferenceImageAttachment[] = [];
+        let attachedCount = 0;
+
+        for (let index = 0; index < referencePaths.length; index += 1) {
+          const raw = referencePaths[index];
+          const source = describeReferenceSource(raw);
+          const refInfo = resolveReferenceImageFile(raw);
+          if (!refInfo.filePath && !refInfo.base64Data) {
+            attachments.push({
+              index,
+              source,
+              applied: false,
+              warning: "REFERENCE_FILE_NOT_FOUND: berkas gambar referensi tidak ditemukan.",
+              verifiedAt: Date.now(),
+            });
+            console.warn(
+              `[GoogleFlowService] Berkas referensi tidak ditemukan (${source}). Melanjutkan dengan deskripsi karakter terstruktur.`
+            );
+            continue;
+          }
+
+          try {
+            // The first reference may replace a stale chip from a previous
+            // shot; later references must sit next to it instead of clearing it.
+            const attachRes = await flowPageAgent.attachReferenceImage(bridge, refInfo, {
+              preserveExistingChips: index > 0,
+            });
+            if (attachRes.success) attachedCount += 1;
+            const evidence = attachRes.evidence;
+            attachments.push({
+              index,
+              source,
+              sha256: hashReference(refInfo),
+              fileName: attachRes.fileName || evidence?.fileName,
+              method: attachRes.method,
+              applied: Boolean(attachRes.success),
+              chipCountBefore: evidence?.chipCountBefore,
+              chipCountAfter: evidence?.chipCountAfter,
+              chipImageSrc: evidence?.chipImageSrc,
+              thumbnailConfirmed: evidence?.thumbnailConfirmed,
+              warning: attachRes.success
+                ? evidence?.warning
+                : attachRes.error || "REFERENCE_ATTACH_FAILED",
+              verifiedAt: evidence?.verifiedAt || Date.now(),
+            });
+            if (attachRes.success) {
+              console.log(
+                `[GoogleFlowService] Gambar referensi ${index + 1}/${referencePaths.length} berhasil dilampirkan untuk Shot #${payload.shotNumber} via ${attachRes.method || "upload"}`
+              );
+            } else {
+              console.warn(
+                `[GoogleFlowService] Peringatan lampiran referensi ${index + 1}/${referencePaths.length}: ${attachRes.error}. Melanjutkan dengan deskripsi karakter terstruktur pada prompt.`
+              );
+            }
+          } catch (attachErr: any) {
+            attachments.push({
+              index,
+              source,
+              applied: false,
+              warning: `REFERENCE_ATTACH_ERROR: ${attachErr?.message || attachErr}`,
+              verifiedAt: Date.now(),
+            });
+            console.warn(
+              "[GoogleFlowService] Peringatan saat melampirkan gambar referensi:",
+              attachErr?.message || attachErr
+            );
+          }
+        }
+
+        const unconfirmed = attachments.filter(
+          (item) => item.applied && item.thumbnailConfirmed === false
+        );
+        const evidence: ReferenceImageEvidence = {
+          requestedCount: referencePaths.length,
+          attachedCount,
+          attachments,
+          verifiedAt: Date.now(),
+          warning:
+            attachedCount === 0
+              ? "REFERENCE_NOT_ATTACHED: tidak ada gambar referensi yang terverifikasi di kotak prompt Google Flow."
+              : unconfirmed.length > 0
+                ? "REFERENCE_THUMBNAIL_UNCONFIRMED: chip referensi muncul tetapi gambarnya belum dirender Google Flow."
+                : undefined,
+        };
+
+        studioJobManager.updateJob(job.jobId, {
+          referenceImageApplied: attachedCount > 0,
+          referenceImageEvidence: evidence,
+          statusMessage: evidence.warning
+            ? `Lampiran referensi Shot #${payload.shotNumber}: ${attachedCount}/${referencePaths.length} terpasang (${evidence.warning.split(":")[0]}).`
+            : `Lampiran referensi Shot #${payload.shotNumber}: ${attachedCount}/${referencePaths.length} terpasang.`,
+        });
+        this.broadcastJobUpdate(job.jobId);
+      }
+
+      // Step B: Inject shot prompt text into Google Flow (preserving attached reference image chips)
       studioJobManager.updateJob(job.jobId, {
         status: "PREPARING_PROMPT",
         stage: "GENERATION_SUBMITTING",
-        progressPercent: 25,
-        statusMessage: `Mengisi prompt Shot #${payload.shotNumber} ke dalam Google Flow...`,
+        progressPercent: 26,
+        statusMessage: `Mengisi prompt teks Shot #${payload.shotNumber} ke dalam Google Flow...`,
       });
       this.broadcastJobUpdate(job.jobId);
 
@@ -806,6 +1128,49 @@ class GoogleFlowService {
       if (!injectRes.success) {
         throw new Error(injectRes.error || "Gagal memasukkan prompt ke Google Flow");
       }
+
+      // Typing into Flow can re-render the prompt bar and reset the settings
+      // sheet to the provider default. Re-assert the canvas configuration and
+      // submit with the values read back from the live pill, never with the
+      // earlier assumption.
+      const lockedConfig = await flowPageAgent.applyConfiguration(bridge, {
+        aspectRatio: flowAspect,
+        durationSeconds: flowDuration,
+        mode: "video",
+      });
+      if (lockedConfig.success) {
+        if (lockedConfig.appliedAspect !== flowAspect) {
+          throw new Error(
+            `FLOW_ASPECT_RESET: setelah prompt dimasukkan Flow kembali ke ${lockedConfig.appliedAspect}, diminta ${flowAspect}.`
+          );
+        }
+        if (lockedConfig.appliedDuration < flowDuration) {
+          throw new Error(
+            `FLOW_DURATION_RESET: setelah prompt dimasukkan Flow kembali ke ${lockedConfig.appliedDuration}s, diminta ${flowDuration}s.`
+          );
+        }
+        studioJobManager.updateJob(job.jobId, {
+          appliedConfig: {
+            aspectRatio: lockedConfig.appliedAspect,
+            durationSeconds: lockedConfig.appliedDuration,
+            mode: "video",
+          },
+          verifiedConfig: {
+            aspectRatio: lockedConfig.appliedAspect,
+            durationSeconds: lockedConfig.appliedDuration,
+            mode: "video",
+            verifiedAt: Date.now(),
+            reverifiedAfterPrompt: true,
+            availableDurations: lockedConfig.availableDurations,
+          },
+        });
+      } else {
+        // A provider sheet that cannot be re-read is not proof of a reset; the
+        // first gate already verified the values, so keep them and continue.
+        console.warn(`[GoogleFlowService] Configuration re-lock warning: ${lockedConfig.error}`);
+      }
+      const finalAspect = lockedConfig.success ? lockedConfig.appliedAspect : configRes.appliedAspect;
+      const finalDuration = lockedConfig.success ? lockedConfig.appliedDuration : configRes.appliedDuration;
 
       studioJobManager.updateJob(job.jobId, {
         status: "SUBMITTING",
@@ -818,8 +1183,8 @@ class GoogleFlowService {
       const subRes = await flowPageAgent.submitGenerationWithAcceptance(
         bridge,
         injectRes.verifiedText,
-        configRes.appliedAspect,
-        configRes.appliedDuration
+        finalAspect,
+        finalDuration
       );
 
       if (!subRes.success || !subRes.evidence || !subRes.evidence.isAccepted) {
@@ -829,8 +1194,8 @@ class GoogleFlowService {
       const providerEvidence = {
         promptSelector: injectRes.selectorUsed,
         verifiedInputText: injectRes.verifiedText,
-        appliedAspectRatio: configRes.appliedAspect,
-        appliedDurationSeconds: configRes.appliedDuration,
+        appliedAspectRatio: finalAspect,
+        appliedDurationSeconds: finalDuration,
         clickTimestamp: subRes.evidence.clickTimestamp,
         acceptanceEvidence: subRes.evidence.acceptanceEvidence,
         generationStatus: "ACCEPTED",
@@ -1364,7 +1729,7 @@ class GoogleFlowService {
     return await this.downloadAndValidateAsset(jobId, job.flowVideoUrl, webContents);
   }
 
-  public cancelJob(jobId: string): { success: boolean; error?: string } {
+  public cancelJob(jobId: string, reason?: string): { success: boolean; error?: string } {
     const job = studioJobManager.getJob(jobId);
     if (!job) {
       return { success: false, error: "Job tidak ditemukan." };
@@ -1381,7 +1746,7 @@ class GoogleFlowService {
     studioJobManager.updateJob(jobId, {
       status: "CANCELLED",
       stage: "FAILED",
-      statusMessage: "Generasi dibatalkan oleh pengguna.",
+      statusMessage: reason || "Generasi dibatalkan oleh pengguna.",
       lastProgressAt: Date.now(),
     });
     this.broadcastJobUpdate(jobId);

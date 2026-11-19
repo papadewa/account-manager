@@ -162,9 +162,10 @@ export class MusicAutomationController {
         provider: "google_flow_music",
       });
 
-      // 6. Update Project Soundtrack
+      // 6. Update Project Soundtrack (skipped for per-mood film-scoring cues,
+      // which are stored in project.musicCues instead).
       const project = studioProjectManager.getProject(payload.projectId);
-      if (project) {
+      if (project && payload.persistToSoundtrack !== false) {
         const updatedSoundtrack = {
           ...(project.soundtrack || {}),
           prompt: payload.prompt,
@@ -173,6 +174,7 @@ export class MusicAutomationController {
           audioUrl: audioFilePath,
           assetId: asset.id,
           status: "completed" as const,
+          updatedAt: Date.now(),
         };
         studioProjectManager.saveProject({
           ...project,
@@ -343,7 +345,12 @@ export class MusicAutomationController {
       return { success: false, state: "FAILED", error: sub.error };
     }
 
-    const monitored = await musicPageAgent.monitorGeneration(surfaceWc, sub.submissionId || "", 180000);
+    const monitored = await musicPageAgent.monitorGeneration(
+      surfaceWc,
+      sub.submissionId || "",
+      300000,
+      sub.baseline
+    );
     if (!monitored.success) {
       return { success: false, state: monitored.state, error: monitored.error };
     }

@@ -162,4 +162,71 @@ describe("Studio editor/render parity after a skipped canvas shot", () => {
 
     fs.rmSync(dir, { recursive: true, force: true });
   }, 120000);
+
+  it("keeps a BGM tail that deliberately extends past the video", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "studio-bgm-tail-"));
+    const clip = path.join(dir, "clip.mp4");
+    const bgm = path.join(dir, "bgm.mp3");
+    makeClip(clip, "black");
+    execFileSync(
+      "ffmpeg",
+      ["-f", "lavfi", "-i", "sine=frequency=330:duration=2", "-c:a", "libmp3lame", "-y", bgm],
+      { stdio: "ignore", windowsHide: true }
+    );
+
+    const project: any = {
+      schemaVersion: 2,
+      id: `proj_bgm_tail_${Date.now()}`,
+      title: "BGM Tail",
+      revision: 1,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+      aspectRatio: "16:9",
+      directorPreset: "cinematic",
+      scriptPayload: "One second of picture, two seconds of music",
+      characters: [],
+      shots: [
+        {
+          id: "b1", shotNumber: 1, shotType: "Wide", characters: [],
+          visualPrompt: "first", durationSeconds: 1, sourceDuration: 1,
+          validatedDuration: 1, videoUrl: clip, status: "completed",
+        },
+      ],
+      soundtrack: {
+        prompt: "Ambient tail",
+        genreOrMood: "Ambient",
+        durationSeconds: 2,
+        duration: 2,
+        audioUrl: bgm,
+        status: "completed",
+        updatedAt: Date.now(),
+        volume: 0.5,
+      },
+      voiceover: { voiceName: "id-ID-ArdiNeural", volume: 1, status: "idle" },
+      autoDuckingDb: 0,
+      burnSubtitles: false,
+      exportSettings: { format: "mp4", resolution: "720p", fps: 30, bitrateMbps: 4 },
+      canvasNodes: [],
+      canvasLayout: { version: 2, positions: {}, edges: [] },
+    };
+    studioProjectManager.saveProject(project);
+
+    const execution = await workflowExecutionService.startExecution({
+      project,
+      accountId: "account_test",
+      profileId: "profile_test",
+    });
+    expect(execution.status).toBe("completed");
+
+    const saved = migrateStudioProject(studioProjectManager.getProject(project.id)!);
+    const composition = buildComposition(saved, { fps: 30 });
+    expect(composition.durationSeconds).toBeCloseTo(2, 2);
+    expect(composition.audios.filter((audio) => audio.trackId === "a3")).toHaveLength(1);
+
+    const master = await validateVideoFile(execution.masterVideoPath!);
+    expect(master.isValid).toBe(true);
+    expect(master.duration).toBeCloseTo(composition.durationSeconds, 1);
+
+    fs.rmSync(dir, { recursive: true, force: true });
+  }, 120000);
 });

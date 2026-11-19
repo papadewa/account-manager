@@ -43,7 +43,7 @@ export class StudioErrorBoundary extends React.Component<
         </div>
         <div>
           <h2 className="text-base font-bold text-text-primary">
-            Studio Editor berhenti karena kesalahan state
+            Video Editor berhenti karena kesalahan state
           </h2>
           <p className="text-xs text-text-muted mt-1 max-w-md">
             Project tetap tersimpan. Kembali ke Canvas untuk memuat ulang editor,

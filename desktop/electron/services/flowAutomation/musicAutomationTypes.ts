@@ -26,6 +26,8 @@ export interface MusicFXPromptPayload {
   durationSeconds?: number;
   bpm?: number;
   seed?: number;
+  /** Film-scoring cues must not overwrite the project's fallback soundtrack. */
+  persistToSoundtrack?: boolean;
 }
 
 export interface MusicValidationResult {

@@ -15,7 +15,15 @@ function loadLuxuryProject(): any | null {
   if (!fs.existsSync(DATA_FILE)) return null;
   const raw = JSON.parse(fs.readFileSync(DATA_FILE, "utf8"));
   const projects = Array.isArray(raw) ? raw : raw.projects || [];
-  return projects.find((project: any) => String(project.title || "").includes("Luxury Brand")) || null;
+  return (
+    projects.find(
+      (project: any) =>
+        String(project.title || "").includes("Luxury Brand") &&
+        Array.isArray(project.shots) &&
+        project.shots.length > 0 &&
+        project.shots.every((s: any) => s.videoUrl && fs.existsSync(s.videoUrl))
+    ) || null
+  );
 }
 
 const fixture = loadLuxuryProject();

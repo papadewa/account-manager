@@ -293,6 +293,28 @@ export class SqliteJobStore {
     return this.db;
   }
 
+  /**
+   * Merges evidence into a job's metadata without touching its lifecycle
+   * status, so a running job can record what the provider actually received.
+   */
+  public mergeJobMetadata(jobId: string, patch: Record<string, any>): void {
+    const db = this.getDb();
+    const current = this.getJob(jobId);
+    if (!current) return;
+    let existing: Record<string, any> = {};
+    try {
+      existing = current.metadata ? JSON.parse(current.metadata) : {};
+    } catch {
+      existing = {};
+    }
+    const merged = { ...existing, ...sanitizeSensitiveData(patch) };
+    db.prepare("UPDATE jobs SET metadata = ?, updatedAt = ?, version = version + 1 WHERE id = ?").run(
+      JSON.stringify(merged),
+      Date.now(),
+      jobId
+    );
+  }
+
   public createJob(params: CreateJobParams): JobEntity {
     const db = this.getDb();
 

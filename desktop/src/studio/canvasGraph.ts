@@ -116,21 +116,58 @@ function providerEdges(project: StudioProject): CanvasEdgeRecord[] {
   return result;
 }
 
-export function defaultCanvasEdges(project: StudioProject): CanvasEdgeRecord[] {
-  const edges: CanvasEdgeRecord[] = [];
+/**
+ * Character cards follow the shot assignments the user sees in each Shot card,
+ * not only the first shot. This keeps the visible graph in sync with the prompt
+ * composer, which already resolves every `shot.characters` entry.
+ */
+function characterEdgeRecords(project: StudioProject): CanvasEdgeRecord[] {
+  const result: CanvasEdgeRecord[] = [];
+  const characters = project.characters || [];
   const shots = project.shots || [];
+  const known = new Set(characters.map((character) => String(character.id || "").trim()));
+  const seen = new Set<string>();
 
-  if ((project.characters || []).length > 0 && shots.length > 0) {
-    edges.push(
+  for (const shot of shots) {
+    for (const rawId of shot.characters || []) {
+      const characterId = String(rawId || "").trim();
+      if (!characterId || !known.has(characterId)) continue;
+      const key = `${characterId}->${shot.id}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      result.push(
+        edge(
+          `edge-char-${characterId}-${shot.id}`,
+          characterNodeId(characterId),
+          shotNodeId(shot.id),
+          "char-out",
+          "shot-in"
+        )
+      );
+    }
+  }
+
+  // Legacy projects may carry a character without a shot assignment.
+  if (result.length === 0 && characters.length > 0 && shots.length > 0) {
+    result.push(
       edge(
-        `edge-char-${shots[0].id}`,
-        characterNodeId(project.characters[0].id),
+        `edge-char-${characters[0].id}-${shots[0].id}`,
+        characterNodeId(characters[0].id),
         shotNodeId(shots[0].id),
         "char-out",
         "shot-in"
       )
     );
   }
+
+  return result;
+}
+
+export function defaultCanvasEdges(project: StudioProject): CanvasEdgeRecord[] {
+  const edges: CanvasEdgeRecord[] = [];
+  const shots = project.shots || [];
+
+  edges.push(...characterEdgeRecords(project));
 
   for (let i = 0; i < shots.length - 1; i++) {
     edges.push(
@@ -404,17 +441,7 @@ export function removeShotEdgeRecords(
   };
 
   if (shots.length > 0) {
-    if ((project.characters || []).length > 0) {
-      pushIfMissing(
-        edge(
-          `edge-char-${shots[0].id}`,
-          characterNodeId(project.characters[0].id),
-          shotNodeId(shots[0].id),
-          "char-out",
-          "shot-in"
-        )
-      );
-    }
+    characterEdgeRecords(project).forEach(pushIfMissing);
     for (let i = 0; i < shots.length - 1; i++) {
       pushIfMissing(
         edge(

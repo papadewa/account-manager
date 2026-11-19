@@ -1,6 +1,7 @@
 import { normalizeTransition } from "./transitions.js";
+import { migrateDirectorData, type DirectorData } from "./director/types.js";
 
-export type StudioViewMode = "canvas" | "editor";
+export type StudioViewMode = "canvas" | "editor" | "director";
 
 export type AspectRatio = "16:9" | "9:16" | "2.39:1" | "1:1";
 
@@ -17,14 +18,15 @@ export interface CanvasPoint {
 }
 
 /**
- * Free-standing canvas cards: a text direction or an image/video reference that
- * can be wired into shots. Media files are project-local paths from the media
- * import dialog; their text (and the shot's reference note) is what reaches the
- * provider prompt, while connected media is composited as a timeline overlay.
+ * Free-standing canvas cards: a text direction, moodboard image, reusable
+ * property/object, or footage reference that can be wired into shots. Media
+ * files are project-local paths from the media import dialog (templates may use
+ * remote moodboard URLs); their text reaches the provider prompt, while
+ * connected stills/videos are composited as timeline overlays.
  */
 export interface CanvasExtraNode {
   id: string;
-  kind: "text" | "image" | "video";
+  kind: "text" | "image" | "property" | "video";
   label: string;
   text?: string;
   mediaUrl?: string;
@@ -99,6 +101,8 @@ export interface ShotItem {
   status: "idle" | "queued" | "rendering" | "completed" | "error";
   progressPercent?: number;
   videoUrl?: string; // URL / local path to generated/imported .mp4
+  /** Optional music mood override for automatic film scoring ("auto" = detect). */
+  musicMood?: string;
   errorMsg?: string;
   /** Set by the canvas execution gate: disconnected shots are excluded from
    *  the canonical composition/preview/export so the editor shows exactly the
@@ -113,11 +117,15 @@ export interface SoundtrackItem {
   audioUrl?: string;
   assetId?: string;
   status: "idle" | "rendering" | "completed";
+  /** When this bed was generated/imported; newer wins over stale mood cues. */
+  updatedAt?: number;
   volume: number; // 0 to 1
   /** Independent placement/duration on the timeline (seconds). */
   startTime?: number;
   duration?: number;
   trimStart?: number;
+  /** Optional lane override so the bed can live on an added BGM track. */
+  trackId?: string;
   /** True when the Soundtrack node was disconnected from Flow Music for the
    *  rendered master; the asset is kept but BGM is excluded from composition. */
   excludedFromRender?: boolean;
@@ -127,8 +135,37 @@ export interface SoundtrackItem {
   fadeOut?: number;
 }
 
+export interface MusicCue {
+  id: string;
+  mood: string;
+  prompt: string;
+  startTime: number;
+  duration: number;
+  audioUrl?: string;
+  assetId?: string;
+  /** "library" reuses a remembered track; "generated" is newly produced. */
+  source?: "library" | "generated" | "manual";
+  /** When this cue was produced; newer cues supersede an older soundtrack. */
+  updatedAt?: number;
+  status: "idle" | "rendering" | "completed" | "failed";
+  error?: string;
+  volume?: number;
+  /** Optional lane override so a cue can live on an added BGM track. */
+  trackId?: string;
+  /** In-point into the cue audio (seconds); used after a split. */
+  trimStart?: number;
+  fadeIn?: number;
+  fadeOut?: number;
+  /** Shots covered by this cue; used by the timeline to keep cue edges on cuts. */
+  shotIds?: string[];
+  excludedFromRender?: boolean;
+}
+
 export interface VoiceoverItem {
-  voiceName: string; // e.g. "id-ID-ArdiNeural" or "id-ID-GadisNeural"
+  voiceName: string; // e.g. "id-ID-ArdiNeural", "gtts:id", "gtts:en"
+  ttsProvider?: "edge" | "google" | "elevenlabs" | "cartesia";
+  /** Edge-TTS voice used automatically when ElevenLabs is unavailable. */
+  fallbackVoice?: string;
   audioUrl?: string;
   subtitlesUrl?: string;
   subtitlesData?: Array<{ start: number; end: number; text: string }>;
@@ -325,6 +362,8 @@ export interface StudioProject {
   characters: CharacterItem[];
   shots: ShotItem[];
   soundtrack: SoundtrackItem;
+  /** Automatic film-scoring cues; when present they replace the single BGM bed. */
+  musicCues?: MusicCue[];
   voiceover: VoiceoverItem;
   autoDuckingDb: number; // e.g. -18
   burnSubtitles: boolean;
@@ -358,6 +397,8 @@ export interface StudioProject {
   canvasLayout?: CanvasLayout;
   /** Extra canvas cards (text/image/video) persisted with the project. */
   canvasNodes?: CanvasExtraNode[];
+  /** Creative Director workspace attached to this project (episode plan + shots). */
+  directorData?: DirectorData;
 }
 
 export interface FlowTemplate {
@@ -548,6 +589,7 @@ export function migrateStudioProject(raw: any): StudioProject {
         status: s.status || "idle",
         progressPercent: s.progressPercent || 0,
         videoUrl: s.videoUrl,
+        musicMood: typeof s.musicMood === "string" ? s.musicMood : undefined,
         errorMsg: s.errorMsg,
         excludedFromRender: s.excludedFromRender === true ? true : undefined,
       }))
@@ -575,6 +617,34 @@ export function migrateStudioProject(raw: any): StudioProject {
       volume: 0.5,
       status: "idle",
     },
+    musicCues: Array.isArray(raw.musicCues)
+      ? raw.musicCues
+          .filter((cue: any) => cue && typeof cue.id === "string")
+          .map((cue: any) => ({
+            id: cue.id,
+            mood: typeof cue.mood === "string" ? cue.mood : "neutral",
+            prompt: typeof cue.prompt === "string" ? cue.prompt : "",
+            startTime: Number.isFinite(Number(cue.startTime)) ? Number(cue.startTime) : 0,
+            duration: Number.isFinite(Number(cue.duration)) ? Number(cue.duration) : 0,
+            audioUrl: typeof cue.audioUrl === "string" ? cue.audioUrl : undefined,
+            assetId: typeof cue.assetId === "string" ? cue.assetId : undefined,
+            source:
+              cue.source === "library" || cue.source === "generated" || cue.source === "manual"
+                ? cue.source
+                : undefined,
+            status:
+              cue.status === "completed" || cue.status === "rendering" || cue.status === "failed"
+                ? cue.status
+                : "idle",
+            error: typeof cue.error === "string" ? cue.error : undefined,
+            volume: Number.isFinite(Number(cue.volume)) ? Number(cue.volume) : undefined,
+            shotIds: Array.isArray(cue.shotIds)
+              ? cue.shotIds.filter((id: any) => typeof id === "string")
+              : undefined,
+            excludedFromRender: cue.excludedFromRender === true ? true : undefined,
+            updatedAt: Number.isFinite(Number(cue.updatedAt)) ? Number(cue.updatedAt) : undefined,
+          }))
+      : undefined,
     voiceover: raw.voiceover || {
       voiceName: "id-ID-ArdiNeural",
       volume: 1.0,
@@ -646,12 +716,16 @@ export function migrateStudioProject(raw: any): StudioProject {
               ])
           )
         : undefined,
+    directorData: migrateDirectorData(raw.directorData),
     canvasNodes: Array.isArray(raw.canvasNodes)
       ? raw.canvasNodes
           .filter((node: any) => node && typeof node.id === "string")
           .map((node: any) => ({
             id: node.id,
-            kind: node.kind === "image" || node.kind === "video" ? node.kind : "text",
+            kind:
+              node.kind === "image" || node.kind === "video" || node.kind === "property"
+                ? node.kind
+                : "text",
             label: typeof node.label === "string" ? node.label : "Node",
             text: typeof node.text === "string" ? node.text : undefined,
             mediaUrl: typeof node.mediaUrl === "string" ? node.mediaUrl : undefined,

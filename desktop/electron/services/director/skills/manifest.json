@@ -1,0 +1,39 @@
+{
+  "source": "https://github.com/zenstory-ai/drama-skills",
+  "commit": "37232f6d22e174c36e321d2e3a1a3ae871e7d602",
+  "license": "MIT",
+  "reviewedAt": "2026-11-16T17:30:39.155Z",
+  "reviewedBy": "director-skill-audit-v1",
+  "files": [
+    {
+      "id": "short-drama-develop",
+      "path": "desktop/electron/services/director/skills/short-drama-develop.md",
+      "sha256": "bc24ca7e75cec2880ba0b110f5dbfa06bc3c0a9e7dc66bf74c0c8876fd72df53",
+      "bytes": 7875
+    },
+    {
+      "id": "short-drama-write",
+      "path": "desktop/electron/services/director/skills/short-drama-write.md",
+      "sha256": "9648670484cbff3aaff82a170369aa32ce6dc3f151cb3feeaef1c048131b5fcb",
+      "bytes": 8417
+    },
+    {
+      "id": "short-drama-storyboard",
+      "path": "desktop/electron/services/director/skills/short-drama-storyboard.md",
+      "sha256": "4ea77da2fe724d671776825ca22858dbcd52778acb5c4edf657f151693155b41",
+      "bytes": 10097
+    },
+    {
+      "id": "short-drama-video-prompts",
+      "path": "desktop/electron/services/director/skills/short-drama-video-prompts.md",
+      "sha256": "246e42f5461f78d1bafa3a6394c6c1f525bf5be83a4f6b291f589c225784e49f",
+      "bytes": 9425
+    },
+    {
+      "id": "short-drama-edit",
+      "path": "desktop/electron/services/director/skills/short-drama-edit.md",
+      "sha256": "bda9784481b33c60ededaf17b06401dba006ea043898fb65354da0bb37725211",
+      "bytes": 10577
+    }
+  ]
+}

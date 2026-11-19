@@ -10,7 +10,7 @@
 
 export interface CanvasOverlayNode {
   id: string;
-  kind: "text" | "image" | "video";
+  kind: "text" | "image" | "property" | "video";
   label?: string;
   mediaUrl?: string;
 }
@@ -75,8 +75,16 @@ export function buildCanvasOverlayClips(params: {
       .map((edge) => nodeById.get(edge.source))
       .filter((node): node is CanvasOverlayNode => Boolean(node) && Boolean(String(node!.mediaUrl || "").trim()));
 
+    const stills = wired.filter((node) => node.kind === "image" || node.kind === "property");
     for (const node of wired) {
-      const isImage = node.kind === "image";
+      const isImage = node.kind === "image" || node.kind === "property";
+      const stillIndex = isImage ? stills.indexOf(node) : -1;
+      const stillCount = stills.length;
+      // Multiple still references on the same shot sit side by side instead of
+      // stacking exactly on top of each other. A single reference stays centred.
+      const x = isImage && stillCount > 1
+        ? Number((((stillIndex - (stillCount - 1) / 2) * 0.55)).toFixed(2))
+        : 0;
       clips.push({
         id: `ov-canvas-${shot.id}-${node.id}`,
         kind: isImage ? "image" : "video",
@@ -86,11 +94,11 @@ export function buildCanvasOverlayClips(params: {
         duration: Number(duration.toFixed(2)),
         sourceDuration: Number(duration.toFixed(2)),
         trimStart: 0,
-        x: 0,
+        x,
         y: 0,
         // A still reference sits inset so the generated shot stays visible;
         // imported video footage covers the frame as B-roll.
-        scale: isImage ? 0.45 : 1,
+        scale: isImage ? (stillCount > 1 ? 0.38 : 0.45) : 1,
         rotation: 0,
         opacity: 1,
         enabled: true,

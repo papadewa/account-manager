@@ -4,6 +4,7 @@ import { execFile } from "child_process";
 import { getDataRoot } from "../portable.js";
 import { validateVideoFile } from "./mediaValidator.js";
 import { assetManager } from "./assetManager.js";
+import { synthesizeVoiceover } from "./ttsService.js";
 import { reconcileTimeline } from "./studioTimelineBuilder.js";
 import { buildComposition, isTrackAudible, isTrackVisible, normalizeTransition } from "../../src/studio/composition.js";
 import { slideFilterChain } from "../../src/studio/transitions.js";
@@ -343,6 +344,13 @@ export async function studioRenderMaster(payload: StudioRenderPayload): Promise<
     const voiceModel = project.voiceover?.voiceName || "id-ID-ArdiNeural";
     const segmentFiles: string[] = [];
 
+    // Track state gates the master exactly like the preview: hiding V1 blacks
+    // out the base picture and muting A1 keeps narration out of the segments.
+    // Segments bake both in, so the check has to happen before they are built.
+    const composition = buildComposition(project as any, { width, height, fps: defaultFps });
+    const v1Visible = isTrackVisible(composition, "v1");
+    const narrationAudible = isTrackAudible(composition, "a1");
+
     // 4. Process each timeline clip with accurate seek (-ss) and duration (-t)
     const segExt = isProRes ? "mov" : "mp4";
     const segVideoArgs = isProRes
@@ -361,17 +369,16 @@ export async function studioRenderMaster(payload: StudioRenderPayload): Promise<
 
       let hasVoice = false;
 
-      // Reuse existing Edge-TTS file if present; generate only if missing
-      if (clip.ttsAudioPath && fs.existsSync(clip.ttsAudioPath) && fs.statSync(clip.ttsAudioPath).size > 100) {
+      // A muted/hidden A1 lane contributes no narration; the shot keeps its
+      // picture and source audio.
+      if (!narrationAudible) {
+        // no-op: narration excluded by track state
+      } else if (clip.ttsAudioPath && fs.existsSync(clip.ttsAudioPath) && fs.statSync(clip.ttsAudioPath).size > 100) {
         fs.copyFileSync(clip.ttsAudioPath, voiceOut);
         hasVoice = true;
       } else if (clip.narrationText && clip.narrationText.trim()) {
         try {
-          await runCommand("edge-tts", [
-            "--voice", voiceModel,
-            "--text", clip.narrationText.trim(),
-            "--write-media", voiceOut,
-          ]);
+          await synthesizeVoiceover(voiceModel, clip.narrationText.trim(), voiceOut);
           if (fs.existsSync(voiceOut) && fs.statSync(voiceOut).size > 100) {
             hasVoice = true;
           }
@@ -411,7 +418,10 @@ export async function studioRenderMaster(payload: StudioRenderPayload): Promise<
         // 8.00s/24fps stream in an 8.04s container. Without tpad the encoder
         // stops at 480 frames while the composition plans 482. Clone the last
         // frame and let -t/-frames cut precisely at the planned duration.
-        const scaleFilter = `scale=${width}:${height}:force_original_aspect_ratio=decrease,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2,setsar=1,tpad=stop_mode=clone:stop=-1${transitionFilter}`;
+        // Hiding V1 means no base picture, matching the preview; the lane keeps
+        // its timing and audio so overlays and sound stay in place.
+        const hiddenV1 = v1Visible ? "" : "lutrgb=r=0:g=0:b=0,";
+        const scaleFilter = `${hiddenV1}scale=${width}:${height}:force_original_aspect_ratio=decrease,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2,setsar=1,tpad=stop_mode=clone:stop=-1${transitionFilter}`;
         
         // All inputs must precede output options. Source audio is preserved; narration is
         // mixed WITH the source (never replacing it); a silent base is added only when the
@@ -527,7 +537,6 @@ export async function studioRenderMaster(payload: StudioRenderPayload): Promise<
     // 5. Stitch the rendered segments. A crossfade boundary is a real overlap, so
     //    those joins use xfade/acrossfade (which consume the overlap and shorten
     //    the program) while plain cuts keep the fast concat-demuxer path.
-    const composition = buildComposition(project as any, { width, height, fps: defaultFps });
     const compositionV1 = composition.visuals
       .filter((clip) => clip.trackId === "v1")
       .sort((a, b) => a.startFrame - b.startFrame);
@@ -584,12 +593,18 @@ export async function studioRenderMaster(payload: StudioRenderPayload): Promise<
     // 6. Final composition pass: V2 overlays + A2 SFX + A3 BGM + ducking.
     //    All timing comes from the shared frame-based composition model so the
     //    editor, preview and export cannot disagree.
-    const totalDuration = stitchPlan.hasCrossfade
+    const videoDuration = stitchPlan.hasCrossfade
       ? Number(stitchPlan.durationSeconds.toFixed(3))
       : Number(clipsToRender.reduce((acc, c) => acc + c.duration, 0).toFixed(3));
-    const totalFrames = stitchPlan.hasCrossfade
-      ? Math.max(1, Math.round(totalDuration * composition.fps))
+    const videoFrames = stitchPlan.hasCrossfade
+      ? Math.max(1, Math.round(videoDuration * composition.fps))
       : clipsToRender.reduce((acc, c) => acc + Math.max(1, Math.round(c.duration * composition.fps)), 0);
+    // A BGM/SFX strip may intentionally run past the last picture cut. The
+    // editor and preview already use the longer composition, so the master
+    // must keep that tail instead of truncating it back to the video length.
+    const totalDuration = Math.max(videoDuration, composition.durationSeconds);
+    const totalFrames = Math.max(videoFrames, Math.round(totalDuration * composition.fps));
+    const extraVideoDuration = Math.max(0, totalDuration - videoDuration);
     const fps = composition.fps;
     // Captions follow their own T1 visibility so hiding text never removes V2
     // media overlays (and vice versa).
@@ -611,12 +626,21 @@ export async function studioRenderMaster(payload: StudioRenderPayload): Promise<
         isTrackAudible(composition, a.trackId) &&
         Boolean(a.mediaPath && fs.existsSync(a.mediaPath))
     );
-    const bgmClip = composition.audios.find(
-      (a) => a.trackId === "a3" && a.enabled && isTrackAudible(composition, "a3") && Boolean(a.mediaPath && fs.existsSync(a.mediaPath))
+    // A3 can contain several mood cues rather than one full-length bed. Each
+    // cue is trimmed/looped to its own window and placed at its own start time.
+    // Every BGM bed follows its own lane, so a cue moved to an added BGM track
+    // is still mixed (and muted with that lane).
+    const bgmClips = composition.audios.filter(
+      (a) =>
+        a.kind === "bgm" &&
+        a.enabled &&
+        isTrackAudible(composition, a.trackId) &&
+        Boolean(a.mediaPath && fs.existsSync(a.mediaPath))
     );
     const hasNarration =
-      clipsToRender.some((c) => Boolean((c.narrationText && c.narrationText.trim()) || c.ttsAudioPath)) ||
-      composition.audios.some((a) => a.trackId === "a1");
+      narrationAudible &&
+      (clipsToRender.some((c) => Boolean((c.narrationText && c.narrationText.trim()) || c.ttsAudioPath)) ||
+        composition.audios.some((a) => a.trackId === "a1"));
 
     const inputArgs: string[] = ["-i", tempConcatVideo];
     let inputCursor = 1;
@@ -654,11 +678,10 @@ export async function studioRenderMaster(payload: StudioRenderPayload): Promise<
       return { clip: a, inputIndex: inputCursor++ };
     });
 
-    let bgmInputIndex = -1;
-    if (bgmClip) {
-      inputArgs.push("-i", bgmClip.mediaPath!);
-      bgmInputIndex = inputCursor++;
-    }
+    const bgmInputs = bgmClips.map((clip) => {
+      inputArgs.push("-i", clip.mediaPath!);
+      return { clip, inputIndex: inputCursor++ };
+    });
 
     const filterParts: string[] = [];
     let videoLabel = "0:v";
@@ -726,12 +749,22 @@ export async function studioRenderMaster(payload: StudioRenderPayload): Promise<
       overlayCount++;
     }
 
+    // Hold the final picture over any audio-only tail so the video stream
+    // reaches the same end time as the extended mix.
+    if (extraVideoDuration > 0.001 && overlayCount > 0) {
+      filterParts.push(
+        `[${videoLabel}]tpad=stop_mode=add:stop_duration=${extraVideoDuration}:color=black[vpadded]`
+      );
+      videoLabel = "vpadded";
+    }
+
     // Program audio = source audio + narration already mixed per segment.
     const hasVisualWork = overlayCount > 0;
     let audioLabel = "mainMix";
-    const v1Gain = composition.tracks.v1.volume;
+    // Muting V1 removes its source audio without muting the A1/A2/A3 mix.
+    const v1Gain = isTrackAudible(composition, "v1") ? composition.tracks.v1.volume : 0;
     filterParts.push(
-      `[0:a]aresample=48000,aformat=channel_layouts=stereo,volume=${v1Gain}[mainMix]`
+      `[0:a]aresample=48000,aformat=channel_layouts=stereo,volume=${v1Gain},apad,atrim=0:${totalDuration}[mainMix]`
     );
 
     const sfxMixLabels = ["[mainMix]"];
@@ -741,13 +774,14 @@ export async function studioRenderMaster(payload: StudioRenderPayload): Promise<
       const durationSec = clip.durationFrames / fps;
       const sourceIn = clip.sourceInFrame / fps;
       const delayMs = Math.round(startSec * 1000);
+      const trackGain = composition.tracks[clip.trackId]?.volume ?? 1;
       const fades: string[] = [];
       if (clip.fadeInSeconds > 0) fades.push(`afade=t=in:st=0:d=${clip.fadeInSeconds}`);
       if (clip.fadeOutSeconds > 0) {
         fades.push(`afade=t=out:st=${Math.max(0, durationSec - clip.fadeOutSeconds)}:d=${clip.fadeOutSeconds}`);
       }
       filterParts.push(
-        `[${entry.inputIndex}:a]atrim=${sourceIn}:${sourceIn + durationSec},asetpts=PTS-STARTPTS,aresample=48000,aformat=channel_layouts=stereo,volume=${clip.gain}${fades.map((f) => "," + f).join("")},adelay=${delayMs}|${delayMs}[sfx${index}]`
+        `[${entry.inputIndex}:a]atrim=${sourceIn}:${sourceIn + durationSec},asetpts=PTS-STARTPTS,aresample=48000,aformat=channel_layouts=stereo,volume=${clip.gain * trackGain}${fades.map((f) => "," + f).join("")},adelay=${delayMs}|${delayMs}[sfx${index}]`
       );
       sfxMixLabels.push(`[sfx${index}]`);
     });
@@ -760,27 +794,50 @@ export async function studioRenderMaster(payload: StudioRenderPayload): Promise<
     }
 
     const duckingDb = project.autoDuckingDb ?? -18;
-    const shouldDuck = Boolean(bgmClip && bgmClip.duck && hasNarration && duckingDb !== 0);
+    const shouldDuck = Boolean(
+      bgmClips.length > 0 && bgmClips.some((clip) => clip.duck) && hasNarration && duckingDb !== 0
+    );
     const ratio = Math.max(2, Math.min(20, Math.round(Math.abs(duckingDb) / 2)));
     let audioProcessed = sfxMixLabels.length > 1;
 
-    if (bgmClip) {
-      const fadeIn = Math.min(bgmClip.fadeInSeconds, totalDuration / 4);
-      const fadeOut = Math.min(bgmClip.fadeOutSeconds, totalDuration / 4);
-      filterParts.push(
-        `[${bgmInputIndex}:a]aloop=loop=-1:size=2e+09,atrim=0:${totalDuration},asetpts=PTS-STARTPTS,volume=${bgmClip.gain},afade=t=in:st=0:d=${fadeIn},afade=t=out:st=${Math.max(0, totalDuration - fadeOut)}:d=${fadeOut},aresample=48000,aformat=channel_layouts=stereo[bgm]`
-      );
+    if (bgmClips.length > 0) {
+      const bgmLabels: string[] = [];
+      bgmInputs.forEach((entry, index) => {
+        const clip = entry.clip;
+        const durationSec = Math.max(0.05, clip.durationFrames / fps);
+        const startSec = clip.startFrame / fps;
+        const fadeIn = Math.min(clip.fadeInSeconds, durationSec / 4);
+        const fadeOut = Math.min(clip.fadeOutSeconds, durationSec / 4);
+        const delayMs = Math.max(0, Math.round(startSec * 1000));
+        const trackGain = composition.tracks[clip.trackId]?.volume ?? 1;
+        // A split cue starts from its own in-point, so the bed continues where
+        // the previous half stopped instead of replaying from the top.
+        const cueIn = Math.max(0, clip.sourceInFrame / fps);
+        filterParts.push(
+          `[${entry.inputIndex}:a]aloop=loop=-1:size=2e+09,atrim=${cueIn}:${cueIn + durationSec},asetpts=PTS-STARTPTS,volume=${clip.gain * trackGain},afade=t=in:st=0:d=${fadeIn},afade=t=out:st=${Math.max(0, durationSec - fadeOut)}:d=${fadeOut},aresample=48000,aformat=channel_layouts=stereo,adelay=${delayMs}|${delayMs}[bgm${index}]`
+        );
+        bgmLabels.push(`[bgm${index}]`);
+      });
+
+      let bgmLabel = "bgm0";
+      if (bgmLabels.length > 1) {
+        filterParts.push(
+          `${bgmLabels.join("")}amix=inputs=${bgmLabels.length}:duration=longest:dropout_transition=0:normalize=0[bgm]`
+        );
+        bgmLabel = "bgm";
+      }
+
       if (shouldDuck) {
         filterParts.push(`[${audioLabel}]asplit=2[progKey][progMix]`);
         filterParts.push(
-          `[bgm][progKey]sidechaincompress=threshold=0.05:ratio=${ratio}:attack=20:release=400:level_sc=1[bgmduck]`
+          `[${bgmLabel}][progKey]sidechaincompress=threshold=0.05:ratio=${ratio}:attack=20:release=400:level_sc=1[bgmduck]`
         );
         filterParts.push(
           `[progMix][bgmduck]amix=inputs=2:duration=first:dropout_transition=2:normalize=0,alimiter=limit=0.95[aout]`
         );
       } else {
         filterParts.push(
-          `[${audioLabel}][bgm]amix=inputs=2:duration=first:dropout_transition=2:normalize=0,alimiter=limit=0.95[aout]`
+          `[${audioLabel}][${bgmLabel}]amix=inputs=2:duration=first:dropout_transition=2:normalize=0,alimiter=limit=0.95[aout]`
         );
       }
       audioProcessed = true;

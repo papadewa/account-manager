@@ -2,21 +2,23 @@ import fs from "fs";
 import path from "path";
 import { execFile } from "child_process";
 import { getDataRoot } from "../../portable.js";
-import { googleFlowService } from "../googleFlowService.js";
+import { googleFlowService, resolveReferenceImageFile } from "../googleFlowService.js";
 import { studioJobManager } from "../studioJobManager.js";
 import { studioProjectManager } from "../studioProjectManager.js";
 import { assetManager } from "../assetManager.js";
 import { validateVideoFile } from "../mediaValidator.js";
 import { musicAutomationController } from "../flowAutomation/musicAutomationController.js";
-import { normalizeFlowAspectRatio, resolveFlowDuration } from "../flowAutomation/flowConfig.js";
+import { normalizeFlowAspectRatio } from "../flowAutomation/flowConfig.js";
 import { buildMultitrackTimeline, reconcileTimeline } from "../studioTimelineBuilder.js";
 import { studioRenderMaster } from "../studioService.js";
 import { applyValidatedShotReplacement, markTimelineRevision } from "./projectMutations.js";
+import { synthesizeVoiceover } from "../ttsService.js";
 import type { WorkflowNode, WorkflowExecutionContext } from "./workflowTypes.js";
 import type { ExecutionNodeStatus } from "../../../../shared/studioExecution.js";
 import { composeShotPrompt } from "../../../../shared/shotPrompt.js";
 import { analyzeCanvasExecution } from "../../../../shared/canvasExecution.js";
 import { buildCanvasOverlayClips } from "../../../../shared/canvasOverlays.js";
+import { buildCharacterReferenceSheet } from "../characterConsistencyService.js";
 
 function runCommand(command: string, args: string[]): Promise<{ stdout: string; stderr: string }> {
   return new Promise((resolve, reject) => {
@@ -60,6 +62,9 @@ export interface ExecutorHooks {
   accountId: string;
   profileId: string;
   onProgress: (nodeId: string, progress: ExecutionProgress) => void;
+  /** Keeps the execution watchdog alive during a long provider render that has
+   *  no intermediate status change. */
+  onHeartbeat?: (nodeId: string) => void;
 }
 
 /**
@@ -182,8 +187,15 @@ export class WorkflowExecutors {
         accountId: hooks.accountId,
         prompt: composedPrompt.prompt || node.config?.prompt || "",
         aspectRatio: normalizeFlowAspectRatio(project.aspectRatio),
-        durationSeconds: resolveFlowDuration(shot.durationSeconds || node.config?.durationSeconds || 4),
+        // Raw canvas duration: the settings sheet picks the exact option and
+        // may only promote it to a longer clip Flow can render.
+        durationSeconds: Math.max(
+          1,
+          Math.round(Number(shot.durationSeconds || node.config?.durationSeconds || 8))
+        ),
         shotNumber: shot.shotNumber,
+        referenceImagePath: composedPrompt.referenceImage || node.config?.referenceImagePath,
+        referenceImagePaths: composedPrompt.referenceImages,
       });
       if (!result.success || !result.job) {
         throw new Error(result.error || `SUBMISSION_FAILED: Shot #${shot.shotNumber}`);
@@ -199,9 +211,12 @@ export class WorkflowExecutors {
       let downloadedPath = "";
       for (let attempt = 0; attempt < 240; attempt += 1) {
         if (context.abortSignal?.aborted) {
-          googleFlowService.cancelJob(jobId);
+          googleFlowService.cancelJob(jobId, "Auto-Pilot dihentikan sebelum render selesai.");
           throw new Error("EXECUTION_CANCELLED");
         }
+        // A render can run for several minutes without a status change; the
+        // execution watchdog only sees progress events, so keep it fed.
+        if (attempt % 12 === 0) hooks.onHeartbeat?.(node.id);
         await new Promise((resolve) => setTimeout(resolve, 2500));
         const job = studioJobManager.getJob(jobId);
         if (!job) continue;
@@ -253,6 +268,30 @@ export class WorkflowExecutors {
         });
       });
 
+      // Character evidence: a reference-vs-render sheet the user can verify.
+      // No automatic identity score is stored: a measured local hash flagged
+      // correct renders, so the sheet replaces a misleading pass/fail.
+      const consistencyReference = composedPrompt.referenceImages?.[0];
+      if (consistencyReference) {
+        try {
+          const referenceFile = resolveReferenceImageFile(consistencyReference);
+          if (referenceFile.filePath) {
+            const sheet = await buildCharacterReferenceSheet({
+              jobId,
+              videoPath: downloadedPath,
+              referencePath: referenceFile.filePath,
+              durationSeconds: validation.duration,
+            });
+            if (sheet) studioJobManager.updateJob(jobId, { characterReferenceSheet: sheet });
+          }
+        } catch (sheetErr: any) {
+          console.warn(
+            "[WorkflowExecutors] Reference sheet warning:",
+            sheetErr?.message || sheetErr
+          );
+        }
+      }
+
       hooks.onProgress(node.id, {
         status: "completed",
         progressPercent: 100,
@@ -265,12 +304,78 @@ export class WorkflowExecutors {
 
   private async executeMusic(node: WorkflowNode, context: WorkflowExecutionContext, hooks: ExecutorHooks) {
     const project = this.ensureProject(hooks.projectId);
+    const graphPlan = analyzeCanvasExecution(project);
+    // A Soundtrack node disconnected from Flow Music contributes no BGM. Skip
+    // scoring entirely so the timeline/export gate removes the bed.
+    if (!graphPlan.musicConnected) {
+      return { outputs: { audio_out: null } };
+    }
     if (!project.soundtrack?.prompt) return { outputs: { audio_out: null } };
+
+    // Reuse an already-completed score instead of regenerating it.
+    const existingCues = (project.musicCues || []).filter(
+      (cue: any) => cue?.status === "completed" && Boolean(cue?.audioUrl)
+    );
+    if (existingCues.length > 0) {
+      return {
+        outputs: { audio_out: existingCues[0].audioUrl, cueCount: existingCues.length },
+        externalAssetPath: existingCues[0].audioUrl,
+      };
+    }
     if (project.soundtrack.audioUrl && fs.existsSync(project.soundtrack.audioUrl)) {
       return { outputs: { audio_out: project.soundtrack.audioUrl }, externalAssetPath: project.soundtrack.audioUrl };
     }
     if (context.abortSignal?.aborted) throw new Error("EXECUTION_CANCELLED");
 
+    // Film scoring (per-mood cues), equivalent to the Auto-Pilot path. One
+    // continuous cue per mood run, reusing remembered library tracks first.
+    const queuedIds = new Set(hooks.queuedShotIds || []);
+    const shotsToScore =
+      queuedIds.size > 0
+        ? (project.shots || []).filter((shot: any) => queuedIds.has(shot.id))
+        : project.shots || [];
+    if (shotsToScore.length > 0) {
+      hooks.onProgress(node.id, {
+        status: "running",
+        message: "Menganalisis mood setiap shot dan menyusun cue musik otomatis...",
+      });
+      try {
+        const { buildAutomaticMusicCues } = await import("../filmScoringService.js");
+        const scoring = await buildAutomaticMusicCues({
+          project: { ...project, shots: shotsToScore },
+          shots: shotsToScore,
+          accountId: hooks.accountId,
+          profileId: hooks.profileId,
+          fps: project.exportSettings?.fps || 30,
+          onProgress: (progress: any) => {
+            hooks.onProgress(node.id, { status: "running", message: progress.message });
+          },
+        });
+        const completed = (scoring.cues || []).filter(
+          (cue: any) => cue?.status === "completed" && Boolean(cue?.audioUrl)
+        );
+        this.updateProject(hooks.projectId, (current: any) => ({
+          ...current,
+          musicCues: scoring.cues,
+        }));
+        if (completed.length > 0) {
+          hooks.onProgress(node.id, {
+            status: "completed",
+            progressPercent: 100,
+            message: `Scoring selesai: ${scoring.generated} dibuat, ${scoring.reused} dipakai ulang.`,
+          });
+          return {
+            outputs: { audio_out: completed[0].audioUrl, cueCount: completed.length },
+            externalAssetPath: completed[0].audioUrl,
+          };
+        }
+      } catch (scoringErr) {
+        console.warn("[workflow] Film scoring notice:", scoringErr);
+      }
+    }
+
+    // Fallback: single soundtrack bed if every cue failed (or no shots).
+    if (context.abortSignal?.aborted) throw new Error("EXECUTION_CANCELLED");
     hooks.onProgress(node.id, { status: "running", message: "Membuat soundtrack via Google Flow Music..." });
     const result = await musicAutomationController.generateMusic({
       projectId: hooks.projectId,
@@ -306,6 +411,7 @@ export class WorkflowExecutors {
         audioUrl: result.audioPath,
         assetId: asset.id,
         status: "completed",
+        updatedAt: Date.now(),
       },
     }));
     hooks.onProgress(node.id, { status: "completed", progressPercent: 100, message: "Soundtrack selesai." });
@@ -330,7 +436,7 @@ export class WorkflowExecutors {
         message: `Membuat voiceover Shot #${shot.shotNumber}...`,
       });
       const filePath = path.join(tempDir, `tts_${hooks.executionId}_${shot.id}.mp3`);
-      await runCommand("edge-tts", ["--voice", voice, "--text", shot.narration.trim(), "--write-media", filePath]);
+      await synthesizeVoiceover(voice, shot.narration.trim(), filePath);
       if (!fs.existsSync(filePath) || fs.statSync(filePath).size <= 100) {
         throw new Error(`TTS_FAILED: Shot #${shot.shotNumber}`);
       }
@@ -378,9 +484,6 @@ export class WorkflowExecutors {
         ...(project.overlays || []).filter((clip: any) => !String(clip?.id || "").startsWith("ov-canvas-")),
         ...canvasOverlays,
       ],
-      // A Soundtrack node disconnected from Flow Music contributes no BGM. The
-      // flag is written explicitly so a stale exclusion cannot leak into a run
-      // where the node has been reconnected.
       soundtrack: project.soundtrack
         ? {
             ...project.soundtrack,
@@ -388,6 +491,9 @@ export class WorkflowExecutors {
             ...(graphPlan.musicConnected ? {} : { audioUrl: undefined, assetId: undefined }),
           }
         : project.soundtrack,
+      // Automatic mood cues only play when the Soundtrack node stays connected
+      // to Flow Music; otherwise drop them from this render like Auto-Pilot.
+      musicCues: graphPlan.musicConnected ? project.musicCues : [],
     };
     const reconciliation = reconcileTimeline(compositionProject as any);
     const timeline = reconciliation.rebuilt
@@ -452,19 +558,28 @@ export class WorkflowExecutors {
             ...(graphPlan.musicConnected ? {} : { audioUrl: undefined, assetId: undefined }),
           }
         : project.soundtrack,
+      musicCues: graphPlan.musicConnected ? project.musicCues : [],
     };
     hooks.onProgress(node.id, { status: "running", message: "Merender master video dari timeline canonical..." });
 
-    const result = await studioRenderMaster({
-      project: compositionProject as any,
-      isAutoPilot: true,
-      settings: {
-        format: project.exportSettings?.format || "mp4",
-        resolution: project.exportSettings?.resolution || "1080p",
-        fps: project.exportSettings?.fps || 30,
-        bitrate: project.exportSettings?.bitrateMbps,
-      },
-    });
+    // Master rendering is a single long ffmpeg run with no progress events;
+    // keep the execution watchdog alive for as long as it takes.
+    const heartbeat = setInterval(() => hooks.onHeartbeat?.(node.id), 30000);
+    let result: any;
+    try {
+      result = await studioRenderMaster({
+        project: compositionProject as any,
+        isAutoPilot: true,
+        settings: {
+          format: project.exportSettings?.format || "mp4",
+          resolution: project.exportSettings?.resolution || "1080p",
+          fps: project.exportSettings?.fps || 30,
+          bitrate: project.exportSettings?.bitrateMbps,
+        },
+      });
+    } finally {
+      clearInterval(heartbeat);
+    }
     if (!result.success || !result.filePath) throw new Error(result.error || "RENDER_FAILED");
     const validation = await validateVideoFile(result.filePath);
     if (!validation.isValid) throw new Error(`RENDER_OUTPUT_INVALID: ${validation.error}`);

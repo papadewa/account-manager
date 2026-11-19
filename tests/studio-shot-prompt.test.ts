@@ -77,6 +77,94 @@ describe("Shot prompt composition", () => {
     expect(composed.prompt).toContain("Gaya visual konsisten");
     expect(composed.prompt).toContain("3D animated storybook, soft lighting");
   });
+
+  it("resolves character imageRef as referenceImage for connected character", () => {
+    const charsWithImage = [
+      { id: "@hero", name: "Rina", description: "rambut pendek", imageRef: "data:image/png;base64,mockHero" },
+    ];
+    const composed = composeShotPrompt({
+      shot: shot(),
+      characters: charsWithImage,
+      edges: [{ source: "char-@hero", target: shotNodeId("s1") }],
+    });
+
+    expect(composed.referenceImage).toBe("data:image/png;base64,mockHero");
+  });
+
+  it("collects every reference wired into the shot, primary reference first", () => {
+    const composed = composeShotPrompt({
+      shot: shot({ referenceImage: "C:/refs/opening_frame.png" }),
+      characters: [
+        {
+          id: "@hero",
+          name: "Rina",
+          description: "rambut pendek hitam, jaket kulit cokelat",
+          imageRef: "C:/refs/rina.png",
+        },
+      ],
+      edges: [
+        { source: "char-@hero", target: shotNodeId("s1") },
+        { source: "node-prop-ring", target: shotNodeId("s1") },
+      ],
+      canvasNodes: [
+        {
+          id: "node-prop-ring",
+          kind: "property",
+          label: "Cincin",
+          mediaUrl: "C:/refs/ring.png",
+        },
+      ],
+    });
+
+    expect(composed.referenceImages).toEqual([
+      "C:/refs/opening_frame.png",
+      "C:/refs/ring.png",
+      "C:/refs/rina.png",
+    ]);
+    expect(composed.referenceImage).toBe("C:/refs/opening_frame.png");
+  });
+
+  it("drops duplicate references and caps how many chips a shot carries", () => {
+    const composed = composeShotPrompt({
+      shot: shot(),
+      characters: [
+        { id: "@hero", name: "Rina", description: "rambut pendek", imageRef: "C:/refs/rina.png" },
+        { id: "@rival", name: "Budi", description: "jenggot tipis", imageRef: "C:/refs/rina.png" },
+      ],
+      edges: [
+        { source: "char-@hero", target: shotNodeId("s1") },
+        { source: "char-@rival", target: shotNodeId("s1") },
+        { source: "node-a", target: shotNodeId("s1") },
+        { source: "node-b", target: shotNodeId("s1") },
+        { source: "node-c", target: shotNodeId("s1") },
+      ],
+      canvasNodes: [
+        { id: "node-a", kind: "image", label: "A", mediaUrl: "C:/refs/a.png" },
+        { id: "node-b", kind: "image", label: "B", mediaUrl: "C:/refs/b.png" },
+        { id: "node-c", kind: "image", label: "C", mediaUrl: "C:/refs/c.png" },
+      ],
+    });
+
+    expect(composed.referenceImages).toEqual([
+      "C:/refs/a.png",
+      "C:/refs/b.png",
+      "C:/refs/c.png",
+    ]);
+    expect(composed.referenceImages).not.toContain("C:/refs/rina.png");
+  });
+
+  it("prioritizes shot referenceImage over character imageRef", () => {
+    const charsWithImage = [
+      { id: "@hero", name: "Rina", description: "rambut pendek", imageRef: "data:image/png;base64,mockHero" },
+    ];
+    const composed = composeShotPrompt({
+      shot: shot({ referenceImage: "C:/images/custom_shot_ref.png" }),
+      characters: charsWithImage,
+      edges: [{ source: "char-@hero", target: shotNodeId("s1") }],
+    });
+
+    expect(composed.referenceImage).toBe("C:/images/custom_shot_ref.png");
+  });
 });
 
 describe("Canvas edges gate provider execution", () => {
