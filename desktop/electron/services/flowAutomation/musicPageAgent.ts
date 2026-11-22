@@ -8,6 +8,7 @@
  */
 
 import { MusicFXPromptPayload, MusicGenerationState } from "./musicAutomationTypes.js";
+import { beginAutomationDownload } from "../downloadRouting.js";
 
 export interface MusicPageAgentEvidence {
   timestamp: number;
@@ -539,12 +540,14 @@ export class MusicPageAgent {
       }
     };
 
+    const releaseAutomationDownload = beginAutomationDownload(ses);
     return new Promise((resolve) => {
       let settled = false;
       const finish = (result: { success: boolean; error?: string }) => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
+        releaseAutomationDownload();
         try { ses.removeListener("will-download", onWillDownload); } catch {}
         resolve(result);
       };

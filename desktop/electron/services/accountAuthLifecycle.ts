@@ -106,20 +106,37 @@ export class AccountAuthLifecycleService {
    * Scans all stored accounts, detects unauthenticated or logged-out accounts,
    * and permanently removes them from the database and active state.
    */
-  public async purgeLoggedOutAccounts(closeTabsFn?: (accountId: string) => void): Promise<{
+  public async purgeLoggedOutAccounts(
+    closeTabsFn?: (accountId: string) => void,
+    options: { deleteAccounts?: boolean } = {}
+  ): Promise<{
     purgedCount: number;
     purgedIds: string[];
+    needsReauthIds: string[];
     retainedCount: number;
   }> {
     const allAccounts = store.getAccounts();
     const allGroups = store.getGroups();
     const purgedIds: string[] = [];
+    const needsReauthIds: string[] = [];
+    const deleteAccounts = options.deleteAccounts === true;
 
     for (const acc of allAccounts) {
       const group = allGroups.find((g: Group) => g.id === acc.groupId);
       const loggedIn = await this.isAccountSessionLoggedIn(acc, group);
 
       if (!loggedIn) {
+        needsReauthIds.push(acc.id);
+        if (!deleteAccounts) {
+          // Detection only: a cookie store that is still rotating (or a
+          // provider that clears cookies before re-setting them) must never
+          // delete the stored account. The user keeps the record and can log
+          // in again in the same profile.
+          console.log(
+            `[AccountAuthLifecycle] Account "${acc.name}" (${acc.id}) needs re-authentication. Kept in workspace.`
+          );
+          continue;
+        }
         console.log(`[AccountAuthLifecycle] Purging unauthenticated/logged-out account: ${acc.name} (${acc.id})`);
         purgedIds.push(acc.id);
 
@@ -143,12 +160,13 @@ export class AccountAuthLifecycleService {
 
     const remainingAccounts = store.getAccounts();
     console.log(
-      `[AccountAuthLifecycle] Purge complete. Removed ${purgedIds.length} accounts, retained ${remainingAccounts.length} logged-in accounts.`
+      `[AccountAuthLifecycle] Scan complete. Removed ${purgedIds.length} accounts, ${needsReauthIds.length} need re-authentication, retained ${remainingAccounts.length} accounts.`
     );
 
     return {
       purgedCount: purgedIds.length,
       purgedIds,
+      needsReauthIds,
       retainedCount: remainingAccounts.length,
     };
   }
@@ -193,13 +211,16 @@ export class AccountAuthLifecycleService {
             const isStillLoggedIn = await this.isAccountSessionLoggedIn(currentAcc, grp);
 
             if (!isStillLoggedIn) {
-              console.log(`[AccountAuthLifecycle] Live logout detected for account "${currentAcc.name}" (${accountId}). Purging immediately.`);
+              // Never delete the account here. Providers rotate session cookies
+              // while a chat is open, and a transient gap would otherwise wipe
+              // the stored account (and its workspace entry) permanently.
+              console.log(
+                `[AccountAuthLifecycle] Live logout detected for account "${currentAcc.name}" (${accountId}). Account kept; re-login required.`
+              );
               try {
-                store.deleteAccount(accountId);
-                studioAuthAuthority.invalidateAccount(accountId);
                 if (onLogoutDetected) onLogoutDetected(accountId);
               } catch (e: any) {
-                console.warn(`[AccountAuthLifecycle] Error during live purge:`, e?.message);
+                console.warn(`[AccountAuthLifecycle] Error while reporting logout:`, e?.message);
               }
             }
           }, 1500);

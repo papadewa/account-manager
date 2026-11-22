@@ -14,6 +14,8 @@
  * in project character order for deterministic prompts.
  */
 
+import { dialogueOnly } from "./narration.js";
+
 export interface PromptCharacter {
   id: string;
   name?: string;
@@ -28,8 +30,11 @@ export interface PromptShot {
   referenceImage?: string;
   /** Additional references already attached to the shot (e.g. a prop card). */
   referenceImages?: string[];
-  /** Spoken line for the shot. It is written into the prompt so Flow's Veo
-   *  generation speaks and lip-syncs the same text the timeline dubs. */
+  /** Explicit dialogue spoken in the shot, written into the prompt so Veo
+   *  lip-syncs exactly these words. Only dialogue reaches the prompt. */
+  dialogue?: string;
+  /** Narrator voiceover for the timeline. It is dubbed separately, so it never
+   *  reaches the video prompt: doing so made the actor narrate as well. */
   narration?: string;
   /** Optional note that accompanies a reference image attached to the shot. */
   referenceNote?: string;
@@ -190,10 +195,56 @@ export function composeShotPrompt(params: {
 
   // Dialogue is part of the video prompt, not only of the TTS track. Veo
   // renders the spoken line with matching lip movement only when the exact
-  // words reach the prompt, so dubbing later lands on the right mouth shapes.
-  const spokenLine = String(params.shot?.narration || "")
-    .trim()
-    .replace(/\s*\n\s*/g, " ");
+  // words reach the prompt — but only dialogue, never the narration, which the
+  // timeline dubs with the narrator voice.
+  const spokenLine = dialogueOnly(params.shot?.dialogue);
+
+  // Reference images are attached to Flow's prompt bar as chips, but a chip
+  // alone is a weak hint: the text must name the same object and forbid
+  // redesigning it, otherwise Veo reinvents the face or the prop. The order
+  // below is exactly the chip order used by every submission path, so
+  // "Referensi 1/2/…" in the prompt matches what the user sees in Flow.
+  const referenceEntries: Array<{
+    source: string;
+    role: "shot" | "character" | "property" | "image";
+    label?: string;
+  }> = [];
+  const pushReferenceEntry = (entry: {
+    source?: unknown;
+    role: "shot" | "character" | "property" | "image";
+    label?: string;
+  }) => {
+    const source = typeof entry.source === "string" ? entry.source.trim() : "";
+    if (!source) return;
+    if (referenceEntries.some((item) => item.source === source)) return;
+    if (referenceEntries.length >= MAX_SHOT_REFERENCES) return;
+    referenceEntries.push({ source, role: entry.role, label: entry.label });
+  };
+
+  // Same precedence as before: the shot's own reference, then media cards, then
+  // the characters wired to the shot.
+  pushReferenceEntry({ source: params.shot?.referenceImage, role: "shot" });
+  for (const value of params.shot?.referenceImages || []) {
+    pushReferenceEntry({ source: value, role: "shot" });
+  }
+  for (const node of connectedNodes) {
+    if (node.kind !== "image" && node.kind !== "property") continue;
+    pushReferenceEntry({
+      source: node.mediaUrl,
+      role: node.kind === "property" ? "property" : "image",
+      label: String(node.label || "").trim(),
+    });
+  }
+  for (const character of allCharacters) {
+    if (!character || !connectedIds.has(String(character.id || "").trim())) continue;
+    pushReferenceEntry({
+      source: character.imageRef,
+      role: "character",
+      label: String(character.name || "").trim(),
+    });
+  }
+  const referenceImages = referenceEntries.map((entry) => entry.source);
+  const referenceImage = referenceImages[0];
 
   const visualReferences: string[] = [];
   const referenceNote = String(params.shot?.referenceNote || "").trim();
@@ -206,11 +257,9 @@ export function composeShotPrompt(params: {
     const label =
       String(node.label || "").trim() ||
       (node.kind === "property" ? "Properti" : node.kind === "image" ? "Gambar" : "Video");
-    if (text) {
-      visualReferences.push(`${label} (${kindLabel}): ${text}`);
-    } else if (node.mediaUrl || node.kind === "image") {
-      visualReferences.push(`${label} (${kindLabel}): Acu gambar referensi yang dilampirkan agar visual konsisten`);
-    }
+    // Media without a description carries no text: the chip is described in the
+    // reference-consistency block instead of a vague "follow the image" line.
+    if (text) visualReferences.push(`${label} (${kindLabel}): ${text}`);
   }
 
   const directions = connectedNodes
@@ -223,14 +272,38 @@ export function composeShotPrompt(params: {
   if (styleBlock) {
     blocks.push(`Gaya visual konsisten (terapkan di semua shot): ${styleBlock}`);
   }
+  if (referenceEntries.length > 0) {
+    const rules = referenceEntries.map((entry, index) => {
+      const label = String(entry.label || "").trim();
+      const named = label ? ` "${label}"` : "";
+      if (entry.role === "character") {
+        return `Referensi ${index + 1} — gambar karakter${named}: wajah, rambut, warna kulit, bentuk tubuh, dan pakaian wajib sama persis dengan gambar referensi; jangan mendesain ulang, mengganti, atau mengubah usia karakter.`;
+      }
+      if (entry.role === "property") {
+        return `Referensi ${index + 1} — gambar properti${named}: bentuk, warna, bahan, ukuran, dan detail wajib sama persis dengan gambar referensi; jangan mengganti, menambah, atau mengubah bentuknya.`;
+      }
+      if (entry.role === "image") {
+        return `Referensi ${index + 1} — gambar${named}: setiap subjek dan objek di dalamnya tampil sama persis dengan gambar referensi, tanpa menambah atau mengganti elemen.`;
+      }
+      return `Referensi ${index + 1} — gambar acuan shot: komposisi, subjek, dan properti mengikuti gambar referensi, dan objeknya tampil sama persis.`;
+    });
+    blocks.push(
+      `Konsistensi dengan gambar referensi (wajib):\n${rules
+        .map((rule) => `- ${rule}`)
+        .join("\n")}\nGambar referensi adalah acuan utama tampilan objek; deskripsi teks hanya melengkapi detail yang tidak terlihat dan tidak boleh mengubah tampilannya.`
+    );
+  }
   if (lines.length > 0) {
     blocks.push(`${CHARACTER_HEADER}\n${lines.map((line) => `- ${line}`).join("\n")}`);
   }
   if (spokenLine) {
     const speakers =
       characterNames.length > 0 ? ` oleh ${characterNames.join(" dan ")}` : "";
+    // A quoted line already carries its own quotes; wrapping it again nests
+    // them and hides which words are the exact line.
+    const spoken = /["“«]/.test(spokenLine) ? spokenLine : `"${spokenLine}"`;
     blocks.push(
-      `Dialog yang diucapkan${speakers} (gerak bibir sinkron, ucapkan persis teks berikut tanpa menampilkan teks di layar):\n"${spokenLine}"`
+      `Dialog yang diucapkan${speakers} (gerak bibir sinkron, ucapkan persis teks berikut tanpa menampilkan teks di layar):\n${spoken}`
     );
   }
   if (visualReferences.length > 0) {
@@ -244,28 +317,6 @@ export function composeShotPrompt(params: {
     .filter(Boolean)
     .join("\n\n");
   const trailingBlocks = blocks.filter((block) => !block.startsWith("Gaya visual konsisten"));
-
-  // Order matters: the shot's own reference wins, then media cards, then the
-  // characters wired to the shot. Duplicates are dropped so a character that
-  // also has an image card does not consume two chips.
-  const referenceImages: string[] = [];
-  const pushReference = (value?: unknown) => {
-    const text = typeof value === "string" ? value.trim() : "";
-    if (!text || referenceImages.length >= MAX_SHOT_REFERENCES) return;
-    if (!referenceImages.includes(text)) referenceImages.push(text);
-  };
-
-  pushReference(params.shot?.referenceImage);
-  for (const value of params.shot?.referenceImages || []) pushReference(value);
-  for (const node of connectedNodes) {
-    if (node.kind !== "image" && node.kind !== "property") continue;
-    pushReference(node.mediaUrl);
-  }
-  for (const character of allCharacters) {
-    if (!character || !connectedIds.has(String(character.id || "").trim())) continue;
-    pushReference(character.imageRef);
-  }
-  const referenceImage = referenceImages[0];
 
   if (!header && trailingBlocks.length === 0) {
     return { prompt: basePrompt, basePrompt, characterIds, characterNames, referenceImage, referenceImages };

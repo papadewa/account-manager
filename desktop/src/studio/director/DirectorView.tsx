@@ -10,19 +10,30 @@ import {
   ChevronUp,
   Clapperboard,
   ClipboardPaste,
+  Clock,
   Copy,
   Edit2,
+  ExternalLink,
   FileText,
   Film,
   FolderOpen,
+  FolderTree,
+  Globe,
   GripVertical,
   Layers,
   Link2,
   Loader2,
+  MapPin,
+  MessageSquare,
   Mic,
+  Package,
+  PanelLeft,
+  PanelRight,
   Plus,
   Save,
+  Settings,
   ShieldCheck,
+  Sliders,
   Sparkles,
   Trash2,
   Upload,
@@ -41,11 +52,26 @@ import type {
   DirectorEpisode,
   DirectorGenerateInput,
   DirectorGenerateResult,
+  DirectorLocation,
+  DirectorProp,
   DirectorScene,
   DirectorShotType,
 } from "./types";
+import type { DirectorStageId } from "./types";
 import { createDefaultDirectorData, migrateDirectorData } from "./types";
 import { buildStudioProjectFromEpisode, sumEpisodeDuration } from "./directorBridge";
+import {
+  DIRECTOR_STAGES,
+  buildEpisodeSnapshot,
+  countReadyPrompts,
+  stageReadiness,
+} from "./directorStages";
+import type { StageReadiness } from "./directorStages";
+import { applyStagePatch } from "./directorStageMerge";
+import { StageActionButton } from "./StageActionButton";
+import "./director-v4.css";
+import { DirectorDevelopStage, mediaPreview } from "./DirectorDevelopStage";
+import { DirectorPromptsStage } from "./DirectorPromptsStage";
 import {
   dedupeCharacterNames,
   dedupeCharacterRecords,
@@ -53,6 +79,8 @@ import {
   isSameCharacterName,
   normalizeCharacterName,
 } from "../../../../shared/directorCharacters.js";
+import { narrationWordBudget } from "../../../../shared/narration.js";
+import { dedupePropRecords, propsForScene } from "../../../../shared/directorProps.js";
 
 const SHOT_TYPES: DirectorShotType[] = ["Wide", "Close-up", "Medium", "Drone", "POV", "Over-the-shoulder"];
 
@@ -80,6 +108,59 @@ function nextSceneId(episode: DirectorEpisode): string {
   return `ep${episode.number}-sc${highest + 1}`;
 }
 
+const STAGE_CONTRACTS: Record<DirectorStageId, string> = {
+  develop: "Premis cerita, karakter, genre, tone, dan target durasi.",
+  write: "Naskah adegan berdialog lengkap: hook 3 detik, konflik, dan cliffhanger.",
+  storyboard: "Daftar shot deck, variasi lensa, gerak kamera, dan durasi.",
+  prompts: "Prompt AI per shot: format 9:16 vertikal, anchor visual konsisten, pencahayaan.",
+  edit: "Pacing dramatis, evaluasi durasi total, dan gerbang handoff produksi.",
+};
+
+function StageShell({
+  stage,
+  readiness,
+  notice,
+  action,
+  children,
+}: {
+  stage: DirectorStageId;
+  readiness: StageReadiness;
+  notice?: string;
+  action?: React.ReactNode;
+  children: React.ReactNode;
+}) {
+  const meta = DIRECTOR_STAGES.find((item) => item.id === stage);
+  const gateState = readiness.ready ? "pass" : "warn";
+
+  return (
+    <section className="v4-panel" aria-labelledby={`v4-stage-heading-${stage}`}>
+      <header className="v4-panel__head">
+        <div className="v4-panel__title">
+          <h2 id={`v4-stage-heading-${stage}`}>
+            {meta?.label || stage}
+          </h2>
+          <p className="v4-panel__contract">{STAGE_CONTRACTS[stage]}</p>
+          {!readiness.ready && readiness.reasons.length > 0 && (
+            <p className="v4-panel__gate" role="status">
+              <i className="v4-gate-dot" data-state={gateState} />
+              <span>{readiness.reasons[0]}</span>
+            </p>
+          )}
+        </div>
+        {action && <div className="v4-panel__actions">{action}</div>}
+      </header>
+
+      {notice && (
+        <div className="v4-notice" role="alert">
+          {notice}
+        </div>
+      )}
+
+      {children}
+    </section>
+  );
+}
+
 export const DirectorView: React.FC<DirectorViewProps> = ({
   project,
   onUpdateProject,
@@ -88,40 +169,40 @@ export const DirectorView: React.FC<DirectorViewProps> = ({
   accounts = [],
   groups = [],
   onOpenAccountTab,
-  projects = [],
+  projects,
   onSelectProject,
   onCreateProject,
 }) => {
-  const [data, setData] = useState<DirectorData>(
-    () => migrateDirectorData(project.directorData) || createDefaultDirectorData()
-  );
-  const [projectTitleInput, setProjectTitleInput] = useState<string>(project.title || "Projek Video");
-  const [isTitleDirty, setIsTitleDirty] = useState<boolean>(false);
-  const [savedJustNow, setSavedJustNow] = useState<boolean>(false);
+  const [data, setData] = useState<DirectorData>(() => {
+    return migrateDirectorData(project.directorData) || createDefaultDirectorData();
+  });
+
+  const [projectTitleInput, setProjectTitleInput] = useState(project.title || "");
+  const [isTitleDirty, setIsTitleDirty] = useState(false);
+  const [savedJustNow, setSavedJustNow] = useState(false);
 
   useEffect(() => {
-    setData(migrateDirectorData(project.directorData) || createDefaultDirectorData());
-    setProjectTitleInput(project.title || "Projek Video");
+    setProjectTitleInput(project.title || "");
     setIsTitleDirty(false);
-  }, [project.id]);
+  }, [project.id, project.title]);
 
-  const handleSaveTitle = useCallback(() => {
-    const trimmed = projectTitleInput.trim() || "Projek Video";
-    onUpdateProject({
-      ...project,
-      title: trimmed,
-      directorData: data,
-      updatedAt: Date.now(),
-    });
+  const handleSaveTitle = () => {
+    const trimmed = projectTitleInput.trim();
+    if (trimmed && trimmed !== project.title) {
+      onUpdateProject({ ...project, title: trimmed, updatedAt: Date.now() });
+    }
     setIsTitleDirty(false);
     setSavedJustNow(true);
     setTimeout(() => setSavedJustNow(false), 2000);
-  }, [projectTitleInput, onUpdateProject, project, data]);
+  };
+
+  const dataRef = useRef(data);
+  dataRef.current = data;
 
   const [generating, setGenerating] = useState(false);
+  const [revisal, setRevisal] = useState<{ stage: DirectorStageId; shotId?: string } | null>(null);
   const [useSession, setUseSession] = useState(true);
 
-  // Filter accounts strictly to LLM services (ChatGPT, Gemini, Claude, Grok, Qwen, DeepSeek, Dola, etc.)
   const llmAccounts = useMemo(() => {
     const keywords = [
       "chatgpt",
@@ -162,30 +243,75 @@ export const DirectorView: React.FC<DirectorViewProps> = ({
     });
   }, [accounts, groups]);
 
+  // Gemini is the default Director target: Dola answers a rejected prompt by
+  // wiping the profile login (/chat/?from_logout=1), so it must not be chosen
+  // automatically just because it is first in the workspace.
+  const defaultLlmAccountId = useMemo(() => {
+    const gemini = llmAccounts.find((account) => {
+      const group = groups.find((g) => g.id === account.groupId);
+      const text = [account.name, account.notes, group?.name, group?.url]
+        .filter(Boolean)
+        .join(" ")
+        .toLowerCase();
+      return /gemini|bard/.test(text);
+    });
+    return gemini?.id || llmAccounts[0]?.id || "local";
+  }, [llmAccounts, groups]);
+
   const [currentAccountId, setCurrentAccountId] = useState<string>(() => {
     if (selectedAccountId && accounts.some((a) => a.id === selectedAccountId)) {
       const isLlm = llmAccounts.some((a) => a.id === selectedAccountId);
       if (isLlm) return selectedAccountId;
     }
-    return llmAccounts[0]?.id || "local";
+    return defaultLlmAccountId;
   });
 
   const [notice, setNotice] = useState<string>("");
-  const [newCharacterInput, setNewCharacterInput] = useState("");
   const [editingCharacter, setEditingCharacter] = useState<DirectorCharacter | null>(null);
   const [isCreatingCharacter, setIsCreatingCharacter] = useState(false);
   const [characterForm, setCharacterForm] = useState<Partial<DirectorCharacter>>({});
+  const [editingLocation, setEditingLocation] = useState<DirectorLocation | null>(null);
+  const [isCreatingLocation, setIsCreatingLocation] = useState(false);
+  const [locationForm, setLocationForm] = useState<Partial<DirectorLocation>>({});
+  const [editingProp, setEditingProp] = useState<DirectorProp | null>(null);
+  const [isCreatingProp, setIsCreatingProp] = useState(false);
+  const [propForm, setPropForm] = useState<Partial<DirectorProp>>({});
+  const characterImageInputRef = useRef<HTMLInputElement>(null);
+  const locationImageInputRef = useRef<HTMLInputElement>(null);
+  const propImageInputRef = useRef<HTMLInputElement>(null);
   const [draggedSceneIndex, setDraggedSceneIndex] = useState<number | null>(null);
   const [dragOverSceneIndex, setDragOverSceneIndex] = useState<number | null>(null);
-  const [centerViewMode, setCenterViewMode] = useState<"storyboard" | "screenplay" | "pacing">("storyboard");
+  const [stage, setStage] = useState<DirectorStageId>(() => {
+    const first =
+      data.episodes.find((item) => item.id === data.activeEpisodeId) || data.episodes[0];
+    return first?.scenes.length ? "storyboard" : "develop";
+  });
   const [focusedSceneId, setFocusedSceneId] = useState<string | null>(null);
+
+  // Modern collapsible drawer & panel states
   const [railOpen, setRailOpen] = useState<boolean>(() =>
-    typeof window === "undefined" ? true : window.innerWidth >= 1180
+    typeof window === "undefined" ? true : window.innerWidth >= 1200
   );
   const [inspectorOpen, setInspectorOpen] = useState<boolean>(() =>
-    typeof window === "undefined" ? true : window.innerWidth >= 1360
+    typeof window === "undefined" ? true : window.innerWidth >= 1320
   );
-  const fileInputRef = useRef<HTMLInputElement>(null);
+  const [aiAssistantOpen, setAiAssistantOpen] = useState<boolean>(false);
+
+  // Track expanded episodes in Project Navigator
+  const [expandedEpisodeIds, setExpandedEpisodeIds] = useState<Record<string, boolean>>(() => {
+    const activeId = project.directorData?.activeEpisodeId || "ep1";
+    return { [activeId]: true };
+  });
+
+  useEffect(() => {
+    if (data.activeEpisodeId) {
+      setExpandedEpisodeIds((prev) => ({ ...prev, [data.activeEpisodeId]: true }));
+    }
+  }, [data.activeEpisodeId]);
+
+  const toggleEpisodeExpand = (epId: string) => {
+    setExpandedEpisodeIds((prev) => ({ ...prev, [epId]: !prev[epId] }));
+  };
 
   useEffect(() => {
     setFocusedSceneId(null);
@@ -194,7 +320,7 @@ export const DirectorView: React.FC<DirectorViewProps> = ({
   useEffect(() => {
     const onResize = () => {
       if (window.innerWidth < 1180) setRailOpen(false);
-      if (window.innerWidth < 1360) setInspectorOpen(false);
+      if (window.innerWidth < 1280) setInspectorOpen(false);
     };
     window.addEventListener("resize", onResize);
     return () => window.removeEventListener("resize", onResize);
@@ -207,10 +333,10 @@ export const DirectorView: React.FC<DirectorViewProps> = ({
   useEffect(() => {
     if (llmAccounts.length > 0) {
       if (!currentAccountId || (!llmAccounts.some((a) => a.id === currentAccountId) && currentAccountId !== "local")) {
-        setCurrentAccountId(llmAccounts[0].id);
+        setCurrentAccountId(defaultLlmAccountId);
       }
     }
-  }, [llmAccounts, currentAccountId]);
+  }, [llmAccounts, currentAccountId, defaultLlmAccountId]);
 
   const episode = useMemo(
     () => data.episodes.find((item) => item.id === data.activeEpisodeId) || data.episodes[0],
@@ -222,12 +348,28 @@ export const DirectorView: React.FC<DirectorViewProps> = ({
     return data.episodes.find((e) => e.number === episode.number - 1) || null;
   }, [data.episodes, episode]);
 
-  // Hero slate: the shot the director is currently looking at. Falls back to
-  // the first shot so the stage always has a focal subject.
   const focusedScene = useMemo(() => {
     if (!episode) return null;
     return episode.scenes.find((scene) => scene.id === focusedSceneId) || episode.scenes[0] || null;
   }, [episode, focusedSceneId]);
+
+  const currentShotIndex = useMemo(() => {
+    if (!episode || !focusedScene) return 0;
+    const idx = episode.scenes.findIndex((s) => s.id === focusedScene.id);
+    return idx >= 0 ? idx : 0;
+  }, [episode, focusedScene]);
+
+  const goToPrevShot = () => {
+    if (episode && currentShotIndex > 0) {
+      setFocusedSceneId(episode.scenes[currentShotIndex - 1].id);
+    }
+  };
+
+  const goToNextShot = () => {
+    if (episode && currentShotIndex < episode.scenes.length - 1) {
+      setFocusedSceneId(episode.scenes[currentShotIndex + 1].id);
+    }
+  };
 
   const activeLlmAccount = useMemo(() => {
     return llmAccounts.find((a) => a.id === currentAccountId) || null;
@@ -238,9 +380,6 @@ export const DirectorView: React.FC<DirectorViewProps> = ({
     return groups.find((g) => g.id === activeLlmAccount.groupId) || null;
   }, [groups, activeLlmAccount]);
 
-  // Character Bible: one card per person. A concept may spell the same name
-  // twice ("Satio"/"Satrio") and scenes may leak role labels ("Saksi"), so the
-  // stored profiles and the shot tags are merged through one canonical key.
   const characterBible = useMemo(() => {
     const stored = dedupeCharacterRecords(data.characters || []);
     const sceneNames: string[] = [];
@@ -288,6 +427,76 @@ export const DirectorView: React.FC<DirectorViewProps> = ({
     });
     return entries;
   }, [data.characters, data.episodes]);
+
+  const locationBible = useMemo(() => {
+    const stored = data.locations || [];
+    const entries: Array<{ location: DirectorLocation; shotCount: number }> = [];
+    const key = (value: string) => value.trim().toLowerCase();
+    const findIndex = (name: string) =>
+      entries.findIndex((entry) => key(entry.location.name) === key(name));
+
+    for (const location of stored) {
+      entries.push({ location, shotCount: 0 });
+    }
+
+    for (const ep of data.episodes) {
+      for (const scene of ep.scenes) {
+        const name = scene.location?.trim();
+        if (!name) continue;
+        const index = findIndex(name);
+        if (index >= 0) {
+          entries[index].shotCount += 1;
+          continue;
+        }
+        entries.push({
+          location: {
+            id: `loc-detected-${entries.length + 1}`,
+            name,
+            description: "",
+          },
+          shotCount: 1,
+        });
+      }
+    }
+    return entries;
+  }, [data.locations, data.episodes]);
+
+  const propBible = useMemo(() => {
+    const stored = dedupePropRecords(data.props || []);
+    const all = data.episodes.flatMap((ep) => ep.scenes);
+    return stored.map((prop) => {
+      let shotCount = 0;
+      for (const scene of all) {
+        if (propsForScene(stored, scene).some((used) => used.name === prop.name)) shotCount += 1;
+      }
+      return { prop, shotCount };
+    });
+  }, [data.props, data.episodes]);
+
+  const focusedProps = useMemo(() => {
+    if (!focusedScene) return [] as DirectorProp[];
+    return propsForScene(dedupePropRecords(data.props || []), focusedScene);
+  }, [focusedScene, data.props]);
+
+  const focusedCast = useMemo(() => {
+    if (!focusedScene) return [] as DirectorCharacter[];
+    return focusedScene.characters
+      .map(
+        (name) =>
+          characterBible.find(({ character }) => isSameCharacterName(character.name, name))?.character
+      )
+      .filter((character): character is DirectorCharacter => Boolean(character));
+  }, [focusedScene, characterBible]);
+
+  const focusedLocation = useMemo(() => {
+    const name = focusedScene?.location?.trim().toLowerCase();
+    if (!name) return undefined;
+    return locationBible.find(({ location }) => location.name.trim().toLowerCase() === name)?.location;
+  }, [focusedScene, locationBible]);
+
+  // Director has no rendered frame yet. Show the strongest visual reference the
+  // shot already owns so the panel is a storyboard frame, not a dead player.
+  const focusedReference = focusedScene?.referenceImage || focusedLocation?.referenceImage;
 
   const commit = useCallback(
     (next: DirectorData) => {
@@ -343,7 +552,7 @@ export const DirectorView: React.FC<DirectorViewProps> = ({
       shotNumber: episode.scenes.length + 1,
       shotType: "Medium",
       camera: "50mm, fixed",
-      location: "Interior",
+      location: locationBible[0]?.location.name || "Interior",
       characters: [defaultChar],
       action: "",
       narration: "",
@@ -397,18 +606,6 @@ export const DirectorView: React.FC<DirectorViewProps> = ({
   const handleDragEnd = () => {
     setDraggedSceneIndex(null);
     setDragOverSceneIndex(null);
-  };
-
-  const moveScene = (index: number, direction: "up" | "down") => {
-    const targetIndex = direction === "up" ? index - 1 : index + 1;
-    if (targetIndex < 0 || targetIndex >= episode.scenes.length) return;
-    const reordered = [...episode.scenes];
-    const temp = reordered[index];
-    reordered[index] = reordered[targetIndex];
-    reordered[targetIndex] = temp;
-    patchEpisode({
-      scenes: reordered.map((sc, i) => ({ ...sc, shotNumber: i + 1 })),
-    });
   };
 
   const duplicateScene = (sceneIndex: number) => {
@@ -477,7 +674,7 @@ export const DirectorView: React.FC<DirectorViewProps> = ({
       nextList.push(entry);
     }
     if (!placed) nextList.push({ ...updatedChar, id: targetId });
-    // Point shot tags at the saved spelling so a stale variant cannot resurface.
+
     const episodes = data.episodes.map((ep) => ({
       ...ep,
       scenes: ep.scenes.map((scene) => ({
@@ -494,47 +691,235 @@ export const DirectorView: React.FC<DirectorViewProps> = ({
     setNotice(`✓ Tokoh "${name}" berhasil disimpan di Character Bible.`);
   };
 
-  const handleDeleteCharacter = (charId: string, charName: string) => {
+  const handleDeleteCharacter = (character: DirectorCharacter) => {
+    const sameName = (a?: string, b?: string) => isSameCharacterName(a || "", b || "");
     const nextList = (data.characters || []).filter(
-      (c) => c.id !== charId && !isSameCharacterName(c.name, charName)
+      (entry) => entry.id !== character.id && !sameName(entry.name, character.name)
     );
-    const cleanedEpisodes = data.episodes.map((ep) => ({
+    // Shots reference characters by name, so the tokens have to go with the profile.
+    const episodes = data.episodes.map((ep) => ({
       ...ep,
-      scenes: ep.scenes.map((sc) => ({
-        ...sc,
-        characters: sc.characters.filter((n) => !isSameCharacterName(n, charName)),
+      scenes: ep.scenes.map((scene) => ({
+        ...scene,
+        characters: (scene.characters || []).filter((tag) => !sameName(tag, character.name)),
       })),
     }));
-    commit({
-      ...data,
-      characters: nextList,
-      episodes: cleanedEpisodes,
-    });
-    setNotice(`Tokoh "${charName}" dihapus.`);
+    commit({ ...data, characters: nextList, episodes });
+    if (editingCharacter && (editingCharacter.id === character.id || sameName(editingCharacter.name, character.name))) {
+      setEditingCharacter(null);
+      setIsCreatingCharacter(false);
+      setCharacterForm({});
+    }
+    setNotice(`Tokoh "${character.name}" dihapus dari Character Bible dan tag shot-nya.`);
   };
 
-  const addQuickCharacter = () => {
-    const name = normalizeCharacterName(newCharacterInput);
+  const handleSaveLocation = () => {
+    const name = locationForm.name?.trim();
     if (!name) return;
-    const existing = (data.characters || []).find((c) => isSameCharacterName(c.name, name));
-    setNewCharacterInput("");
-    if (existing) {
-      setEditingCharacter(existing);
-      setCharacterForm(existing);
-      setNotice(`Tokoh "${existing.name}" sudah ada di Character Bible.`);
-      return;
-    }
-    const newChar: DirectorCharacter = {
-      id: `char-${Date.now()}`,
+    const id = locationForm.id || `loc-${Date.now()}`;
+    const updatedLocation: DirectorLocation = {
+      id,
       name,
-      role: "Protagonis",
-      visualAnchor: `${name}, usia 26-30 tahun, wajah berkarakter kuat, ekspresi intens`,
-      wardrobe: "Pakaian formal modern",
-      personality: "Tokoh kunci",
+      description: locationForm.description?.trim() || "",
+      referenceImage: locationForm.referenceImage?.trim() || undefined,
     };
-    patchData({ characters: [...(data.characters || []), newChar] });
-    setEditingCharacter(newChar);
-    setCharacterForm(newChar);
+
+    const existing = data.locations || [];
+    const previous = editingLocation;
+    const sameName = (a?: string, b?: string) =>
+      Boolean(a && b) && a!.trim().toLowerCase() === b!.trim().toLowerCase();
+
+    const nextList: DirectorLocation[] = [];
+    let placed = false;
+    for (const entry of existing) {
+      const isTarget = entry.id === id || (previous && entry.id === previous.id) || sameName(entry.name, name);
+      if (isTarget) {
+        if (!placed) {
+          nextList.push({ ...updatedLocation, id: entry.id });
+          placed = true;
+        }
+        continue;
+      }
+      nextList.push(entry);
+    }
+    if (!placed) nextList.push(updatedLocation);
+
+    // Shots reference the place by its label, so renaming the bible entry must
+    // relabel the shots that already point at it.
+    const episodes = data.episodes.map((ep) => ({
+      ...ep,
+      scenes: ep.scenes.map((scene) =>
+        previous && !sameName(previous.name, name) && sameName(scene.location, previous.name)
+          ? { ...scene, location: name }
+          : scene
+      ),
+    }));
+
+    commit({ ...data, locations: nextList, episodes });
+    setEditingLocation(null);
+    setIsCreatingLocation(false);
+    setLocationForm({});
+    setNotice(`✓ Lokasi "${name}" tersimpan di Environment Bible.`);
+  };
+
+  const handleDeleteLocation = () => {
+    if (!editingLocation) return;
+    commit({
+      ...data,
+      locations: (data.locations || []).filter((entry) => entry.id !== editingLocation.id),
+    });
+    setNotice(`Lokasi "${editingLocation.name}" dihapus dari Environment Bible.`);
+    setEditingLocation(null);
+    setIsCreatingLocation(false);
+    setLocationForm({});
+  };
+
+  const handleSaveProp = () => {
+    const name = propForm.name?.trim();
+    if (!name) return;
+    const id = propForm.id || `prop-${Date.now()}`;
+    const updatedProp: DirectorProp = {
+      id,
+      name,
+      description: propForm.description?.trim() || "",
+      referenceImage: propForm.referenceImage?.trim() || undefined,
+    };
+
+    const existing = data.props || [];
+    const previous = editingProp;
+    const sameName = (a?: string, b?: string) =>
+      Boolean(a && b) && a!.trim().toLowerCase() === b!.trim().toLowerCase();
+
+    const nextList: DirectorProp[] = [];
+    let placed = false;
+    for (const entry of existing) {
+      const isTarget = entry.id === id || (previous && entry.id === previous.id) || sameName(entry.name, name);
+      if (isTarget) {
+        if (!placed) {
+          nextList.push({ ...updatedProp, id: entry.id });
+          placed = true;
+        }
+        continue;
+      }
+      nextList.push(entry);
+    }
+    if (!placed) nextList.push(updatedProp);
+
+    // Explicit prop tags on shots follow a rename; name detection in the shot
+    // text keeps working without touching the text.
+    const episodes = data.episodes.map((ep) => ({
+      ...ep,
+      scenes: ep.scenes.map((scene) =>
+        Array.isArray(scene.props)
+          ? {
+              ...scene,
+              props: scene.props.map((tag) =>
+                previous && !sameName(previous.name, name) && sameName(tag, previous.name) ? name : tag
+              ),
+            }
+          : scene
+      ),
+    }));
+
+    commit({ ...data, props: nextList, episodes });
+    setEditingProp(null);
+    setIsCreatingProp(false);
+    setPropForm({});
+    setNotice(`✓ Properti "${name}" tersimpan di Prop & Asset Bible.`);
+  };
+
+  const handleDeleteProp = () => {
+    if (!editingProp) return;
+    const remaining = (data.props || []).filter((entry) => entry.id !== editingProp.id);
+    commit({
+      ...data,
+      props: remaining,
+      episodes: data.episodes.map((ep) => ({
+        ...ep,
+        scenes: ep.scenes.map((scene) =>
+          Array.isArray(scene.props)
+            ? {
+                ...scene,
+                props: scene.props.filter(
+                  (tag) => tag.trim().toLowerCase() !== editingProp.name.trim().toLowerCase()
+                ),
+              }
+            : scene
+        ),
+      })),
+    });
+    setNotice(`Properti "${editingProp.name}" dihapus dari Prop & Asset Bible.`);
+    setEditingProp(null);
+    setIsCreatingProp(false);
+    setPropForm({});
+  };
+
+  const togglePropInScene = (sceneId: string, propName: string) => {
+    const scene = episode.scenes.find((item) => item.id === sceneId);
+    if (!scene) return;
+    const key = propName.trim().toLowerCase();
+    // Materialise the currently effective list before editing, so removing an
+    // auto-detected prop actually sticks instead of being re-detected.
+    const current = propsForScene(dedupePropRecords(data.props || []), scene);
+    const exists = current.some((prop) => prop.name.trim().toLowerCase() === key);
+    const names = exists
+      ? current.filter((prop) => prop.name.trim().toLowerCase() !== key).map((prop) => prop.name)
+      : [...current.map((prop) => prop.name), propName.trim()];
+    patchScene(sceneId, { props: names });
+  };
+
+  /**
+   * Portraits and environment photos are picked through the same media import
+   * as Flow Canvas shots, so they are stored as project-local files instead of
+   * bloating directorData with base64. Browsers without the Electron bridge
+   * fall back to a normal file input.
+   */
+  const importImageFor = async (target: "character" | "location" | "prop") => {
+    const api = (window as any).api;
+    if (api?.studioImportMedia) {
+      try {
+        const res = await api.studioImportMedia("image");
+        if (res && !res.canceled && res.asset?.filePath) {
+          if (target === "character") {
+            setCharacterForm((prev) => ({ ...prev, portraitUrl: res.asset.filePath }));
+          } else if (target === "location") {
+            setLocationForm((prev) => ({ ...prev, referenceImage: res.asset.filePath }));
+          } else {
+            setPropForm((prev) => ({ ...prev, referenceImage: res.asset.filePath }));
+          }
+          return;
+        }
+        if (res?.canceled) return;
+      } catch {}
+    }
+    (target === "character"
+      ? characterImageInputRef
+      : target === "location"
+      ? locationImageInputRef
+      : propImageInputRef
+    ).current?.click();
+  };
+
+  const handleImageFilePicked = (
+    event: React.ChangeEvent<HTMLInputElement>,
+    target: "character" | "location" | "prop"
+  ) => {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = (loadEvent) => {
+      const result = loadEvent.target?.result as string;
+      if (!result) return;
+      if (target === "character") {
+        setCharacterForm((prev) => ({ ...prev, portraitUrl: result }));
+      } else if (target === "location") {
+        setLocationForm((prev) => ({ ...prev, referenceImage: result }));
+      } else {
+        setPropForm((prev) => ({ ...prev, referenceImage: result }));
+      }
+    };
+    reader.readAsDataURL(file);
+    event.target.value = "";
   };
 
   const handleImportFile = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -595,7 +980,7 @@ FORMAT JSON YANG DIHARAPKAN:
           "location": "Lokasi",
           "characters": ["Nama Tokoh"],
           "action": "Aksi visual di depan kamera",
-          "narration": "Dialog atau monolog",
+          "narration": "Kalimat narator (voiceover TTS), bukan dialog karakter",
           "visualPrompt": "Deskripsi prompt gambar AI detail",
           "durationSeconds": 4
         }
@@ -638,8 +1023,18 @@ FORMAT JSON YANG DIHARAPKAN:
     const cameraMotion = sc.camera || "50mm cinematic slow push-in";
     const framing = `format 9:16 vertikal, sudut ${sc.shotType}, lensa ${cameraMotion}`;
     const style = data.visualStyle || "sinematik realistis kontras hangat";
+    const placeName = sc.location?.trim().toLowerCase();
+    const place = placeName
+      ? locationBible.find(({ location }) => location.name.trim().toLowerCase() === placeName)?.location
+      : undefined;
+    const environmentVisual = place
+      ? `[Environment: ${place.name}${place.description ? ` — ${place.description}` : ""}]`
+      : `[Lokasi: ${sc.location || "interior"}]`;
+    const propVisuals = propsForScene(dedupePropRecords(data.props || []), sc)
+      .map((prop) => `[Properti: ${prop.name}${prop.description ? ` — ${prop.description}` : ""}]`)
+      .join(", ");
 
-    const polished = `${charVisual}, ${sc.action || "aksi adegan"}, ${framing}, ${style}, pencahayaan volumetrik dramatis, fotografi tajam natural 4k, ekspresi emosional intens, tanpa teks atau watermark di layar`;
+    const polished = `${charVisual}, ${environmentVisual}, ${propVisuals ? `${propVisuals}, ` : ""}${sc.action || "aksi adegan"}, ${framing}, ${style}, pencahayaan volumetrik dramatis, fotografi tajam natural 4k, ekspresi emosional intens, tanpa teks atau watermark di layar`;
 
     patchScene(sceneId, { visualPrompt: polished });
     setNotice(`✓ Prompt video AI untuk Shot #${sc.shotNumber} berhasil dipoles dengan standar Short Drama Prompts!`);
@@ -651,11 +1046,11 @@ FORMAT JSON YANG DIHARAPKAN:
       setNotice("Tuliskan atau lengkapi naskah adegan terlebih dahulu pada tab Screenplay.");
       return;
     }
-    // Match headers like [SHOT 1: AREA UTAMA - WIDE] and the lines up until the next shot or divider
     const shotRegex = /\[SHOT\s*(\d+)(?::\s*([^-]+?)\s*-\s*([^\]]+))?\]([\s\S]*?)(?=(?:\[SHOT\s*\d+|$|---))/gi;
     const matches = Array.from(sp.matchAll(shotRegex));
     if (matches.length >= 2) {
       const validTypes: DirectorShotType[] = ["Wide", "Close-up", "Medium", "Drone", "POV", "Over-the-shoulder"];
+      let previousLocation = "";
       const newScenes: DirectorScene[] = matches.slice(0, 24).map((m, idx) => {
         const shotNum = parseInt(m[1], 10) || idx + 1;
         const rawLocation = m[2]?.trim();
@@ -666,14 +1061,21 @@ FORMAT JSON YANG DIHARAPKAN:
         const durationMatch = block.match(/DURASI:\s*(\d+)s?/i);
         const charMatch = block.match(/KARAKTER:\s*([^\n]+)/i);
         const actionMatch = block.match(/AKSI:\s*([^\n]+)/i);
-        const dialogMatch = block.match(/DIALOG\s*(?:\/\s*VO)?:\s*([^\n]+)/i);
+        const narratorMatch = block.match(/(?:NARASI|VO)\s*(?:\([^)]*\))?\s*:\s*([^\n]+)/i);
         const sfxMatch = block.match(/SFX:\s*([^\n]+)/i);
 
         const action = actionMatch ? actionMatch[1].trim() : block.split("\n").filter((l) => l.trim() && !l.includes(":")).join(" ").trim().slice(0, 240) || `Aksi Shot #${shotNum}`;
-        const narration = dialogMatch ? dialogMatch[1].trim() : "";
+        // Dialogue lines are not voiced by Studio: their audio is already in
+        // the generated video, so only NARASI/VO feeds the A1 narrator track.
+        const narration = narratorMatch ? narratorMatch[1].trim() : "";
         const sfxCue = sfxMatch ? sfxMatch[1].trim() : "";
         const camera = cameraMatch ? cameraMatch[1].trim() : "50mm tracking shot";
-        const location = rawLocation || "Area Utama";
+        // A placeholder label from the screenplay must never become a real
+        // storyboard location: keep the shot in the last place it was in.
+        const isPlaceholder =
+          !rawLocation || /^(lokasi|area|tempat|scene|location)\s*(utama|umum)?$/i.test(rawLocation);
+        const location = isPlaceholder ? previousLocation || "Interior" : rawLocation;
+        if (!isPlaceholder) previousLocation = location;
 
         let shotType: DirectorShotType = "Medium";
         if (rawType) {
@@ -708,10 +1110,9 @@ FORMAT JSON YANG DIHARAPKAN:
         };
       });
       patchEpisode({ scenes: newScenes });
-      setCenterViewMode("storyboard");
+      setStage("storyboard");
       setNotice(`✓ Berhasil membedah Naskah Adegan menjadi ${newScenes.length} Shot Kamera di Storyboard!`);
     } else {
-      // Split by paragraphs or sentences into cinematic vertical shots
       const lines = sp.split(/\n+/).map((s) => s.trim()).filter((s) => s.length > 10);
       const chunks = lines.length >= 3 ? lines : sp.split(/(?<=[.!?])\s+/).filter((s) => s.trim().length > 10);
       const shotCount = Math.max(4, Math.min(12, chunks.length));
@@ -738,7 +1139,7 @@ FORMAT JSON YANG DIHARAPKAN:
           location: "Interior",
           characters: [defaultChar],
           action: textChunk.slice(0, 200),
-          narration: textChunk.includes('"') ? textChunk.split('"')[1] || "" : "",
+          narration: textChunk.replace(/"[^"]*"/g, " ").replace(/\s+/g, " ").trim().slice(0, 200),
           sfxCue: idx === 0 ? "Gebrakan pintu / langkah terburu-buru" : idx === shotCount - 1 ? "Hening mendadak / detak tegang" : "",
           bgmCue: idx === 0 ? "BGM intro tegang" : "BGM ritme cepat dramatis",
           visualPrompt: `[Subjek: ${defaultChar}], ${textChunk.slice(0, 160)}, format 9:16 vertikal, ${preset.cam}, pencahayaan sinematik dramatis 4k, tanpa teks`,
@@ -746,12 +1147,12 @@ FORMAT JSON YANG DIHARAPKAN:
         });
       }
       patchEpisode({ scenes: newScenes });
-      setCenterViewMode("storyboard");
+      setStage("storyboard");
       setNotice(`✓ Berhasil membedah paragraf naskah menjadi ${newScenes.length} Shot Kamera di Storyboard!`);
     }
   };
 
-  const generate = async () => {
+  const generateBlueprint = async () => {
     const api = (window as any).api;
     if (!api?.directorGenerate) {
       setNotice("Backend Director belum tersedia di mode web.");
@@ -770,6 +1171,7 @@ FORMAT JSON YANG DIHARAPKAN:
         audience: data.audience,
         tone: data.tone,
         visualStyle: data.visualStyle,
+        narrationStyle: data.narrationStyle,
         episodeCount: Math.max(1, data.episodes.length),
         targetEpisodeSeconds: data.targetEpisodeSeconds,
         skills: data.skills,
@@ -786,6 +1188,7 @@ FORMAT JSON YANG DIHARAPKAN:
         tone: migrated.tone || data.tone,
         audience: migrated.audience || data.audience,
         visualStyle: migrated.visualStyle || data.visualStyle,
+        narrationStyle: data.narrationStyle,
         activeEpisodeId: migrated.episodes[0]?.id || data.activeEpisodeId,
         lastGeneration: {
           engine: result.engine,
@@ -798,8 +1201,8 @@ FORMAT JSON YANG DIHARAPKAN:
         result.engine === "browser-session"
           ? `✓ Blueprint & deteksi genre/tone berhasil disusun dari sesi ${result.sessionProvider || "browser LLM"} (tanpa API key).`
           : result.sessionError
-            ? `Sesi browser dialihkan ke agent lokal: ${result.sessionError}`
-            : "✓ Blueprint serial & deteksi genre/tone berhasil disusun oleh AI Director."
+            ? `⚠ Sesi browser gagal (${result.sessionError}) — blueprint disusun agent lokal. Detail jawaban tersimpan di Data/logs/director.`
+            : "✓ Blueprint serial disusun agent lokal dari premis (tanpa sesi LLM). Aktifkan sesi web untuk variasi sinematik yang lebih kaya."
       );
     } catch (error: any) {
       setNotice(error?.message || "Gagal membuat blueprint serial.");
@@ -808,278 +1211,428 @@ FORMAT JSON YANG DIHARAPKAN:
     }
   };
 
-  const sendToStudio = (autoPilot: boolean, targetView: "canvas" | "editor" = "editor") => {
+  const stageLabel = (stageId: DirectorStageId) =>
+    DIRECTOR_STAGES.find((meta) => meta.id === stageId)?.label || stageId;
+
+  const sessionReady = useSession && currentAccountId !== "local";
+  const revisionBlockedReason = sessionReady
+    ? null
+    : "Butuh sesi LLM: pilih akun LLM dan aktifkan sesi web di panel kanan.";
+
+  const reviseStage = async (stageId: DirectorStageId, shotId?: string) => {
+    const api = (window as any).api;
+    if (!api?.directorGenerate) {
+      setNotice("Backend Director belum tersedia di mode web.");
+      return;
+    }
+    if (!sessionReady) {
+      setNotice(
+        "Revisi tahap membutuhkan sesi LLM. Pilih akun LLM lalu aktifkan sesi web di panel kanan."
+      );
+      return;
+    }
+    if (!episode) {
+      setNotice("Belum ada episode yang dipilih.");
+      return;
+    }
+
+    const current = dataRef.current;
+    const currentEpisode = current.episodes.find((item) => item.id === episode.id) || episode;
+    const shot = shotId
+      ? currentEpisode.scenes.find((scene) => scene.id === shotId)
+      : undefined;
+    if (shotId && !shot) {
+      setNotice("Shot tidak ditemukan di episode ini.");
+      return;
+    }
+
+    const snapshot = buildEpisodeSnapshot(currentEpisode);
+    const scopedSnapshot = shot
+      ? {
+          ...snapshot,
+          scenes: snapshot.scenes.filter((scene) => scene.shotNumber === shot.shotNumber),
+        }
+      : snapshot;
+
+    setRevisal({ stage: stageId, shotId });
+    setNotice("");
+    try {
+      const input: DirectorGenerateInput = {
+        concept: current.concept,
+        genre: current.genre,
+        audience: current.audience,
+        tone: current.tone,
+        visualStyle: current.visualStyle,
+        narrationStyle: current.narrationStyle,
+        episodeCount: Math.max(1, current.episodes.length),
+        targetEpisodeSeconds: current.targetEpisodeSeconds,
+        skills: current.skills,
+        accountId: currentAccountId !== "local" ? currentAccountId : undefined,
+        mode: "session",
+        stage: stageId,
+        episodeId: currentEpisode.id,
+        episodeSnapshot: scopedSnapshot,
+      };
+      const result: DirectorGenerateResult = await api.directorGenerate(input);
+      const subject = shot ? `shot ${shot.shotNumber}` : `tahap ${stageLabel(stageId)}`;
+
+      if (!result?.patch) {
+        setNotice(
+          `Revisi ${subject} gagal: ${result?.sessionError || "sesi tidak mengembalikan data."}`
+        );
+        return;
+      }
+
+      const merged = applyStagePatch(dataRef.current, result.patch, currentEpisode.id);
+      if (merged.applied === 0) {
+        setNotice(
+          `Revisi ${subject} tidak mengubah apa pun.${
+            merged.dropped.length ? ` ${merged.dropped[0]}` : ""
+          }`
+        );
+        return;
+      }
+      commit(merged.data);
+      setNotice(
+        `✓ Revisi ${subject} selesai: ${merged.applied} field diperbarui.${
+          merged.dropped.length
+            ? ` ${merged.dropped.length} usulan ditolak (${merged.dropped[0]})`
+            : ""
+        }`
+      );
+    } catch (error: any) {
+      setNotice(error?.message || `Gagal merevisi tahap ${stageLabel(stageId)}.`);
+    } finally {
+      setRevisal(null);
+    }
+  };
+
+  const sendToStudio = async (autoPilot: boolean, targetView: "canvas" | "editor" = "editor") => {
     if (!episode?.scenes.length) {
       setNotice("Tambahkan minimal satu shot di episode ini sebelum dieksekusi.");
       return;
     }
-    // The Director's LLM account (e.g. Dola) must never become the generation
-    // account: it is a different browser profile signed into a different
-    // Google identity. Flow production always uses the Flow Canvas account.
     if (!selectedAccountId) {
       setNotice(
         "Belum ada akun Google Flow tersimpan. Tambahkan akun Google Flow di Tab Flow Canvas, lalu jalankan lagi."
       );
       return;
     }
+    const api = (window as any).api;
+    let existingProject: StudioProject | undefined;
+    if (episode.studioProjectId) {
+      if (api?.studioExecutionActive) {
+        try {
+          const active = await api.studioExecutionActive(episode.studioProjectId);
+          if (active) {
+            setNotice(
+              "Auto-Pilot masih berjalan untuk project ini. Tunggu selesai sebelum handoff ulang."
+            );
+            return;
+          }
+        } catch {}
+      }
+      if (api?.studioGetProject) {
+        try {
+          existingProject = await api.studioGetProject(episode.studioProjectId);
+        } catch {}
+      }
+    }
+
     const studioProject = buildStudioProjectFromEpisode(data, episode, {
+      existingProjectId: episode.studioProjectId,
+      existingProject,
       targetAccountId: selectedAccountId,
     });
+
+    if (studioProject.id && studioProject.id !== episode.studioProjectId) {
+      patchEpisode({ studioProjectId: studioProject.id });
+    }
+
+    if (api?.studioSaveProject) {
+      try {
+        await api.studioSaveProject(studioProject);
+      } catch (error: any) {
+        console.warn("[DirectorView] studioSaveProject failed", error);
+      }
+    }
+
     onOpenStudioProject(studioProject, { autoPilot, targetView });
+  };
+
+  const sceneCount = episode?.scenes.length || 0;
+  const durationDelta = episode ? sumEpisodeDuration(episode) - data.targetEpisodeSeconds : 0;
+  const stageCounters: Record<DirectorStageId, string> = {
+    develop: `${characterBible.length} tokoh`,
+    write: episode?.screenplay ? "siap" : "draf",
+    storyboard: `${sceneCount}`,
+    prompts: `${countReadyPrompts(episode)}/${sceneCount}`,
+    edit: `${episode ? sumEpisodeDuration(episode) : 0}/${data.targetEpisodeSeconds} dtk`,
   };
 
   return (
     <div
       id="director-root"
-      className="flex-1 min-h-0 flex flex-col bg-bg text-text-primary overflow-hidden"
+      className="flex-1 min-h-0 flex flex-col bg-[#141519] text-[#F1F1F1] overflow-hidden"
     >
-      {/* Header: project context · three working modes · handoff kept separate */}
-      <div className="border-b border-text-muted/20 bg-bg px-4 py-2.5 flex items-center gap-3 shrink-0 overflow-x-auto">
-        <div className="flex items-baseline gap-2 min-w-0 shrink-0">
-          <span className="text-[15px] font-semibold text-text-primary truncate max-w-[220px]">
-            {project.title || "Projek Video"}
-          </span>
-          <span className="text-xs font-mono text-text-muted">{project.aspectRatio}</span>
-          {episode && (
-            <span className="text-xs font-mono text-text-muted">
-              {episode.scenes.length} shot · {sumEpisodeDuration(episode)} dtk
+      {/* =========================================================================
+          AREA A: GLOBAL SUB-BAR (Director Context & Quick Controls)
+      ========================================================================= */}
+      <div className="v4-topbar">
+        {/* Left: Project selector & quick save */}
+        <div className="v4-topbar__id">
+          <Film size={15} className="text-[#D9AA37] shrink-0" />
+          <div className="flex items-center gap-1.5 min-w-0">
+            <span className="v4-topbar__title font-semibold text-sm">
+              {project.title || "Projek Video"}
             </span>
-          )}
+            <span className="text-[10px] px-1.5 py-0.5 rounded bg-[#292D32] border border-[#2D3139] text-[#A0A0A0] font-mono">
+              {project.aspectRatio}
+            </span>
+          </div>
+
+          <span className="v4-topbar__meta hidden sm:inline">
+            {episode
+              ? `· EP ${String(episode.number).padStart(2, "0")} (${episode.scenes.length} shot · ${sumEpisodeDuration(episode)}s)`
+              : ""}
+          </span>
         </div>
 
-        <button
-          type="button"
-          onClick={() => setRailOpen((value) => !value)}
-          aria-label={railOpen ? "Sembunyikan panel episode" : "Tampilkan panel episode"}
-          aria-pressed={railOpen}
-          className="w-7 h-7 rounded-md text-text-muted hover:text-text-primary flex items-center justify-center shrink-0 cursor-pointer"
-        >
-          <ChevronLeft size={15} />
-        </button>
+        {/* Right Tools: AI Assistant Pill + Sidebar Toggles */}
+        <div className="v4-topbar__tools">
+          {/* AI Assistant Contextual Button */}
+          <button
+            type="button"
+            onClick={() => setAiAssistantOpen((prev) => !prev)}
+            className={`h-7 px-3 rounded-lg border text-xs font-semibold flex items-center gap-1.5 transition-all cursor-pointer ${
+              aiAssistantOpen
+                ? "bg-[#D9AA37] text-[#141519] border-[#D9AA37] shadow-[0_0_12px_rgba(217,170,55,0.35)]"
+                : "bg-[#202127] border-[#2D3139] text-[#A0A0A0] hover:text-[#D9AA37] hover:border-[#D9AA37]"
+            }`}
+            title="Buka Contextual AI Assistant & Konfigurasi LLM"
+          >
+            <Sparkles size={13} className={aiAssistantOpen ? "text-[#141519]" : "text-[#D9AA37]"} />
+            <span>AI Assistant</span>
+            <span
+              className={`w-1.5 h-1.5 rounded-full ${
+                sessionReady ? "bg-[#4ADE80]" : "bg-[#F59E0B]"
+              }`}
+            />
+          </button>
 
-        <div
-          role="tablist"
-          aria-label="Mode kerja director"
-          className="ml-auto flex items-center gap-0.5 rounded-lg border border-text-muted/20 bg-surface p-0.5 shrink-0"
-        >
+          <div className="w-[1px] h-4 bg-[#2D3139] mx-1" />
+
+          {/* Toggle Left Sidebar */}
           <button
             type="button"
-            role="tab"
-            aria-selected={centerViewMode === "pacing"}
-            onClick={() => setCenterViewMode("pacing")}
-            className={`h-7 px-2.5 rounded-md text-xs font-medium transition-colors cursor-pointer ${
-              centerViewMode === "pacing"
-                ? "bg-accent/15 text-accent"
-                : "text-text-muted hover:text-text-primary"
-            }`}
+            onClick={() => setRailOpen((val) => !val)}
+            aria-label={railOpen ? "Sembunyikan Project Navigator" : "Tampilkan Project Navigator"}
+            aria-pressed={railOpen}
+            className="v4-iconbtn"
+            title={railOpen ? "Sembunyikan Navigator" : "Tampilkan Navigator"}
           >
-            Develop · {characterBible.length} tokoh
+            <PanelLeft size={14} />
           </button>
+
+          {/* Toggle Right Inspector */}
           <button
             type="button"
-            role="tab"
-            aria-selected={centerViewMode === "screenplay"}
-            onClick={() => setCenterViewMode("screenplay")}
-            className={`h-7 px-2.5 rounded-md text-xs font-medium transition-colors cursor-pointer ${
-              centerViewMode === "screenplay"
-                ? "bg-accent/15 text-accent"
-                : "text-text-muted hover:text-text-primary"
-            }`}
+            onClick={() => setInspectorOpen((val) => !val)}
+            aria-label={inspectorOpen ? "Sembunyikan Preview & Inspector" : "Tampilkan Preview & Inspector"}
+            aria-pressed={inspectorOpen}
+            className="v4-iconbtn"
+            title={inspectorOpen ? "Sembunyikan Inspector" : "Tampilkan Inspector"}
           >
-            Naskah · {episode?.screenplay ? "siap" : "draf"}
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={centerViewMode === "storyboard"}
-            onClick={() => setCenterViewMode("storyboard")}
-            className={`h-7 px-2.5 rounded-md text-xs font-medium transition-colors cursor-pointer ${
-              centerViewMode === "storyboard"
-                ? "bg-accent/15 text-accent"
-                : "text-text-muted hover:text-text-primary"
-            }`}
-          >
-            Storyboard · {episode?.scenes.length || 0}
+            <PanelRight size={14} />
           </button>
         </div>
-
-        <span className="w-px h-7 bg-text-muted/20 shrink-0" />
-
-        <button
-          type="button"
-          onClick={() => sendToStudio(false, "canvas")}
-          className="h-7 px-2.5 rounded-md text-xs font-medium text-text-secondary hover:text-accent flex items-center gap-1.5 shrink-0 cursor-pointer"
-        >
-          <ArrowRight size={12} />
-          Handoff ke Flow Canvas
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setInspectorOpen((value) => !value)}
-          aria-label={inspectorOpen ? "Sembunyikan inspector" : "Tampilkan inspector"}
-          aria-pressed={inspectorOpen}
-          className="w-7 h-7 rounded-md text-text-muted hover:text-text-primary flex items-center justify-center shrink-0 cursor-pointer"
-        >
-          <ChevronRight size={15} />
-        </button>
       </div>
 
-      <div
-        className="flex-1 min-h-0 grid overflow-hidden"
-        style={{
-          gridTemplateColumns: `${railOpen ? 280 : 0}px minmax(0,1fr) ${inspectorOpen ? 340 : 0}px`,
-        }}
-      >
-
-        {/* =========================================================================
-            ZONE 1: LEFT PANEL — EPISODE NAVIGATOR & CHARACTER BIBLE
-        ========================================================================= */}
+      {/* =========================================================================
+          WORKBENCH BODY (3 ZONES: Navigator · Workspace · Inspector)
+      ========================================================================= */}
+      <div className="v4-workbench">
+        {/* =======================================================================
+            AREA B: PROJECT NAVIGATOR — LEFT SIDEBAR
+        ======================================================================= */}
         {railOpen && (
-        <aside className="min-h-0 flex flex-col border-r border-text-muted/20 bg-bg-2">
-          {/* Project Selector, Switcher & Save */}
-          <div className="p-3 border-b border-text-muted/20 bg-bg-2 space-y-2 shrink-0">
-            <div className="flex items-center justify-between">
-              <span className="text-xs text-text-muted font-semibold flex items-center gap-1.5">
-                <FolderOpen size={13} className="text-accent" />
-                Projek Video
-              </span>
-              {onCreateProject && (
-                <button
-                  type="button"
-                  onClick={onCreateProject}
-                  className="h-7 px-2 rounded-md bg-surface-2 hover:bg-surface-3 border border-text-muted/25 hover:border-accent text-xs font-semibold text-accent flex items-center gap-1 transition-all cursor-pointer"
-                  title="Buat Projek Video Baru"
-                >
-                  <Plus size={11} />
-                  <span>Baru</span>
-                </button>
-              )}
-            </div>
+          <aside className="v4-reel" style={{ "--rail-w": "280px" } as React.CSSProperties}>
+            {/* 1. Project Management Section */}
+            <div className="v4-reel__block">
+              <div className="flex items-center justify-between mb-2">
+                <span className="flex items-center gap-1.5 font-semibold text-xs text-[#F1F1F1]">
+                  <FolderOpen size={13} className="text-[#D9AA37]" />
+                  <span>Projek Video</span>
+                </span>
+                {onCreateProject && (
+                  <button
+                    type="button"
+                    onClick={onCreateProject}
+                    className="h-6 px-2 rounded-md bg-[#292D32] border border-[#2D3139] text-[11px] text-[#A0A0A0] hover:text-[#D9AA37] hover:border-[#D9AA37] flex items-center gap-1 transition-all"
+                    title="Buat projek video baru"
+                  >
+                    <Plus size={11} className="text-[#D9AA37]" />
+                    <span>Baru</span>
+                  </button>
+                )}
+              </div>
 
-            {/* Project Switcher Dropdown */}
-            {projects && projects.length > 0 && (
-              <div className="relative">
+              {/* Project Switcher */}
+              {projects && projects.length > 0 && (
                 <select
                   value={project.id}
                   onChange={(e) => {
                     const target = projects.find((p) => p.id === e.target.value);
-                    if (target && onSelectProject) {
-                      onSelectProject(target);
-                    }
+                    if (target && onSelectProject) onSelectProject(target);
                   }}
-                  className="w-full h-7.5 rounded-lg bg-surface border border-text-muted/25 px-2.5 pr-7 text-xs text-text-primary appearance-none outline-none focus:border-accent cursor-pointer"
-                  title="Pilih dan Buka Projek"
+                  className="v4-input w-full mb-2 cursor-pointer text-xs"
+                  title="Pilih projek video aktif"
                 >
                   {projects.map((p) => (
-                    <option key={p.id} value={p.id} className="bg-surface text-text-primary">
+                    <option key={p.id} value={p.id}>
                       {p.title || `Projek #${p.id.slice(-4)}`}
                     </option>
                   ))}
                 </select>
-                <ChevronDown
-                  size={13}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-text-muted pointer-events-none"
+              )}
+
+              {/* Title editor with save feedback */}
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="text"
+                  value={projectTitleInput}
+                  onChange={(e) => {
+                    setProjectTitleInput(e.target.value);
+                    setIsTitleDirty(true);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") handleSaveTitle();
+                  }}
+                  placeholder="Nama projek video..."
+                  className="v4-input flex-1 text-xs"
                 />
-              </div>
-            )}
-
-            {/* Project Title Input with Save Button */}
-            <div className="flex items-center gap-1.5">
-              <input
-                type="text"
-                value={projectTitleInput}
-                onChange={(e) => {
-                  setProjectTitleInput(e.target.value);
-                  setIsTitleDirty(true);
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") handleSaveTitle();
-                }}
-                placeholder="Nama projek video..."
-                className="flex-1 h-7 rounded-lg bg-surface border border-text-muted/25 px-2 text-xs text-text-primary outline-none focus:border-accent"
-              />
-              <button
-                type="button"
-                onClick={handleSaveTitle}
-                className={`h-7 px-2.5 rounded-lg text-xs font-semibold flex items-center gap-1 transition-all cursor-pointer ${
-                  savedJustNow
-                    ? "bg-success/20 text-success border border-success/40"
-                    : isTitleDirty
-                    ? "bg-accent text-bg hover:brightness-110"
-                    : "bg-surface-2 hover:bg-surface-3 border border-text-muted/25 text-text-muted hover:text-text-primary"
-                }`}
-                title="Simpan Nama & Data Projek"
-              >
-                {savedJustNow ? <Check size={12} /> : <Save size={12} />}
-                <span>{savedJustNow ? "Tersimpan" : "Simpan"}</span>
-              </button>
-            </div>
-          </div>
-
-          {/* Episode Map List */}
-          <div className="px-3 py-2 flex items-center justify-between border-b border-text-muted/20 bg-bg-2 shrink-0">
-            <span className="text-xs text-accent font-semibold flex items-center gap-1.5">
-              <Film size={12} />
-              Peta Episode ({data.episodes.length})
-            </span>
-            <button
-              onClick={addEpisode}
-              className="h-7 px-2 rounded border border-text-muted/25 text-xs text-text-muted hover:text-accent hover:border-accent flex items-center gap-1 transition-all cursor-pointer"
-              title="Tambah episode baru"
-            >
-              <Plus size={10} /> <span>Episode</span>
-            </button>
-          </div>
-
-          <div className="max-h-[30%] overflow-y-auto p-2 space-y-1.5 border-b border-text-muted/20 shrink-0">
-            {data.episodes.map((item) => {
-              const isActive = item.id === episode?.id;
-              const duration = sumEpisodeDuration(item);
-              return (
                 <button
-                  key={item.id}
-                  onClick={() => patchData({ activeEpisodeId: item.id })}
-                  className={`w-full text-left rounded-xl border p-2.5 transition-all cursor-pointer ${
-                    isActive
-                      ? "border-accent bg-accent/10"
-                      : "border-text-muted/20 bg-bg hover:border-text-muted/45"
-                  }`}
+                  type="button"
+                  onClick={handleSaveTitle}
+                  className="v4-iconbtn"
+                  style={{
+                    color: savedJustNow || isTitleDirty ? "var(--brass-2)" : undefined,
+                    borderColor: savedJustNow || isTitleDirty ? "var(--brass-dim)" : undefined,
+                  }}
+                  title={savedJustNow ? "Tersimpan" : "Simpan nama projek"}
                 >
-                  <div className="flex items-center justify-between gap-1.5">
-                    <span className={`text-xs font-semibold truncate ${isActive ? "text-accent" : "text-text-primary"}`}>
-                      EP {String(item.number).padStart(2, "0")} · {item.title}
-                    </span>
-                    {data.episodes.length > 1 && (
+                  {savedJustNow ? <Check size={13} className="text-[#4ADE80]" /> : <Save size={13} />}
+                </button>
+              </div>
+            </div>
+
+            {/* 2. Episode & Shot List Hierarchy */}
+            <div className="v4-reel__top">
+              <span className="flex items-center gap-1.5 text-xs text-[#F1F1F1]">
+                <Film size={12} className="text-[#D9AA37]" />
+                <span>Episode &amp; Shot</span>
+              </span>
+              <span className="v4-reel__count">{data.episodes.length} ep</span>
+            </div>
+
+            <div className="v4-reel__list">
+              {data.episodes.map((item) => {
+                const isActive = item.id === episode?.id;
+                const duration = sumEpisodeDuration(item);
+                const isExpanded = expandedEpisodeIds[item.id] ?? false;
+
+                return (
+                  <div key={item.id} className="v4-ep" aria-current={isActive}>
+                    <div className="flex items-center justify-between w-full pr-1.5">
                       <button
                         type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          removeEpisode(item.id);
-                        }}
-                        className="p-1 rounded text-text-muted hover:text-danger hover:bg-danger/10 cursor-pointer"
-                        aria-label="Hapus episode ini"
-                        title="Hapus episode ini"
+                        onClick={() => patchData({ activeEpisodeId: item.id })}
+                        className="v4-ep__main"
                       >
-                        <Trash2 size={11} />
+                        <span className="v4-ep__no">EP {String(item.number).padStart(2, "0")}</span>
+                        <div className="min-w-0 flex-1 text-left">
+                          <div className="v4-ep__title">{item.title}</div>
+                          <div className="v4-ep__dur">{item.scenes.length} shot · {duration}s</div>
+                        </div>
                       </button>
+
+                      <div className="flex items-center gap-1 shrink-0">
+                        {/* Toggle expand/collapse shots */}
+                        <button
+                          type="button"
+                          onClick={() => toggleEpisodeExpand(item.id)}
+                          className="w-5 h-5 rounded hover:bg-[#202127] text-[#A0A0A0] hover:text-[#F1F1F1] flex items-center justify-center transition-colors"
+                          title={isExpanded ? "Tutup shot list" : "Buka shot list"}
+                        >
+                          {isExpanded ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
+                        </button>
+
+                        {data.episodes.length > 1 && (
+                          <button
+                            type="button"
+                            onClick={() => removeEpisode(item.id)}
+                            className="v4-ep__del"
+                            title="Hapus episode ini"
+                          >
+                            <Trash2 size={11} />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Expandable Shots List */}
+                    {isExpanded && item.scenes.length > 0 && (
+                      <div className="flex flex-col gap-0.5 pb-1 border-t border-[#2D3139]/40 bg-[#141519]/40">
+                        {item.scenes.map((sc, idx) => {
+                          const isEpisodeActive = data.activeEpisodeId === item.id;
+                          const isShotActive = isEpisodeActive && (
+                            focusedScene?.id ? focusedScene.id === sc.id : idx === 0
+                          );
+                          return (
+                            <div
+                              key={`${item.id}-${sc.id}-${idx}`}
+                              onClick={() => {
+                                if (data.activeEpisodeId !== item.id) {
+                                  patchData({ activeEpisodeId: item.id });
+                                }
+                                setFocusedSceneId(sc.id);
+                              }}
+                              className={`v4-shot-tree-item ${isShotActive ? "active" : ""}`}
+                            >
+                              <span className="font-mono text-[10px] opacity-60">
+                                #{String(idx + 1).padStart(2, "0")}
+                              </span>
+                              <span className="truncate flex-1 font-medium">{sc.shotType}</span>
+                              <span className="font-mono text-[10px] text-[#A0A0A0]">{sc.durationSeconds}s</span>
+                            </div>
+                          );
+                        })}
+                      </div>
                     )}
                   </div>
-                  <div className="flex items-center justify-between mt-1 text-xs text-text-muted">
-                    <span>{item.scenes.length} shot</span>
-                    <span className="font-mono">{duration} detik</span>
-                  </div>
-                </button>
-              );
-            })}
-          </div>
+                );
+              })}
 
-          {/* CHARACTER BIBLE SECTION (Cast & Continuity Anchors) */}
-          <div className="flex-1 min-h-0 flex flex-col p-3 overflow-hidden">
-            <div className="flex items-center justify-between pb-1 shrink-0">
-              <div className="flex items-center gap-1.5 text-xs text-accent font-semibold">
-                <Users size={12} /> Character Bible ({characterBible.length})
-              </div>
+              <button
+                onClick={addEpisode}
+                className="v4-btn-ghost w-full mt-1.5 flex items-center justify-center gap-1.5 text-xs"
+                title="Tambah episode baru"
+              >
+                <Plus size={11} className="text-[#D9AA37]" />
+                <span>Tambah Episode</span>
+              </button>
+            </div>
+
+            {/* 3. Character Bible Section */}
+            <div className="v4-reel__top border-t border-[#2D3139]/50 mt-1 pt-3">
+              <span className="flex items-center gap-1.5 text-xs text-[#F1F1F1]">
+                <Users size={12} className="text-[#D9AA37]" />
+                <span>Character Bible</span>
+              </span>
+              <span className="v4-reel__count">{characterBible.length} tokoh</span>
+            </div>
+
+            <div className="v4-reel__block pt-1">
               <button
                 onClick={() => {
                   setCharacterForm({
@@ -1091,1031 +1644,1270 @@ FORMAT JSON YANG DIHARAPKAN:
                   });
                   setIsCreatingCharacter(true);
                 }}
-                className="h-7 px-1.5 rounded border border-text-muted/25 text-xs text-text-muted hover:text-accent hover:border-accent flex items-center gap-1 transition-all cursor-pointer"
+                className="v4-btn-ghost w-full mb-2 flex items-center justify-center gap-1.5 text-xs"
                 title="Tambah profil tokoh baru"
               >
-                <Plus size={10} /> Tambah
+                <Plus size={11} className="text-[#D9AA37]" />
+                <span>Tambah Tokoh</span>
               </button>
-            </div>
-            <p className="text-xs text-text-muted leading-relaxed pb-2 border-b border-text-muted/20 shrink-0">
-              Konsistensi wajah, pakaian, dan peran tokoh lintas episode.
-            </p>
 
-            <div className="flex-1 overflow-y-auto space-y-2 py-2 pr-0.5">
-              {characterBible.length > 0 ? (
-                characterBible.map(({ character: char, shotCount: count }) => (
-                  <div
-                    key={char.id || char.name}
-                    className="rounded-xl border border-text-muted/20 bg-bg p-2.5 space-y-1.5 hover:border-text-muted/45 transition-all"
-                  >
-                    <div className="flex items-start justify-between gap-1.5">
-                      <div className="flex items-center gap-2 min-w-0 flex-1">
-                        <span className="w-7 h-7 rounded-lg bg-accent/15 border border-accent/30 text-accent text-xs font-semibold flex items-center justify-center shrink-0">
-                          {char.name.charAt(0).toUpperCase()}
-                        </span>
+              <div className="v4-charlist">
+                {characterBible.length > 0 ? (
+                  characterBible.map(({ character: char, shotCount: count }) => (
+                    <div key={char.id || char.name} className="v4-charrow">
+                      <div className="v4-charrow__main">
+                        {char.portraitUrl ? (
+                          <img
+                            src={mediaPreview(char.portraitUrl)}
+                            alt={char.name}
+                            className="w-6 h-6 rounded-md object-cover border border-[#D9AA37]/30 shrink-0"
+                          />
+                        ) : (
+                          <span className="w-6 h-6 rounded-md bg-[#D9AA37]/15 border border-[#D9AA37]/30 text-[#D9AA37] text-xs font-bold flex items-center justify-center shrink-0">
+                            {char.name?.charAt(0)?.toUpperCase() || "T"}
+                          </span>
+                        )}
                         <div className="min-w-0 flex-1">
-                          <div className="flex items-center gap-1 flex-wrap">
-                            <span className="text-xs font-semibold text-text-primary truncate">{char.name}</span>
-                            <span className="text-xs px-1.5 py-0.2 rounded bg-surface-2 text-accent border border-text-muted/25 font-medium shrink-0">
-                              {char.role || "Tokoh"}
-                            </span>
+                          <div className="flex items-center gap-1.5">
+                            <span className="v4-charrow__name truncate">{char.name}</span>
+                            <span className="v4-charrow__role">{char.role || "Tokoh"}</span>
                           </div>
-                          <div className="text-xs text-text-muted">Muncul di {count} shot</div>
+                          <span className="v4-charrow__count">{count} shot</span>
                         </div>
                       </div>
-                      <div className="flex items-center gap-0.5 shrink-0">
+
+                      <div className="flex items-center justify-end gap-2 mt-2 pt-1 border-t border-[#2D3139]/40">
                         <button
                           onClick={() => addCharacterToScene(char.name)}
-                          className="h-7 px-1.5 rounded border border-text-muted/25 text-xs text-text-muted hover:text-accent hover:border-accent transition-all cursor-pointer flex items-center gap-0.5"
+                          className="text-[11px] text-[#A0A0A0] hover:text-[#D9AA37] flex items-center gap-0.5 cursor-pointer"
                           title="Tag karakter ke shot pertama"
                         >
-                          +Tag
+                          <Plus size={10} /> <span>Tag</span>
                         </button>
                         <button
                           onClick={() => {
                             setEditingCharacter(char);
                             setCharacterForm({ ...char });
                           }}
-                          className="w-7 h-7 rounded border border-text-muted/25 text-text-muted hover:text-accent hover:border-accent flex items-center justify-center transition-all cursor-pointer"
-                          aria-label="Edit profil karakter"
+                          className="text-[11px] text-[#A0A0A0] hover:text-[#D9AA37] flex items-center gap-0.5 cursor-pointer"
                           title="Edit profil lengkap karakter"
                         >
-                          <Edit2 size={10} />
-                        </button>
-                        <button
-                          onClick={() => handleDeleteCharacter(char.id, char.name)}
-                          className="w-7 h-7 rounded border border-text-muted/25 text-text-muted hover:text-danger hover:border-danger flex items-center justify-center transition-all cursor-pointer"
-                          aria-label="Hapus karakter ini"
-                          title="Hapus karakter ini"
-                        >
-                          <Trash2 size={10} />
+                          <Edit2 size={10} /> <span>Edit</span>
                         </button>
                       </div>
                     </div>
-
-                    {(char.visualAnchor || char.wardrobe) && (
-                      <div className="text-xs text-text-secondary bg-surface p-2 rounded-lg border border-text-muted/15 space-y-0.5 leading-relaxed">
-                        {char.visualAnchor && (
-                          <div className="line-clamp-2">
-                            <span className="text-text-muted font-semibold">Fisik: </span>
-                            <span>{char.visualAnchor}</span>
-                          </div>
-                        )}
-                        {char.wardrobe && (
-                          <div className="truncate">
-                            <span className="text-text-muted font-semibold">Pakaian: </span>
-                            <span>{char.wardrobe}</span>
-                          </div>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                ))
-              ) : (
-                <div className="p-3 rounded-xl border border-dashed border-text-muted/25 text-center text-xs text-text-muted">
-                  Belum ada karakter terdaftar.
-                </div>
-              )}
+                  ))
+                ) : (
+                  <p className="text-xs text-[#6E7380] text-center py-2">
+                    Belum ada tokoh tersimpan.
+                  </p>
+                )}
+              </div>
             </div>
 
-            <div className="pt-2 flex items-center gap-1 shrink-0 border-t border-text-muted/20">
-              <input
-                value={newCharacterInput}
-                onChange={(e) => setNewCharacterInput(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") addQuickCharacter();
-                }}
-                placeholder="Tambah tokoh cepat..."
-                className="flex-1 h-7 rounded-lg bg-bg border border-text-muted/25 px-2 text-xs text-text-primary outline-none focus:border-accent"
-              />
-              <button
-                onClick={addQuickCharacter}
-                className="h-7 px-2 rounded-lg border border-text-muted/25 text-xs text-accent hover:border-accent transition-all cursor-pointer"
-                aria-label="Tambah tokoh"
-                title="Tambah tokoh"
-              >
-                +
-              </button>
+            {/* 4. Specs & Production Assets Overview */}
+            <div className="mt-auto p-3 border-t border-[#2D3139]/60 text-xs text-[#A0A0A0] space-y-1.5 bg-[#141519]/30">
+              <div className="flex items-center justify-between text-[11px]">
+                <span>Format Video</span>
+                <span className="font-semibold text-[#D9AA37]">{project.aspectRatio}</span>
+              </div>
+              <div className="flex items-center justify-between text-[11px]">
+                <span>Target Durasi</span>
+                <span className="font-mono text-[#F1F1F1]">{data.targetEpisodeSeconds}s</span>
+              </div>
             </div>
-          </div>
-        </aside>
+          </aside>
         )}
 
-      {/* =========================================================================
-          CENTER PANEL: DIRECTOR'S STAGE (SCRIPT, PACING & SHOT DECK)
-      ========================================================================= */}
-      <main className="min-h-0 flex flex-col overflow-y-auto bg-bg">
-        {episode ? (
-          <div className="p-5 max-w-4xl w-full mx-auto space-y-4">
-            {/* Episode Header */}
-            <div className="rounded-xl border border-text-muted/20 bg-surface p-4 space-y-3 shadow-sm">
-              <div className="flex items-center justify-between gap-3">
-                <input
-                  value={episode.title}
-                  onChange={(event) => patchEpisode({ title: event.target.value })}
-                  placeholder="Judul Episode"
-                  className="flex-1 bg-transparent text-[20px] font-semibold text-text-primary outline-none focus:border-b border-accent"
-                />
-                <div className="flex items-center gap-2">
-                  <span className="text-xs px-2.5 py-1 rounded-lg bg-bg border border-text-muted/25 text-accent font-mono font-semibold">
-                    {episode.scenes.length} Shot · {sumEpisodeDuration(episode)} Detik
+        {/* =======================================================================
+            AREA C: MAIN WORKSPACE — PRODUCTION CENTER
+        ======================================================================= */}
+        <main className="v4-main">
+          {episode ? (
+            <>
+              {/* Previous Episode Cliffhanger Notice */}
+              {prevEpisode && prevEpisode.handoffState && (
+                <div className="px-4 py-2 bg-[#1a1b21] border-b border-[#2D3139] flex items-center justify-between text-xs text-[#A0A0A0]">
+                  <span className="flex items-center gap-1.5">
+                    <Link2 size={12} className="text-[#D9AA37]" />
+                    <span>Anchor Handoff: <em>"{prevEpisode.handoffState}"</em></span>
                   </span>
-                  {data.episodes.length > 1 && (
+                  <span className="font-mono text-[10px] text-[#D9AA37]">
+                    EP {prevEpisode.number} → Shot 1
+                  </span>
+                </div>
+              )}
+
+              {/* 5 PRODUCTION STEPS NAVIGATION */}
+              <div role="tablist" aria-label="Tahap Produksi" className="v4-stages--strip">
+                {DIRECTOR_STAGES.map((meta) => {
+                  const active = stage === meta.id;
+                  const stageIcon =
+                    meta.id === "develop" ? (
+                      <Users size={13} className={active ? "text-[#D9AA37]" : "text-[#A0A0A0]"} />
+                    ) : meta.id === "write" ? (
+                      <FileText size={13} className={active ? "text-[#D9AA37]" : "text-[#A0A0A0]"} />
+                    ) : meta.id === "storyboard" ? (
+                      <Film size={13} className={active ? "text-[#D9AA37]" : "text-[#A0A0A0]"} />
+                    ) : meta.id === "prompts" ? (
+                      <Sparkles size={13} className={active ? "text-[#D9AA37]" : "text-[#A0A0A0]"} />
+                    ) : (
+                      <Zap size={13} className={active ? "text-[#D9AA37]" : "text-[#A0A0A0]"} />
+                    );
+
+                  return (
                     <button
-                      onClick={() => removeEpisode(episode.id)}
-                      className="p-1.5 rounded-lg text-text-muted hover:text-danger hover:bg-danger/10 transition-all cursor-pointer"
-                      aria-label="Hapus episode ini"
-                      title="Hapus episode ini"
+                      key={meta.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={active}
+                      onClick={() => setStage(meta.id)}
+                      className="v4-stage-tab"
                     >
-                      <Trash2 size={13} />
+                      {stageIcon}
+                      <span className="v4-stage-no">
+                        {String(DIRECTOR_STAGES.findIndex((item) => item.id === meta.id) + 1).padStart(2, "0")}
+                      </span>
+                      <span>{meta.label}</span>
+                      <span className="v4-stage-count">{stageCounters[meta.id]}</span>
                     </button>
+                  );
+                })}
+              </div>
+
+              {/* Stage Workspace Shell */}
+              <div className="v4-panelbody">
+                <StageShell
+                  stage={stage}
+                  readiness={stageReadiness(data, episode, stage)}
+                  notice={notice}
+                  action={
+                    <StageActionButton
+                      label="Tulis ulang tahap"
+                      busyLabel="Menyusun..."
+                      busy={revisal?.stage === stage && !revisal.shotId}
+                      blockedReason={revisionBlockedReason}
+                      onClick={() => void reviseStage(stage)}
+                    />
+                  }
+                >
+                  {/* STEP 1: DEVELOP */}
+                  {stage === "develop" && (
+                    <DirectorDevelopStage
+                      data={data}
+                      generating={generating}
+                      characterBible={characterBible}
+                      locationBible={locationBible}
+                      propBible={propBible}
+                      onPatch={patchData}
+                      onGenerate={() => void generateBlueprint()}
+                      onImportFile={handleImportFile}
+                      onOpenCharacter={(character) => {
+                        setEditingCharacter(character);
+                        setCharacterForm(character);
+                      }}
+                      onCreateCharacter={() => {
+                        setCharacterForm({
+                          name: "",
+                          role: "Protagonis",
+                          visualAnchor: "",
+                          wardrobe: "",
+                          personality: "",
+                        });
+                        setIsCreatingCharacter(true);
+                      }}
+                      onDeleteCharacter={handleDeleteCharacter}
+                      onOpenLocation={(location) => {
+                        setEditingLocation(location);
+                        setLocationForm({ ...location });
+                      }}
+                      onCreateLocation={() => {
+                        setLocationForm({ name: "", description: "" });
+                        setIsCreatingLocation(true);
+                      }}
+                      onOpenProp={(prop) => {
+                        setEditingProp(prop);
+                        setPropForm({ ...prop });
+                      }}
+                      onCreateProp={() => {
+                        setPropForm({ name: "", description: "" });
+                        setIsCreatingProp(true);
+                      }}
+                      onNotice={setNotice}
+                    />
+                  )}
+
+                  {/* STEP 2: NASKAH (SCREENPLAY) */}
+                  {stage === "write" && (
+                    <div className="rounded-xl border border-[#2D3139] bg-[#202127] p-4 space-y-3">
+                      <div className="flex items-center justify-between border-b border-[#2D3139] pb-3">
+                        <div>
+                          <h3 className="text-sm font-semibold text-[#F1F1F1] flex items-center gap-1.5">
+                            <FileText size={15} className="text-[#D9AA37]" />
+                            Naskah Adegan Berdialog
+                          </h3>
+                          <p className="text-xs text-[#A0A0A0] mt-0.5">
+                            Naskah adegan berdialog lengkap dengan aksi fisik konkret, subteks dramaturgi, dan petunjuk shot.
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              try {
+                                const text = await navigator.clipboard.readText();
+                                if (text) {
+                                  patchEpisode({ screenplay: text });
+                                  setNotice(`✓ Naskah berhasil ditempel (${text.length} karakter).`);
+                                }
+                              } catch {
+                                setNotice("Gunakan Ctrl+V untuk menempel naskah adegan.");
+                              }
+                            }}
+                            className="v4-btn-ghost text-xs"
+                            title="Tempel naskah adegan dari clipboard"
+                          >
+                            <ClipboardPaste size={12} />
+                            <span>Tempel Naskah</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={handleDecomposeScreenplayToStoryboard}
+                            className="h-8 px-3.5 rounded-lg bg-gradient-to-r from-[#D9AA37] to-[#ECC359] text-[#141519] text-xs font-semibold flex items-center gap-1.5 cursor-pointer shadow-[0_2px_10px_rgba(217,170,55,0.25)] hover:brightness-110"
+                          >
+                            <Wand2 size={13} />
+                            <span>Bedah Menjadi Shot Deck</span>
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="relative">
+                        <textarea
+                          value={episode.screenplay || ""}
+                          onChange={(e) => patchEpisode({ screenplay: e.target.value })}
+                          placeholder={`[SCENE: Ruang Kerja Mewah - Malam]\n[KARAKTER: Satrio, Maya]\n\n[SHOT 1 | KAMERA: 35mm wide follow | DURASI: 3s]\nAKSI: Satrio melempar dokumen restrukturisasi ke atas meja kaca dengan tatapan dingin tanpa berkedip.\nDIALOG: "Kamu pikir aku tidak tahu siapa yang membocorkan tender ini?"\nSFX: Gebrakan map dokumen menghantam kaca meja yang berdering nyaring.\n\n[SHOT 2 | KAMERA: 85mm extreme close up | DURASI: 2s]\nAKSI: Pupil mata Maya melebar, senyum sinisnya membeku seketika.\nDIALOG: "Buktikan kalau kamu bisa, Mas Satrio."\nSFX: Detak jam dinding melambat, hening tegang.`}
+                          className="w-full h-[520px] rounded-xl bg-[#141519] border border-[#2D3139] p-4 text-[13px] font-mono text-[#F1F1F1] outline-none focus:border-[#D9AA37] leading-relaxed resize-y select-text"
+                        />
+                        {!episode.screenplay && (
+                          <div className="absolute inset-0 flex flex-col items-center justify-center p-6 bg-[#141519]/90 backdrop-blur-[2px] rounded-xl border border-dashed border-[#2D3139] pointer-events-none text-center">
+                            <FileText size={36} className="text-[#D9AA37]/50 mb-2" />
+                            <div className="text-sm font-semibold text-[#F1F1F1]">Naskah Adegan Belum Tersedia</div>
+                            <p className="text-xs text-[#A0A0A0] max-w-md mt-1 mb-4 leading-relaxed">
+                              Klik <strong>Susun blueprint</strong> di tahap Develop untuk memproduksi naskah adegan berdialog lengkap secara otomatis oleh AI Director, atau tempel naskah yang Anda miliki.
+                            </p>
+                            <button
+                              type="button"
+                              onClick={() => void generateBlueprint()}
+                              className="pointer-events-auto h-8 px-4 rounded-xl bg-gradient-to-r from-[#D9AA37] to-[#ECC359] text-[#141519] text-xs font-semibold flex items-center gap-2 cursor-pointer"
+                            >
+                              <Wand2 size={13} />
+                              <span>Tulis naskah otomatis</span>
+                            </button>
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="p-3 rounded-xl bg-[#141519] border border-[#2D3139] flex items-center justify-between text-xs text-[#A0A0A0]">
+                        <span><strong>Tips short drama:</strong> Strukturkan naskah dengan blok [SHOT # | KAMERA: ...] agar saat dibedah otomatis terisi lensa dan durasinya.</span>
+                        <button
+                          type="button"
+                          onClick={handleDecomposeScreenplayToStoryboard}
+                          className="text-[#D9AA37] hover:underline font-semibold flex items-center gap-1 cursor-pointer"
+                        >
+                          <span>Konversi Otomatis ke Storyboard →</span>
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* STEP 3: STORYBOARD (SHOT DECK) */}
+                  {stage === "storyboard" && (
+                    <div className="space-y-3">
+                      <div className="flex items-center justify-between px-1">
+                        <div className="flex items-center gap-2">
+                          <Video size={15} className="text-[#D9AA37]" />
+                          <span className="text-xs font-semibold text-[#F1F1F1]">
+                            Shot Deck ({episode.scenes.length})
+                          </span>
+                        </div>
+                        <button
+                          onClick={addScene}
+                          className="v4-btn-ghost text-xs"
+                        >
+                          <Plus size={12} className="text-[#D9AA37]" />
+                          <span>Tambah Shot</span>
+                        </button>
+                      </div>
+
+                      {/* Contact Sheet Quick-Jump Bar */}
+                      {episode.scenes.length > 0 && (
+                        <div
+                          role="tablist"
+                          aria-label="Contact sheet shot"
+                          className="flex items-center gap-1.5 overflow-x-auto pb-1"
+                        >
+                          {episode.scenes.map((scene, index) => {
+                            const active = focusedScene?.id === scene.id;
+                            return (
+                              <button
+                                key={scene.id}
+                                type="button"
+                                role="tab"
+                                aria-selected={active}
+                                onClick={() => setFocusedSceneId(scene.id)}
+                                onFocus={() => setFocusedSceneId(scene.id)}
+                                title={`Shot ${index + 1} · ${scene.shotType} · ${scene.durationSeconds}s`}
+                                className={`shrink-0 w-16 rounded-lg border px-2 py-1.5 text-left transition-all cursor-pointer ${
+                                  active
+                                    ? "border-[#D9AA37] bg-[#D9AA37]/15 shadow-[0_0_10px_rgba(217,170,55,0.15)]"
+                                    : "border-[#2D3139] bg-[#202127] hover:border-[#6E7380]"
+                                }`}
+                              >
+                                <span className={`block font-mono text-xs font-semibold ${active ? "text-[#D9AA37]" : "text-[#F1F1F1]"}`}>
+                                  {String(index + 1).padStart(2, "0")}
+                                </span>
+                                <span className="block font-mono text-[10px] text-[#A0A0A0] truncate">
+                                  {scene.durationSeconds}s
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+
+                      {/* Empty state if no scenes */}
+                      {episode.scenes.length === 0 ? (
+                        <div className="rounded-xl border border-dashed border-[#2D3139] bg-[#202127]/60 p-8 text-center space-y-4">
+                          <div className="w-12 h-12 rounded-xl bg-[#D9AA37]/10 border border-[#D9AA37]/30 flex items-center justify-center mx-auto text-[#D9AA37]">
+                            <Film size={24} />
+                          </div>
+                          <div>
+                            <div className="text-sm font-semibold text-[#F1F1F1]">Belum Ada Shot di Episode Ini</div>
+                            <p className="text-xs text-[#A0A0A0] max-w-md mx-auto mt-1 leading-relaxed">
+                              Susun blueprint di tahap Develop atau tambahkan adegan shot pertama secara manual.
+                            </p>
+                          </div>
+                          <div className="flex items-center justify-center gap-3 pt-2">
+                            <button
+                              onClick={() => void generateBlueprint()}
+                              disabled={generating}
+                              className="v4-btn-primary text-xs"
+                            >
+                              <Wand2 size={13} />
+                              <span>Generate Blueprint Otomatis</span>
+                            </button>
+                            <button
+                              onClick={addScene}
+                              className="v4-btn-ghost text-xs"
+                            >
+                              + Tambah Shot Manual
+                            </button>
+                          </div>
+                        </div>
+                      ) : (
+                        /* Shot Cards List with Drag & Drop */
+                        <div className="space-y-3">
+                          {episode.scenes.map((scene, index) => (
+                            <div
+                              key={scene.id}
+                              onDragOver={(e) => handleDragOver(e, index)}
+                              onDragLeave={() => {
+                                if (dragOverSceneIndex === index) setDragOverSceneIndex(null);
+                              }}
+                              onDrop={(e) => handleDrop(e, index)}
+                              className={`rounded-xl border p-4 space-y-3 transition-all ${
+                                draggedSceneIndex === index
+                                  ? "opacity-30 border-dashed border-[#D9AA37] bg-[#202127]"
+                                  : dragOverSceneIndex === index
+                                  ? "border-[#D9AA37] ring-2 ring-[#D9AA37]/40 bg-[#292D32]"
+                                  : focusedScene?.id === scene.id
+                                  ? "bg-[#202127] border-[#D9AA37]/60 shadow-[0_4px_20px_rgba(0,0,0,0.3)]"
+                                  : "bg-[#202127] border-[#2D3139] hover:border-[#6E7380]"
+                              }`}
+                            >
+                              {/* Shot Header Meta */}
+                              <div className="space-y-2 border-b border-[#2D3139] pb-2.5">
+                                <div className="flex items-center justify-between gap-2">
+                                  <div className="flex items-center gap-2 flex-wrap">
+                                    <div
+                                      draggable
+                                      onDragStart={(e) => handleDragStart(e, index)}
+                                      onDragEnd={handleDragEnd}
+                                      className="p-1 -ml-1 text-[#6E7380] hover:text-[#D9AA37] cursor-grab active:cursor-grabbing transition-colors rounded hover:bg-[#D9AA37]/10"
+                                      title="Tahan dan geser (drag & drop) untuk mengatur urutan shot"
+                                    >
+                                      <GripVertical size={16} />
+                                    </div>
+                                    <span className="w-6 h-6 rounded-lg bg-[#D9AA37] text-[#141519] text-xs font-bold flex items-center justify-center shrink-0">
+                                      {index + 1}
+                                    </span>
+                                    <select
+                                      value={scene.shotType}
+                                      onChange={(event) =>
+                                        patchScene(scene.id, { shotType: event.target.value as DirectorShotType })
+                                      }
+                                      className="v4-input text-xs font-semibold text-[#D9AA37] cursor-pointer"
+                                    >
+                                      {SHOT_TYPES.map((type) => (
+                                        <option key={type} value={type} className="bg-[#202127] text-[#F1F1F1]">
+                                          {type}
+                                        </option>
+                                      ))}
+                                    </select>
+                                    <input
+                                      value={scene.camera}
+                                      onChange={(event) => patchScene(scene.id, { camera: event.target.value })}
+                                      placeholder="Lensa & Gerak Kamera"
+                                      className="v4-input w-44 text-xs"
+                                    />
+                                    <input
+                                      value={scene.location}
+                                      onChange={(event) => patchScene(scene.id, { location: event.target.value })}
+                                      placeholder="Lokasi"
+                                      className="v4-input w-32 text-xs"
+                                    />
+                                  </div>
+
+                                  <div className="flex items-center gap-1.5">
+                                    <button
+                                      onClick={() => duplicateScene(index)}
+                                      className="v4-btn-ghost text-xs"
+                                      title="Duplikasi shot ini"
+                                    >
+                                      <Copy size={12} />
+                                      <span className="hidden sm:inline">Duplikat</span>
+                                    </button>
+                                    <div className="flex items-center gap-1 bg-[#141519] border border-[#2D3139] rounded-lg px-2 h-7">
+                                      <input
+                                        type="number"
+                                        min={1}
+                                        max={30}
+                                        value={scene.durationSeconds}
+                                        onChange={(event) =>
+                                          patchScene(scene.id, { durationSeconds: Number(event.target.value) || 1 })
+                                        }
+                                        className="w-7 bg-transparent text-xs text-[#F1F1F1] outline-none text-center font-semibold"
+                                      />
+                                      <span className="text-[10px] text-[#A0A0A0]">dtk</span>
+                                    </div>
+                                    <button
+                                      onClick={() => removeScene(scene.id)}
+                                      className="w-7 h-7 rounded-lg text-[#6E7380] hover:text-[#EF4444] hover:bg-[#EF4444]/10 flex items-center justify-center transition-all cursor-pointer"
+                                      title="Hapus shot ini"
+                                    >
+                                      <Trash2 size={13} />
+                                    </button>
+                                  </div>
+                                </div>
+
+                                {/* 1-Click Lens Presets */}
+                                <div className="flex flex-wrap items-center gap-1 pt-1 border-t border-[#2D3139]/50">
+                                  <span className="text-[11px] text-[#A0A0A0] font-medium mr-1">Lensa:</span>
+                                  {CAMERA_PRESETS.map((p) => (
+                                    <button
+                                      key={p.label}
+                                      type="button"
+                                      onClick={() => patchScene(scene.id, { camera: p.val })}
+                                      className={`px-1.5 py-0.5 rounded text-[11px] border transition-all cursor-pointer ${
+                                        scene.camera === p.val
+                                          ? "bg-[#D9AA37]/20 border-[#D9AA37] text-[#D9AA37] font-semibold"
+                                          : "bg-[#141519] border-[#2D3139] text-[#A0A0A0] hover:text-[#F1F1F1] hover:border-[#6E7380]"
+                                      }`}
+                                      title={`Terapkan setelan kamera: ${p.val}`}
+                                    >
+                                      {p.label}
+                                    </button>
+                                  ))}
+                                </div>
+                              </div>
+
+                              {/* Shot Fields */}
+                              <div className="space-y-2">
+                                <div>
+                                  <div className="flex items-center justify-between mb-1">
+                                    <label className="text-xs text-[#A0A0A0] font-medium block">
+                                      Aksi Adegan
+                                    </label>
+                                    <button
+                                      type="button"
+                                      onClick={async () => {
+                                        try {
+                                          const text = await navigator.clipboard.readText();
+                                          if (text) patchScene(scene.id, { action: text });
+                                        } catch {}
+                                      }}
+                                      className="text-[11px] text-[#A0A0A0] hover:text-[#D9AA37] flex items-center gap-1 transition-colors cursor-pointer"
+                                    >
+                                      <ClipboardPaste size={10} /> Tempel
+                                    </button>
+                                  </div>
+                                  <textarea
+                                    value={scene.action}
+                                    onChange={(event) => patchScene(scene.id, { action: event.target.value })}
+                                    placeholder="Deskripsi aksi karakter: titik awal gerakan → konfrontasi → titik henti..."
+                                    className="w-full h-14 resize-none rounded-lg bg-[#141519] border border-[#2D3139] p-2 text-xs text-[#F1F1F1] outline-none focus:border-[#D9AA37] leading-relaxed select-text"
+                                  />
+                                </div>
+
+                                {/* Dialogue spoken in the video (not the narrator) */}
+                                <div>
+                                  <label className="text-[11px] text-[#A0A0A0] font-medium flex items-center gap-1 mb-1">
+                                    <MessageSquare size={11} className="text-[#D9AA37]" /> Dialog Karakter
+                                    <span className="text-[10px] font-normal text-[#6E7380] ml-auto">
+                                      kosongkan bila shot bisu
+                                    </span>
+                                  </label>
+                                  <input
+                                    value={scene.dialogue || ""}
+                                    onChange={(event) => patchScene(scene.id, { dialogue: event.target.value })}
+                                    placeholder={'misal: MAYA: "Jangan pergi."'}
+                                    className="v4-input w-full text-xs"
+                                  />
+                                </div>
+
+                                {/* Voiceover, SFX, BGM */}
+                                <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
+                                  <div>
+                                    <label className="text-[11px] text-[#A0A0A0] font-medium flex items-center gap-1 mb-1">
+                                      <Mic size={11} className="text-[#D9AA37]" /> Voiceover Narator (TTS)
+                                      <span className="text-[10px] font-normal text-[#6E7380] ml-auto">
+                                        maks ~{narrationWordBudget(scene.durationSeconds)} kata
+                                      </span>
+                                    </label>
+                                    <input
+                                      value={scene.narration}
+                                      onChange={(event) => patchScene(scene.id, { narration: event.target.value })}
+                                      placeholder="Kalimat narator..."
+                                      className="v4-input w-full text-xs"
+                                    />
+                                  </div>
+                                  <div>
+                                    <label className="text-[11px] text-[#A0A0A0] font-medium flex items-center gap-1 mb-1">
+                                      <Volume2 size={11} className="text-[#D9AA37]" /> SFX Cue
+                                    </label>
+                                    <input
+                                      value={scene.sfxCue || ""}
+                                      onChange={(event) => patchScene(scene.id, { sfxCue: event.target.value })}
+                                      placeholder="misal: Gebrakan meja..."
+                                      className="v4-input w-full text-xs"
+                                    />
+                                  </div>
+                                  <div>
+                                    <label className="text-[11px] text-[#A0A0A0] font-medium flex items-center gap-1 mb-1">
+                                      <Layers size={11} className="text-[#F59E0B]" /> BGM Mood &amp; Ducking
+                                    </label>
+                                    <input
+                                      value={scene.bgmCue || ""}
+                                      onChange={(event) => patchScene(scene.id, { bgmCue: event.target.value })}
+                                      placeholder="misal: Piano melankolis..."
+                                      className="v4-input w-full text-xs"
+                                    />
+                                  </div>
+                                </div>
+
+                                {/* Props used in this shot */}
+                                <div>
+                                  <label className="text-[11px] text-[#A0A0A0] font-medium flex items-center gap-1 mb-1">
+                                    <Package size={11} className="text-[#D9AA37]" /> Properti Terlibat
+                                    <span className="text-[10px] text-[#6E7380] font-normal ml-1">
+                                      (terdeteksi dari aksi/narasi, bisa diatur manual)
+                                    </span>
+                                  </label>
+                                  <div className="flex flex-wrap items-center gap-1 min-h-[32px] p-1 rounded-lg bg-[#141519] border border-[#2D3139]">
+                                    {propsForScene(dedupePropRecords(data.props || []), scene).map((prop) => (
+                                      <span
+                                        key={prop.id || prop.name}
+                                        className="inline-flex items-center gap-1 pl-1 pr-1.5 py-0.5 rounded bg-[#D9AA37]/15 border border-[#D9AA37]/40 text-[#D9AA37] text-[11px] font-semibold"
+                                      >
+                                        {prop.referenceImage && (
+                                          <img
+                                            src={mediaPreview(prop.referenceImage)}
+                                            alt={prop.name}
+                                            className="w-4 h-4 rounded object-cover"
+                                          />
+                                        )}
+                                        {prop.name}
+                                        <button
+                                          type="button"
+                                          onClick={() => togglePropInScene(scene.id, prop.name)}
+                                          className="hover:text-[#EF4444] cursor-pointer text-[#A0A0A0]"
+                                          title={`Lepas ${prop.name} dari shot ini`}
+                                        >
+                                          <X size={10} />
+                                        </button>
+                                      </span>
+                                    ))}
+                                    {propBible
+                                      .filter(
+                                        ({ prop }) =>
+                                          !propsForScene(dedupePropRecords(data.props || []), scene).some(
+                                            (used) => used.name === prop.name
+                                          )
+                                      )
+                                      .slice(0, 4)
+                                      .map(({ prop }) => (
+                                        <button
+                                          key={prop.id || prop.name}
+                                          type="button"
+                                          onClick={() => togglePropInScene(scene.id, prop.name)}
+                                          className="text-[10px] text-[#A0A0A0] hover:text-[#D9AA37] px-1 py-0.5 rounded border border-dashed border-[#2D3139] hover:border-[#D9AA37] transition-colors cursor-pointer"
+                                          title={`Tambahkan ${prop.name} ke shot ini`}
+                                        >
+                                          + {prop.name}
+                                        </button>
+                                      ))}
+                                    {propBible.length === 0 && (
+                                      <span className="text-[10px] text-[#6E7380] px-1">
+                                        Belum ada properti di Prop &amp; Asset Bible.
+                                      </span>
+                                    )}
+                                  </div>
+                                </div>
+
+                                {/* Video Prompt & Character Tagging */}
+                                <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
+                                  <div className="md:col-span-2">
+                                    <div className="flex items-center justify-between mb-1">
+                                      <label className="text-[11px] text-[#A0A0A0] font-medium flex items-center gap-1">
+                                        <Sparkles size={11} className="text-[#D9AA37]" /> AI Video Prompt
+                                      </label>
+                                      <button
+                                        type="button"
+                                        onClick={() => handlePolishShotPrompt(scene.id)}
+                                        className="text-[11px] px-2 py-0.5 rounded bg-[#D9AA37]/15 border border-[#D9AA37]/40 text-[#D9AA37] hover:bg-[#D9AA37]/25 flex items-center gap-1 font-semibold transition-all cursor-pointer"
+                                        title="Poles prompt shot ini dengan Character Bible, anchor visual, dan framing sinematik 9:16 vertikal"
+                                      >
+                                        <Sparkles size={10} />
+                                        <span>Poles Prompt</span>
+                                      </button>
+                                    </div>
+                                    <input
+                                      value={scene.visualPrompt}
+                                      onChange={(event) => patchScene(scene.id, { visualPrompt: event.target.value })}
+                                      placeholder="Prompt sinematik untuk model video: subjek, lensa, pencahayaan, arah pandang..."
+                                      className="v4-input w-full font-mono text-xs"
+                                    />
+                                  </div>
+                                  <div>
+                                    <label className="text-[11px] text-[#A0A0A0] font-medium flex items-center gap-1 mb-1">
+                                      <Users size={11} className="text-[#D9AA37]" /> Tokoh Terlibat ({scene.characters.length})
+                                    </label>
+                                    <div className="flex flex-wrap items-center gap-1 min-h-[32px] p-1 rounded-lg bg-[#141519] border border-[#2D3139]">
+                                      {scene.characters.map((charName) => (
+                                        <span
+                                          key={charName}
+                                          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#D9AA37]/15 border border-[#D9AA37]/40 text-[#D9AA37] text-[11px] font-semibold"
+                                        >
+                                          {charName}
+                                          <button
+                                            type="button"
+                                            onClick={() => toggleCharacterInScene(scene.id, charName)}
+                                            className="hover:text-[#EF4444] cursor-pointer text-[#A0A0A0]"
+                                            title={`Hapus ${charName} dari shot ini`}
+                                          >
+                                            <X size={10} />
+                                          </button>
+                                        </span>
+                                      ))}
+                                      {characterBible
+                                        .filter(
+                                          ({ character }) =>
+                                            !scene.characters.some((name) => isSameCharacterName(name, character.name))
+                                        )
+                                        .slice(0, 3)
+                                        .map(({ character }) => (
+                                          <button
+                                            key={character.id || character.name}
+                                            type="button"
+                                            onClick={() => toggleCharacterInScene(scene.id, character.name)}
+                                            className="text-[10px] text-[#A0A0A0] hover:text-[#D9AA37] px-1 py-0.5 rounded border border-dashed border-[#2D3139] hover:border-[#D9AA37] transition-colors cursor-pointer"
+                                            title={`Tambahkan ${character.name} ke shot ini`}
+                                          >
+                                            + {character.name}
+                                          </button>
+                                        ))}
+                                    </div>
+                                  </div>
+                                </div>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {/* STEP 4: PROMPT (PROMPTS STUDIO) */}
+                  {stage === "prompts" && (
+                    <DirectorPromptsStage
+                      scenes={episode.scenes}
+                      onUpdatePrompt={(sceneId, visualPrompt) => patchScene(sceneId, { visualPrompt })}
+                      onRewriteShot={(sceneId) => void reviseStage("prompts", sceneId)}
+                      rewritingSceneId={revisal?.stage === "prompts" ? revisal.shotId || null : null}
+                      revisionBusy={Boolean(revisal)}
+                      rewriteBlockedReason={revisionBlockedReason}
+                    />
+                  )}
+
+                  {/* STEP 5: EDIT (PACING & DRAMATURGI) */}
+                  {stage === "edit" && (
+                    <div className="v4-stage">
+                      <div className="v4-metrics">
+                        <div className="v4-metric">
+                          <b>
+                            {sumEpisodeDuration(episode)}
+                            <span>dtk</span>
+                          </b>
+                          <small>Durasi Total Episode</small>
+                        </div>
+                        <div className="v4-metric">
+                          <b>
+                            {data.targetEpisodeSeconds}
+                            <span>dtk</span>
+                          </b>
+                          <small>Target Durasi</small>
+                        </div>
+                        <div className="v4-metric" data-state={durationDelta === 0 ? "pass" : "warn"}>
+                          <b>
+                            {durationDelta > 0 ? "+" : ""}
+                            {durationDelta}
+                            <span>dtk</span>
+                          </b>
+                          <small>Selisih dari Target</small>
+                        </div>
+                      </div>
+
+                      <div className="v4-editgrid">
+                        <div className="v4-editcol">
+                          <h3>
+                            <Zap size={12} className="text-[#D9AA37] inline mr-1" />
+                            Hook 0–3 Detik
+                          </h3>
+                          <p>Tangkap perhatian sebelum penonton scrolling.</p>
+                          <textarea
+                            value={episode.hook}
+                            onChange={(event) => patchEpisode({ hook: event.target.value })}
+                            placeholder="Mulai langsung dari tindakan ekstrem yang sedang berjalan, bukan eksposisi lambat..."
+                            className="v4-textarea select-text"
+                          />
+                          <p className="v4-editcol__foot">
+                            Aturan emas drama vertikal: jangan buang waktu memperkenalkan karakter di awal.
+                          </p>
+                        </div>
+
+                        <div className="v4-editcol">
+                          <h3>Alur Konflik &amp; Logline</h3>
+                          <p>Konflik utama yang memaksa tokoh memilih tindakan berisiko.</p>
+                          <textarea
+                            value={episode.logline}
+                            onChange={(event) => patchEpisode({ logline: event.target.value })}
+                            placeholder="Konflik utama yang memaksa karakter memilih tindakan berisiko tinggi..."
+                            className="v4-textarea select-text"
+                          />
+                          <p className="v4-editcol__foot">
+                            Taruhan emosional (stakes): apa yang dipertaruhkan jika tokoh gagal?
+                          </p>
+                        </div>
+
+                        <div className="v4-editcol">
+                          <h3>Cliffhanger &amp; Handoff</h3>
+                          <p>Keadaan gantung yang dioper ke detik 0 episode berikutnya.</p>
+                          <textarea
+                            value={episode.handoffState || ""}
+                            onChange={(event) => patchEpisode({ handoffState: event.target.value })}
+                            placeholder="Keadaan gantung detik terakhir yang dioper ke detik 0 episode berikutnya..."
+                            className="v4-textarea select-text"
+                          />
+                          <p className="v4-editcol__foot">
+                            Frame render terakhir otomatis menjadi visual anchor episode berikutnya.
+                          </p>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </StageShell>
+              </div>
+            </>
+          ) : (
+            <div className="h-full flex items-center justify-center text-xs text-[#A0A0A0]">
+              Belum ada episode yang dipilih.
+            </div>
+          )}
+        </main>
+
+        {/* =======================================================================
+            AREA D: PREVIEW & INSPECTOR — RIGHT PANEL
+        ======================================================================= */}
+        {inspectorOpen && (
+          <aside className="v4-inspector">
+            {/* Inspector Header with Shot Navigation */}
+            <div className="v4-monitor__head">
+              <span className="flex items-center gap-1.5 text-xs font-semibold text-[#F1F1F1]">
+                <Clapperboard size={13} className="text-[#D9AA37]" />
+                <span>Preview &amp; Inspector</span>
+              </span>
+              <span className="v4-monitor__live">
+                <i className="v4-dot" data-state={focusedScene ? "pass" : undefined} />
+                <span>{focusedScene ? "Shot Terpilih" : "Belum Ada Shot"}</span>
+              </span>
+            </div>
+
+            {/* 9:16 CONCEPT FRAME — storyboard reference, not a rendered video */}
+            <div className="v4-frame-916">
+              {focusedReference && (
+                <>
+                  <img
+                    src={mediaPreview(focusedReference)}
+                    alt={focusedLocation?.name || focusedScene?.location || "Referensi shot"}
+                    className="absolute inset-0 w-full h-full object-cover"
+                  />
+                  <div className="absolute inset-0 bg-gradient-to-t from-black/90 via-black/45 to-black/25" />
+                </>
+              )}
+
+              <div className="relative flex items-center justify-between w-full">
+                <span className="v4-frame-hud-tl">
+                  00:00:{String(focusedScene?.durationSeconds || 0).padStart(2, "0")}
+                </span>
+                <span className="v4-frame-hud-tr">
+                  KONSEP · 9:16
+                </span>
+              </div>
+
+              {/* Center Slate */}
+              <div className="relative flex-1 flex flex-col items-center justify-center p-3 text-center">
+                {!focusedReference && (
+                  <div className="w-10 h-10 rounded-full bg-[#D9AA37]/15 border border-[#D9AA37]/40 flex items-center justify-center text-[#D9AA37] mb-2 shadow-[0_0_15px_rgba(217,170,55,0.2)]">
+                    <Film size={18} />
+                  </div>
+                )}
+                <div className="text-xs font-semibold text-[#F1F1F1] line-clamp-2 px-1 drop-shadow">
+                  {focusedScene?.action || "Aksi Shot"}
+                </div>
+                {focusedScene?.narration && (
+                  <div className="text-[10px] text-[#D3D6DC] italic mt-1.5 line-clamp-1 flex items-center gap-1">
+                    <Mic size={10} className="text-[#D9AA37] shrink-0" />
+                    <span>"{focusedScene.narration}"</span>
+                  </div>
+                )}
+                {focusedReference ? (
+                  <span className="mt-2 px-1.5 py-0.5 rounded bg-black/65 border border-[#D9AA37]/35 text-[9px] text-[#D9AA37] tracking-wider uppercase">
+                    {focusedLocation?.name || focusedScene?.location || "Referensi visual"}
+                  </span>
+                ) : (
+                  <span className="mt-2 px-1.5 py-0.5 rounded bg-black/55 border border-[#2D3139] text-[9px] text-[#A0A0A0] leading-tight">
+                    Pratinjau konsep — belum dirender
+                  </span>
+                )}
+              </div>
+
+              <div className="relative flex items-center justify-between w-full">
+                <span className="v4-frame-hud-bl">
+                  SHOT {String(currentShotIndex + 1).padStart(2, "0")} · {focusedScene?.shotType?.toUpperCase() || "WIDE"}
+                </span>
+                <span className="v4-frame-hud-br">
+                  {focusedScene?.camera?.split(",")[0] || "35mm"}
+                </span>
+              </div>
+            </div>
+
+            {/* Cast & Environment that will travel to Flow Canvas */}
+            {focusedScene && (
+              <div className="mx-3.5 mb-2 p-2 rounded-lg bg-[#1a1b21] border border-[#2D3139] space-y-1.5">
+                <div className="flex items-center gap-1.5 text-[10px] text-[#A0A0A0] uppercase tracking-wider">
+                  <Users size={11} className="text-[#D9AA37]" />
+                  <span>Cast · Environment · Properti</span>
+                </div>
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  {focusedCast.length > 0 ? (
+                    focusedCast.map((character) => (
+                      <span
+                        key={character.id}
+                        className="flex items-center gap-1 pl-0.5 pr-1.5 py-0.5 rounded-full bg-[#141519] border border-[#2D3139] text-[10px] text-[#F1F1F1]"
+                        title={character.visualAnchor || character.name}
+                      >
+                        {character.portraitUrl ? (
+                          <img
+                            src={mediaPreview(character.portraitUrl)}
+                            alt={character.name}
+                            className="w-4 h-4 rounded-full object-cover"
+                          />
+                        ) : (
+                          <span className="w-4 h-4 rounded-full bg-[#D9AA37]/20 text-[#D9AA37] text-[9px] font-bold flex items-center justify-center">
+                            {character.name.charAt(0).toUpperCase()}
+                          </span>
+                        )}
+                        {character.name}
+                      </span>
+                    ))
+                  ) : (
+                    <span className="text-[10px] text-[#6E7380]">Belum ada tokoh ter-tag.</span>
                   )}
                 </div>
-              </div>
-
-              {/* CONTINUITY HANDOFF BANNER (If Episode > 1) */}
-              {prevEpisode && (
-                <div className="rounded-xl border border-accent/30 bg-accent/10 p-3 flex items-start justify-between gap-3">
-                  <div className="space-y-1 min-w-0 flex-1">
-                    <div className="text-xs font-semibold text-accent flex items-center gap-1.5">
-                      <Link2 size={12} /> Kontinuitas handoff dari episode {prevEpisode.number}
-                    </div>
-                    <p className="text-xs text-text-primary leading-relaxed truncate">
-                      {prevEpisode.handoffState || prevEpisode.hook || "Melanjutkan adegan persis dari cliffhanger episode sebelumnya."}
-                    </p>
+                {focusedProps.length > 0 && (
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    {focusedProps.map((prop) => (
+                      <span
+                        key={prop.id || prop.name}
+                        className="flex items-center gap-1 pl-0.5 pr-1.5 py-0.5 rounded-full bg-[#141519] border border-[#2D3139] text-[10px] text-[#F1F1F1]"
+                        title={prop.description || prop.name}
+                      >
+                        {prop.referenceImage ? (
+                          <img
+                            src={mediaPreview(prop.referenceImage)}
+                            alt={prop.name}
+                            className="w-4 h-4 rounded-full object-cover"
+                          />
+                        ) : (
+                          <span className="w-4 h-4 rounded-full bg-[#D9AA37]/20 text-[#D9AA37] flex items-center justify-center">
+                            <Package size={9} />
+                          </span>
+                        )}
+                        {prop.name}
+                      </span>
+                    ))}
                   </div>
-                  <div className="shrink-0 text-right">
-                    <span className="text-xs px-2 py-0.5 rounded bg-bg border border-accent/40 text-accent font-mono">
-                      Frame Render Ep {prevEpisode.number} → Anchor Visual Shot 1
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (focusedLocation) {
+                      setEditingLocation(focusedLocation);
+                      setLocationForm({ ...focusedLocation });
+                    } else {
+                      setLocationForm({
+                        name: focusedScene.location || "",
+                        description: "",
+                      });
+                      setIsCreatingLocation(true);
+                    }
+                  }}
+                  className="flex items-center gap-1.5 text-[10px] text-[#A0A0A0] hover:text-[#D9AA37] cursor-pointer w-full text-left"
+                  title="Buka Environment Bible untuk lokasi shot ini"
+                >
+                  {focusedLocation?.referenceImage ? (
+                    <img
+                      src={mediaPreview(focusedLocation.referenceImage)}
+                      alt={focusedLocation.name}
+                      className="w-7 h-7 rounded object-cover border border-[#2D3139] shrink-0"
+                    />
+                  ) : (
+                    <span className="w-7 h-7 rounded bg-[#D9AA37]/10 border border-dashed border-[#D9AA37]/30 text-[#D9AA37]/70 flex items-center justify-center shrink-0">
+                      <MapPin size={11} />
                     </span>
-                  </div>
-                </div>
-              )}
-
+                  )}
+                  <span className="min-w-0 flex-1 truncate">
+                    {focusedScene.location || "Lokasi belum diisi"}
+                    {focusedLocation?.description ? ` · ${focusedLocation.description}` : ""}
+                  </span>
+                </button>
               </div>
+            )}
 
-              {/* VIEW 1: PACING & DRAMATURGI (STAGE 1) */}
-              {centerViewMode === "pacing" && (
-                <div className="space-y-3">
-                  <div className="rounded-xl border border-text-muted/20 bg-surface p-4 space-y-4 shadow-sm">
-                    <div>
-                      <h3 className="text-xs font-semibold text-text-primary flex items-center gap-1.5">
-                        <Zap size={14} className="text-accent" />
-                        Dramaturgi & struktur ketegangan
-                      </h3>
-                      <p className="text-xs text-text-muted mt-0.5">
-                        Fondasi narasi drama vertikal 9:16: tangkap perhatian di detik 0–3, bangun tensi konflik, dan gantung penonton di detik terakhir.
-                      </p>
-                    </div>
+            {/* Prev / Next Shot Navigation Bar */}
+            <div className="flex items-center justify-between px-3 py-1 bg-[#1a1b21] rounded-lg border border-[#2D3139] mx-3 mb-2">
+              <button
+                type="button"
+                disabled={currentShotIndex <= 0}
+                onClick={goToPrevShot}
+                className="h-6 px-2 rounded text-xs text-[#A0A0A0] hover:text-[#F1F1F1] disabled:opacity-30 disabled:pointer-events-none flex items-center gap-1 cursor-pointer"
+              >
+                <ChevronLeft size={13} />
+                <span>Prev</span>
+              </button>
+              <span className="text-xs font-mono font-semibold text-[#D9AA37]">
+                Shot {currentShotIndex + 1} / {episode?.scenes.length || 0}
+              </span>
+              <button
+                type="button"
+                disabled={!episode || currentShotIndex >= episode.scenes.length - 1}
+                onClick={goToNextShot}
+                className="h-6 px-2 rounded text-xs text-[#A0A0A0] hover:text-[#F1F1F1] disabled:opacity-30 disabled:pointer-events-none flex items-center gap-1 cursor-pointer"
+              >
+                <span>Next</span>
+                <ChevronRight size={13} />
+              </button>
+            </div>
 
-                    <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-                      <div className="rounded-xl bg-bg border border-text-muted/20 p-3 space-y-2">
-                        <div className="text-xs font-semibold text-accent flex items-center gap-1.5">
-                          <span>Hook 0–3 detik</span>
-                        </div>
-                        <textarea
-                          value={episode.hook}
-                          onChange={(event) => patchEpisode({ hook: event.target.value })}
-                          placeholder="Mulai langsung dari tindakan ekstrem yang sedang berjalan, bukan eksposisi lambat..."
-                          className="w-full h-24 resize-none bg-transparent text-xs text-text-primary outline-none placeholder:text-text-muted/50 leading-relaxed select-text"
-                        />
-                        <p className="text-xs text-text-muted border-t border-text-muted/15 pt-1.5">
-                          Aturan emas drama vertikal: Jangan buang waktu memperkenalkan karakter di awal.
-                        </p>
-                      </div>
+            {/* Shot Information Meta */}
+            {focusedScene ? (
+              <>
+                <dl className="v4-shotmeta">
+                  <dt>Durasi</dt>
+                  <dd className="font-mono text-[#F1F1F1]">{focusedScene.durationSeconds}s</dd>
+                  <dt>Kamera</dt>
+                  <dd>{focusedScene.camera || "—"}</dd>
+                  <dt>Lokasi</dt>
+                  <dd>{focusedScene.location || "—"}</dd>
+                  <dt>Tokoh</dt>
+                  <dd>{focusedScene.characters.length ? focusedScene.characters.join(", ") : "—"}</dd>
+                </dl>
 
-                      <div className="rounded-xl bg-bg border border-text-muted/20 p-3 space-y-2">
-                        <div className="text-xs font-semibold text-accent flex items-center gap-1.5">
-                          <span>Alur konflik & logline</span>
-                        </div>
-                        <textarea
-                          value={episode.logline}
-                          onChange={(event) => patchEpisode({ logline: event.target.value })}
-                          placeholder="Konflik utama yang memaksa karakter memilih tindakan berisiko tinggi..."
-                          className="w-full h-24 resize-none bg-transparent text-xs text-text-primary outline-none placeholder:text-text-muted/50 leading-relaxed select-text"
-                        />
-                        <p className="text-xs text-text-muted border-t border-text-muted/15 pt-1.5">
-                          Taruhan emosional (stakes): Apa yang dipertaruhkan jika tokoh gagal?
-                        </p>
-                      </div>
-
-                      <div className="rounded-xl bg-bg border border-text-muted/20 p-3 space-y-2">
-                        <div className="text-xs font-semibold text-warning flex items-center gap-1.5">
-                          <span>Cliffhanger & handoff</span>
-                        </div>
-                        <textarea
-                          value={episode.handoffState || ""}
-                          onChange={(event) => patchEpisode({ handoffState: event.target.value })}
-                          placeholder="Keadaan gantung detik terakhir yang dioper ke detik 0 episode berikutnya..."
-                          className="w-full h-24 resize-none bg-transparent text-xs text-text-primary outline-none placeholder:text-text-muted/50 leading-relaxed select-text"
-                        />
-                        <p className="text-xs text-text-muted border-t border-text-muted/15 pt-1.5">
-                          Handoff frame render otomatis menjadi visual anchor awal episode berikutnya.
-                        </p>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              )}
-
-            {/* SCREENPLAY EDITOR VIEW (STAGE 2) */}
-            {centerViewMode === "screenplay" ? (
-              <div className="rounded-xl border border-text-muted/20 bg-surface p-4 space-y-3">
-                <div className="flex items-center justify-between border-b border-text-muted/20 pb-3">
-                  <div>
-                    <h3 className="text-xs font-semibold text-text-primary flex items-center gap-1.5">
-                      <FileText size={14} className="text-accent" />
-                      Naskah adegan berdialog
-                    </h3>
-                    <p className="text-xs text-text-muted mt-0.5">
-                      Naskah adegan berdialog lengkap dengan aksi fisik konkret, subteks dramaturgi, dan petunjuk shot.
-                    </p>
-                  </div>
-                  <div className="flex items-center gap-2">
+                {/* Prompt Inspector */}
+                <div className="flex items-center justify-between mx-3.5 mt-2">
+                  <span className="text-[11px] font-semibold text-[#A0A0A0] uppercase tracking-wider">
+                    AI Video Prompt
+                  </span>
+                  {focusedScene.visualPrompt && (
                     <button
                       type="button"
                       onClick={async () => {
                         try {
-                          const text = await navigator.clipboard.readText();
-                          if (text) {
-                            patchEpisode({ screenplay: text });
-                            setNotice(`✓ Naskah berhasil ditempel (${text.length} karakter).`);
-                          }
-                        } catch {
-                          setNotice("Gunakan Ctrl+V untuk menempel naskah adegan.");
-                        }
+                          await navigator.clipboard.writeText(focusedScene.visualPrompt);
+                          setNotice("✓ Prompt video shot disalin ke clipboard.");
+                        } catch {}
                       }}
-                      className="h-7 px-2.5 rounded-lg bg-bg border border-text-muted/25 text-text-muted hover:text-accent hover:border-accent flex items-center gap-1 text-xs transition-all cursor-pointer"
-                      title="Tempel naskah adegan dari clipboard"
+                      className="text-[11px] text-[#A0A0A0] hover:text-[#D9AA37] flex items-center gap-1 cursor-pointer"
+                      title="Salin prompt video"
                     >
-                      <ClipboardPaste size={12} />
-                      <span>Tempel Naskah</span>
+                      <Copy size={11} /> <span>Salin</span>
                     </button>
-                    <button
-                      type="button"
-                      onClick={handleDecomposeScreenplayToStoryboard}
-                      className="h-7 px-3.5 rounded-lg gold-btn-gradient text-sidebar text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
-                    >
-                      <Wand2 size={12} />
-                      <span>Bedah Menjadi Shot Deck</span>
-                    </button>
-                  </div>
-                </div>
-
-                <div className="relative">
-                  <textarea
-                    value={episode.screenplay || ""}
-                    onChange={(e) => patchEpisode({ screenplay: e.target.value })}
-                    placeholder={`[SCENE: Ruang Kerja Mewah - Malam]\n[KARAKTER: Satrio, Maya]\n\n[SHOT 1 | KAMERA: 35mm wide follow | DURASI: 3s]\nAKSI: Satrio melempar dokumen restrukturisasi ke atas meja kaca dengan tatapan dingin tanpa berkedip.\nDIALOG: "Kamu pikir aku tidak tahu siapa yang membocorkan tender ini?"\nSFX: Gebrakan map dokumen menghantam kaca meja yang berdering nyaring.\n\n[SHOT 2 | KAMERA: 85mm extreme close up | DURASI: 2s]\nAKSI: Pupil mata Maya melebar, senyum sinisnya membeku seketika.\nDIALOG: "Buktikan kalau kamu bisa, Mas Satrio."\nSFX: Detak jam dinding melambat, hening tegang.`}
-                    className="w-full h-[480px] rounded-xl bg-bg border border-text-muted/20 p-4 text-[13px] font-mono text-text-primary outline-none focus:border-accent leading-relaxed resize-y select-text"
-                  />
-                  {!episode.screenplay && (
-                    <div className="absolute inset-0 flex flex-col items-center justify-center p-6 bg-bg/90 backdrop-blur-[2px] rounded-xl border border-dashed border-text-muted/25 pointer-events-none text-center">
-                      <FileText size={32} className="text-accent/50 mb-2" />
-                      <div className="text-sm font-semibold text-text-primary">Naskah Adegan Belum Tersedia</div>
-                      <p className="text-xs text-text-muted max-w-md mt-1 mb-4 leading-relaxed">
-                        Klik <strong>Generate director blueprint</strong> di panel kiri untuk memproduksi naskah adegan berdialog lengkap secara otomatis oleh LLM Director, atau tempel naskah yang Anda miliki di sini.
-                      </p>
-                      <button
-                        type="button"
-                        onClick={generate}
-                        className="pointer-events-auto h-8 px-4 rounded-xl gold-btn-gradient text-sidebar text-xs font-semibold flex items-center gap-2 cursor-pointer"
-                      >
-                        <Wand2 size={13} />
-                        <span>Tulis naskah otomatis</span>
-                      </button>
-                    </div>
                   )}
                 </div>
+                <p className="v4-monitor__prompt">
+                  {focusedScene.visualPrompt || "Prompt belum diisi untuk shot ini."}
+                </p>
 
-                <div className="p-3 rounded-xl bg-bg border border-text-muted/20 flex items-center justify-between text-xs text-text-muted">
-                  <span><strong>Tips short drama:</strong> Strukturkan naskah dengan blok [SHOT # | KAMERA: ...] agar saat dibedah langsung otomatis terisi lensa dan durasinya.</span>
-                  <button
-                    type="button"
-                    onClick={handleDecomposeScreenplayToStoryboard}
-                    className="text-accent hover:underline font-semibold flex items-center gap-1 cursor-pointer"
-                  >
-                    <span>Konversi Otomatis ke Storyboard →</span>
-                  </button>
+                {/* Narration & Sound Cue */}
+                <div className="mx-3.5 mt-2">
+                  <span className="text-[11px] font-semibold text-[#A0A0A0] uppercase tracking-wider">
+                    Voiceover Narator &amp; SFX
+                  </span>
                 </div>
-              </div>
+                <p className="v4-monitor__prompt">
+                  {focusedScene.narration ? `"${focusedScene.narration}"` : "—"}
+                  {focusedScene.sfxCue ? ` · SFX: ${focusedScene.sfxCue}` : ""}
+                </p>
+              </>
             ) : (
-              /* SHOT DECK (STORYBOARD LIST) */
-              <div className="space-y-3">
-                <div className="flex items-center justify-between px-1">
-                  <div className="flex items-center gap-2">
-                    <Video size={14} className="text-accent" />
-                    <span className="text-xs font-semibold text-text-primary">
-                      Shot deck ({episode.scenes.length})
-                    </span>
-                  </div>
-                  <button
-                    onClick={addScene}
-                    className="h-7 px-3 rounded-lg border border-text-muted/25 text-text-primary text-xs font-medium flex items-center gap-1.5 hover:border-accent hover:text-accent transition-colors cursor-pointer"
-                  >
-                    <Plus size={12} /> <span>Tambah shot</span>
-                  </button>
-                </div>
-
-                {focusedScene && (
-                  <section className="rounded-xl border border-text-muted/20 bg-surface p-4 space-y-3">
-                    <div className="flex flex-col md:flex-row gap-4">
-                      <div className="w-28 shrink-0">
-                        <div className="relative aspect-[9/16] w-28 rounded-lg border border-text-muted/25 bg-bg overflow-hidden">
-                          <div
-                            className="absolute inset-0"
-                            style={{
-                              background:
-                                "linear-gradient(160deg, rgba(212,175,55,0.16), rgba(0,0,0,0.35) 60%)",
-                            }}
-                          />
-                          <div className="absolute top-2 left-2 font-mono text-xs px-1.5 py-0.5 rounded bg-accent text-bg">
-                            {String(episode.scenes.indexOf(focusedScene) + 1).padStart(2, "0")}
-                          </div>
-                          <div className="absolute inset-x-0 bottom-0 p-2 flex items-end justify-between font-mono text-xs text-text-secondary">
-                            <span>{project.aspectRatio}</span>
-                            <span>{focusedScene.durationSeconds} dtk</span>
-                          </div>
-                        </div>
-                      </div>
-                      <div className="min-w-0 flex-1 space-y-2">
-                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-xs text-text-muted">
-                          <span>{focusedScene.shotType}</span>
-                          <span>{focusedScene.camera || "Lensa belum diisi"}</span>
-                          <span>{focusedScene.location || "Lokasi belum diisi"}</span>
-                        </div>
-                        <p className="text-[15px] leading-relaxed text-text-primary select-text">
-                          {focusedScene.action || "Belum ada aksi adegan untuk shot ini."}
-                        </p>
-                        <p className="text-[13px] leading-relaxed text-text-secondary select-text">
-                          <span className="text-text-muted">Dialog · </span>
-                          {focusedScene.narration || "—"}
-                        </p>
-                        <p className="text-xs text-text-muted select-text">
-                          <span>SFX · </span>
-                          {focusedScene.sfxCue || "—"}
-                        </p>
-                      </div>
-                    </div>
-                  </section>
-                )}
-
-                {episode.scenes.length > 0 && (
-                  <div
-                    role="tablist"
-                    aria-label="Contact sheet shot"
-                    className="flex items-center gap-1.5 overflow-x-auto pb-0.5"
-                  >
-                    {episode.scenes.map((scene, index) => {
-                      const active = focusedScene?.id === scene.id;
-                      return (
-                        <button
-                          key={scene.id}
-                          type="button"
-                          role="tab"
-                          aria-selected={active}
-                          onClick={() => setFocusedSceneId(scene.id)}
-                          onFocus={() => setFocusedSceneId(scene.id)}
-                          title={`Shot ${index + 1} · ${scene.shotType} · ${scene.durationSeconds} dtk`}
-                          className={`shrink-0 w-14 rounded-md border px-1.5 py-1 text-left transition-colors cursor-pointer ${
-                            active
-                              ? "border-accent bg-accent/10"
-                              : "border-text-muted/20 bg-bg hover:border-text-muted/45"
-                          }`}
-                        >
-                          <span
-                            className={`block font-mono text-xs ${
-                              active ? "text-accent" : "text-text-muted"
-                            }`}
-                          >
-                            {String(index + 1).padStart(2, "0")}
-                          </span>
-                          <span className="block font-mono text-xs text-text-muted truncate">
-                            {scene.durationSeconds}s
-                          </span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
-
-                {episode.scenes.length === 0 ? (
-                  /* INSPIRING EMPTY STATE (No dead space) */
-                  <div className="rounded-xl border border-dashed border-text-muted/25 bg-surface/50 p-8 text-center space-y-4">
-                    <div className="w-12 h-12 rounded-xl bg-accent/10 border border-accent/30 flex items-center justify-center mx-auto text-accent">
-                      <Film size={24} />
-                    </div>
-                    <div>
-                      <div className="text-sm font-semibold text-text-primary">Belum Ada Shot di Episode Ini</div>
-                      <p className="text-xs text-text-muted max-w-md mx-auto mt-1 leading-relaxed">
-                        Sutradarai episode ini dengan menekan tombol <strong>Generate director blueprint</strong> di panel kiri, atau tambahkan adegan shot pertama secara manual.
-                      </p>
-                    </div>
-                    <div className="flex items-center justify-center gap-3 pt-2">
-                      <button
-                        onClick={generate}
-                        disabled={generating}
-                        className="h-8 px-4 rounded-xl gold-btn-gradient text-sidebar text-xs font-semibold flex items-center gap-2 cursor-pointer"
-                      >
-                        <Wand2 size={13} />
-                        <span>Generate blueprint otomatis</span>
-                      </button>
-                      <button
-                        onClick={addScene}
-                        className="h-8 px-4 rounded-xl border border-text-muted/25 text-text-primary text-xs font-medium hover:border-accent hover:text-accent transition-all cursor-pointer"
-                      >
-                        + Tambah shot Manual
-                      </button>
-                    </div>
-                  </div>
-                ) : (
-                  /* SHOT CARDS LIST (With Drag & Drop Reordering) */
-                  <>
-                  {episode.scenes.map((scene, index) => (
-                    <div
-                      key={scene.id}
-                      onDragOver={(e) => handleDragOver(e, index)}
-                      onDragLeave={() => {
-                        if (dragOverSceneIndex === index) setDragOverSceneIndex(null);
-                      }}
-                      onDrop={(e) => handleDrop(e, index)}
-                      className={`rounded-xl border p-4 space-y-3 transition-all shadow-sm ${
-                        draggedSceneIndex === index
-                          ? "opacity-30 border-dashed border-accent bg-surface"
-                          : dragOverSceneIndex === index
-                          ? "border-accent ring-2 ring-accent/40 bg-surface-3"
-                          : index % 2 === 0
-                          ? "bg-surface border-text-muted/20 hover:border-text-muted/45"
-                          : "bg-surface-2 border-text-muted/25 hover:border-text-muted/45"
-                      }`}
-                    >
-                      {/* Shot Header Meta */}
-                      <div className="space-y-2 border-b border-text-muted/20 pb-2.5">
-                        <div className="flex items-center justify-between gap-2">
-                          <div className="flex items-center gap-2">
-                            {/* Drag Handle */}
-                            <div
-                              draggable
-                              onDragStart={(e) => handleDragStart(e, index)}
-                              onDragEnd={handleDragEnd}
-                              className="p-1 -ml-1 text-text-muted hover:text-accent cursor-grab active:cursor-grabbing transition-colors rounded hover:bg-accent/10"
-                              title="Tahan dan geser (drag & drop) untuk mengatur susunan urutan shot"
-                            >
-                              <GripVertical size={16} />
-                            </div>
-                            <span className="w-6 h-6 rounded-lg bg-accent text-bg text-xs font-semibold flex items-center justify-center shrink-0">
-                              {index + 1}
-                            </span>
-                            <select
-                              value={scene.shotType}
-                              onChange={(event) =>
-                                patchScene(scene.id, { shotType: event.target.value as DirectorShotType })
-                              }
-                              className="h-7 rounded-lg bg-bg border border-text-muted/25 px-2 text-xs font-semibold text-accent outline-none cursor-pointer"
-                            >
-                              {SHOT_TYPES.map((type) => (
-                                <option key={type} value={type} className="bg-surface text-text-primary">
-                                  {type}
-                                </option>
-                              ))}
-                            </select>
-                            <input
-                              value={scene.camera}
-                              onChange={(event) => patchScene(scene.id, { camera: event.target.value })}
-                              placeholder="Lensa & Gerak Kamera"
-                              className="h-7 w-40 rounded-lg bg-bg border border-text-muted/25 px-2.5 text-xs text-text-primary outline-none focus:border-accent"
-                            />
-                            <input
-                              value={scene.location}
-                              onChange={(event) => patchScene(scene.id, { location: event.target.value })}
-                              placeholder="Lokasi"
-                              className="h-7 w-28 rounded-lg bg-bg border border-text-muted/25 px-2.5 text-xs text-text-primary outline-none focus:border-accent"
-                            />
-                          </div>
-                          <div className="flex items-center gap-1.5">
-                            <button
-                              onClick={() => duplicateScene(index)}
-                              className="h-7 px-2 rounded-lg bg-bg border border-text-muted/25 text-text-muted hover:text-accent hover:border-accent flex items-center gap-1 text-xs transition-all cursor-pointer"
-                              title="Duplikasi shot ini"
-                            >
-                              <Copy size={12} />
-                              <span className="hidden sm:inline">Duplikat</span>
-                            </button>
-                            <div className="flex items-center gap-1 bg-bg border border-text-muted/25 rounded-lg px-2 h-7">
-                              <input
-                                type="number"
-                                min={1}
-                                max={30}
-                                value={scene.durationSeconds}
-                                onChange={(event) =>
-                                  patchScene(scene.id, { durationSeconds: Number(event.target.value) || 1 })
-                                }
-                                className="w-7 bg-transparent text-xs text-text-primary outline-none text-center font-semibold"
-                              />
-                              <span className="text-xs text-text-muted">dtk</span>
-                            </div>
-                            <button
-                              onClick={() => removeScene(scene.id)}
-                              className="w-7 h-7 rounded-lg text-text-muted hover:text-danger hover:bg-danger/10 flex items-center justify-center transition-all cursor-pointer"
-                              aria-label="Hapus shot ini"
-                              title="Hapus shot ini"
-                            >
-                              <Trash2 size={13} />
-                            </button>
-                          </div>
-                        </div>
-
-                        {/* 1-Click Lens Presets (Awesome Short Drama Stage 3) */}
-                        <div className="flex flex-wrap items-center gap-1 pt-1 border-t border-text-muted/15">
-                          <span className="text-xs text-text-muted font-semibold mr-1">Lensa:</span>
-                          {CAMERA_PRESETS.map((p) => (
-                            <button
-                              key={p.label}
-                              type="button"
-                              onClick={() => patchScene(scene.id, { camera: p.val })}
-                              className={`px-1.5 py-0.5 rounded text-xs border transition-all cursor-pointer ${
-                                scene.camera === p.val
-                                  ? "bg-accent/20 border-accent text-accent font-semibold"
-                                  : "bg-bg border-text-muted/25 text-text-muted hover:text-text-primary hover:border-text-muted/45"
-                              }`}
-                              title={`Terapkan setelan kamera: ${p.val}`}
-                            >
-                              {p.label}
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-
-                      {/* Shot Content Fields */}
-                      <div className="space-y-2">
-                        <div>
-                          <div className="flex items-center justify-between mb-1">
-                            <label className="text-xs text-text-muted font-semibold block">
-                              Aksi adegan
-                            </label>
-                            <button
-                              type="button"
-                              onClick={async () => {
-                                try {
-                                  const text = await navigator.clipboard.readText();
-                                  if (text) patchScene(scene.id, { action: text });
-                                } catch {}
-                              }}
-                              className="text-xs text-text-muted hover:text-accent flex items-center gap-1 transition-colors cursor-pointer"
-                              title="Tempel teks aksi dari clipboard"
-                            >
-                              <ClipboardPaste size={10} /> Tempel
-                            </button>
-                          </div>
-                          <textarea
-                            value={scene.action}
-                            onChange={(event) => patchScene(scene.id, { action: event.target.value })}
-                            placeholder="Deskripsi aksi karakter: titik awal gerakan → konfrontasi → titik henti..."
-                            className="w-full h-14 resize-none rounded-xl bg-bg border border-text-muted/20 p-2.5 text-[13px] text-text-primary outline-none focus:border-accent/70 leading-relaxed select-text"
-                          />
-                        </div>
-
-                        {/* Dialogue, SFX, and BGM Controls (Stage 5 Edit & Sound) */}
-                        <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
-                          <div>
-                            <div className="flex items-center justify-between mb-1">
-                              <label className="text-xs text-text-muted font-semibold flex items-center gap-1">
-                                <Mic size={11} className="text-accent" /> Voiceover / dialog TTS
-                              </label>
-                              <button
-                                type="button"
-                                onClick={async () => {
-                                  try {
-                                    const text = await navigator.clipboard.readText();
-                                    if (text) patchScene(scene.id, { narration: text });
-                                  } catch {}
-                                }}
-                                className="text-xs text-text-muted hover:text-accent flex items-center gap-1 transition-colors cursor-pointer"
-                                title="Tempel dialog dari clipboard"
-                              >
-                                <ClipboardPaste size={10} /> Tempel
-                              </button>
-                            </div>
-                            <input
-                              value={scene.narration}
-                              onChange={(event) => patchScene(scene.id, { narration: event.target.value })}
-                              placeholder="Kalimat yang diucapkan karakter..."
-                              className="w-full h-8 rounded-lg bg-bg border border-text-muted/20 px-2.5 text-xs text-text-primary outline-none focus:border-accent/70 select-text"
-                            />
-                          </div>
-                          <div>
-                            <label className="text-xs text-text-muted font-semibold flex items-center gap-1 mb-1">
-                              <Volume2 size={11} className="text-accent" /> SFX cue
-                            </label>
-                            <input
-                              value={scene.sfxCue || ""}
-                              onChange={(event) => patchScene(scene.id, { sfxCue: event.target.value })}
-                              placeholder="misal: Gebrakan meja, tamparan map, hening mendadak..."
-                              className="w-full h-8 rounded-lg bg-bg border border-text-muted/20 px-2.5 text-xs text-text-primary outline-none focus:border-accent/70 select-text"
-                            />
-                          </div>
-                          <div>
-                            <label className="text-xs text-text-muted font-semibold flex items-center gap-1 mb-1">
-                              <Layers size={11} className="text-warning" /> BGM mood & ducking
-                            </label>
-                            <input
-                              value={scene.bgmCue || ""}
-                              onChange={(event) => patchScene(scene.id, { bgmCue: event.target.value })}
-                              placeholder="misal: Piano melankolis pelan, transisi bass tegang..."
-                              className="w-full h-8 rounded-lg bg-bg border border-text-muted/20 px-2.5 text-xs text-text-primary outline-none focus:border-accent/70 select-text"
-                            />
-                          </div>
-                        </div>
-
-                        {/* Video Prompt with 1-Click Polish (Stage 4) */}
-                        <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
-                          <div className="md:col-span-2">
-                            <div className="flex items-center justify-between mb-1">
-                              <label className="text-xs text-text-muted font-semibold flex items-center gap-1">
-                                <Sparkles size={11} className="text-accent" /> AI video prompt
-                              </label>
-                              <button
-                                type="button"
-                                onClick={() => handlePolishShotPrompt(scene.id)}
-                                className="text-xs px-2 py-0.5 rounded bg-accent/15 border border-accent/40 text-accent hover:bg-accent/25 flex items-center gap-1 font-semibold transition-all cursor-pointer shadow-sm"
-                                title="Poles prompt shot ini dengan Character Bible, anchor visual, dan framing sinematik 9:16 vertikal (Stage 4)"
-                              >
-                                <Sparkles size={10} />
-                                <span>Poles prompt</span>
-                              </button>
-                            </div>
-                            <input
-                              value={scene.visualPrompt}
-                              onChange={(event) => patchScene(scene.id, { visualPrompt: event.target.value })}
-                              placeholder="Prompt sinematik untuk model video: subjek, lensa, pencahayaan, arah pandang..."
-                              className="w-full h-8 rounded-lg bg-bg border border-text-muted/20 px-2.5 text-xs text-text-primary outline-none focus:border-accent/70 font-mono text-xs"
-                            />
-                          </div>
-                          <div>
-                            <label className="text-xs text-text-muted font-semibold flex items-center gap-1 mb-1">
-                              <Users size={11} className="text-accent" /> Karakter terlibat ({scene.characters.length})
-                            </label>
-                            <div className="flex flex-wrap items-center gap-1 min-h-[32px] p-1 rounded-lg bg-bg border border-text-muted/20">
-                              {scene.characters.map((charName) => (
-                                <span
-                                  key={charName}
-                                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-accent/15 border border-accent/40 text-accent text-xs font-semibold"
-                                >
-                                  {charName}
-                                  <button
-                                    type="button"
-                                    onClick={() => toggleCharacterInScene(scene.id, charName)}
-                                    className="hover:text-danger cursor-pointer text-text-muted"
-                                    aria-label={`Hapus ${charName} dari shot ini`}
-                                    title={`Hapus ${charName} dari shot ini`}
-                                  >
-                                    <X size={10} />
-                                  </button>
-                                </span>
-                              ))}
-                              {characterBible
-                                .filter(
-                                  ({ character }) =>
-                                    !scene.characters.some((name) => isSameCharacterName(name, character.name))
-                                )
-                                .slice(0, 3)
-                                .map(({ character }) => (
-                                  <button
-                                    key={character.id || character.name}
-                                    type="button"
-                                    onClick={() => toggleCharacterInScene(scene.id, character.name)}
-                                    className="text-xs text-text-muted hover:text-accent px-1.5 py-0.5 rounded border border-dashed border-text-muted/25 hover:border-accent/50 transition-colors cursor-pointer"
-                                    title={`Tambahkan ${character.name} ke shot ini`}
-                                  >
-                                    + {character.name}
-                                  </button>
-                                ))}
-                            </div>
-                          </div>
-                        </div>
-                      </div>
-                    </div>
-                  ))}
-                  </>
-                )}
+              <div className="p-4 text-center text-xs text-[#6E7380]">
+                Belum ada shot yang dipilih.
               </div>
             )}
-          </div>
-        ) : (
-          <div className="h-full flex items-center justify-center text-xs text-text-muted">
-            Belum ada episode yang dipilih.
-          </div>
-        )}
-      </main>
 
-      {/* =========================================================================
-          ZONE 3: RIGHT PANEL — AI DIRECTOR INSPECTOR, ENGINE & PRODUCTION HANDOFF
-      ========================================================================= */}
-      {inspectorOpen && (
-      <aside className="min-h-0 flex flex-col overflow-y-auto border-l border-text-muted/20 bg-bg-2">
-        {/* Header & Status */}
-        <div className="p-3.5 border-b border-text-muted/20 bg-bg-2 flex items-center justify-between shrink-0">
-          <div className="flex items-center gap-2 text-xs text-accent font-semibold">
-            <Sparkles size={14} /> AI Director Studio
-          </div>
-          {data.lastGeneration?.engine === "browser-session" ? (
-            <span className="text-xs px-2 py-0.5 rounded-full bg-success/10 border border-success/30 text-success font-medium flex items-center gap-1">
-              <Check size={10} /> Sesi Web
-            </span>
-          ) : data.lastGeneration?.sessionError ? (
-            <span className="text-xs px-2 py-0.5 rounded-full bg-warning/10 border border-warning/30 text-warning font-medium">
-              Local rules
-            </span>
-          ) : currentAccountId === "local" ? (
-            <span className="text-xs px-2 py-0.5 rounded-full bg-accent/10 border border-accent/30 text-accent font-medium">
-              Offline rules
-            </span>
-          ) : (
-            <span className="text-xs px-2 py-0.5 rounded-full bg-surface-2 border border-text-muted/30 text-text-secondary font-medium">
-              Browser Ready
-            </span>
-          )}
-        </div>
-
-        {/* MESIN AI & AKUN SELECTOR */}
-        <div className="p-3.5 border-b border-text-muted/20 space-y-2.5 shrink-0">
-          <div>
-            <label className="text-xs text-text-muted font-semibold block mb-1">
-              Akun / mesin LLM
-            </label>
-            <select
-              value={currentAccountId}
-              onChange={(e) => {
-                const id = e.target.value;
-                setCurrentAccountId(id);
-                if (id === "local") {
-                  setUseSession(false);
-                } else {
-                  setUseSession(true);
-                }
-              }}
-              className="w-full h-8 rounded-xl bg-bg border border-text-muted/25 px-2.5 text-xs text-text-primary outline-none focus:border-accent cursor-pointer"
-            >
-              {llmAccounts.length > 0 ? (
-                llmAccounts.map((acc) => {
-                  const grp = groups.find((g) => g.id === acc.groupId);
-                  const prefix = grp?.name ? `${grp.name} · ` : "";
-                  return (
-                    <option key={acc.id} value={acc.id} className="bg-surface text-text-primary">
-                      Sesi LLM: {prefix}{acc.name}
-                    </option>
-                  );
-                })
-              ) : (
-                <option disabled value="" className="bg-surface text-text-muted">
-                  (Tidak ada akun LLM terdeteksi)
-                </option>
+            {/* Production Actions Hub (Bottom of Inspector) */}
+            <div className="v4-inspector-actions">
+              {notice && (
+                <div className="v4-notice mb-1 text-[11px] p-2">
+                  {notice}
+                </div>
               )}
-              <option value="local" className="bg-surface text-accent">
-                Local agent (Offline / Aturan Deterministik)
-              </option>
-            </select>
-          </div>
 
-          {currentAccountId !== "local" && activeLlmAccount && (
-            <div className="space-y-1">
-              <div className="flex items-center justify-between text-xs bg-bg border border-text-muted/20 px-2.5 py-1.5 rounded-xl">
-                <span className="text-text-muted truncate">
-                  {activeLlmGroup?.name ? `${activeLlmGroup.name} · ` : ""}{activeLlmAccount.name}
-                </span>
-                <div className="flex items-center gap-2 shrink-0 ml-2">
-                  <button
-                    type="button"
-                    onClick={handleCopyPrompt}
-                    className="text-text-muted hover:text-accent text-xs font-medium cursor-pointer"
-                    title="Salin prompt sutradara lengkap untuk ditempel manual di chat web"
-                  >
-                    Salin Prompt
-                  </button>
-                  {onOpenAccountTab && (
-                    <button
-                      onClick={() => onOpenAccountTab(activeLlmAccount.id)}
-                      className="text-accent hover:underline text-xs font-medium cursor-pointer"
-                      title="Buka tab web profil untuk cek status login atau chat langsung"
-                    >
-                      Buka Tab Web ↗
-                    </button>
-                  )}
+              {/* Action 1: Handoff to Flow Canvas */}
+              <button
+                type="button"
+                onClick={() => sendToStudio(false, "canvas")}
+                className="w-full h-8 rounded-lg border border-[#2D3139] bg-[#292D32] text-xs font-semibold text-[#F1F1F1] hover:border-[#D9AA37] hover:text-[#D9AA37] flex items-center justify-center gap-2 transition-all cursor-pointer"
+                title="Buka episode ini langsung di Flow Canvas"
+              >
+                <Layers size={13} className="text-[#D9AA37]" />
+                <span>Buka di Flow Canvas</span>
+              </button>
+
+              {/* Action 2: 1-Click Auto-Pilot Render */}
+              <button
+                type="button"
+                onClick={() => sendToStudio(true, "editor")}
+                className="v4-autopilot"
+                title="Handoff langsung ke Auto-Pilot Video Render"
+              >
+                <ArrowRight size={14} />
+                <span>1-Click Auto-Pilot Render</span>
+              </button>
+            </div>
+          </aside>
+        )}
+
+        {/* =======================================================================
+            AREA E: CONTEXTUAL AI ASSISTANT & CONFIGURATION DRAWER
+        ======================================================================= */}
+        {aiAssistantOpen && (
+          <>
+            {/* Backdrop */}
+            <div
+              className="fixed inset-0 bg-black/40 z-40 backdrop-blur-[2px]"
+              onClick={() => setAiAssistantOpen(false)}
+            />
+
+            {/* Slide-over Drawer */}
+            <div className="v4-ai-drawer">
+              {/* Header */}
+              <div className="p-4 border-b border-[#2D3139] flex items-center justify-between bg-[#202127]">
+                <div className="flex items-center gap-2">
+                  <div className="w-7 h-7 rounded-lg bg-[#D9AA37]/15 border border-[#D9AA37]/40 flex items-center justify-center text-[#D9AA37]">
+                    <Sparkles size={14} />
+                  </div>
+                  <div>
+                    <h3 className="text-sm font-semibold text-[#F1F1F1]">AI Director Studio</h3>
+                    <p className="text-[11px] text-[#A0A0A0] flex items-center gap-1.5">
+                      <span className={`w-1.5 h-1.5 rounded-full ${sessionReady ? "bg-[#4ADE80]" : "bg-[#F59E0B]"}`} />
+                      <span>{sessionReady ? "Sesi Web Siap" : "Offline / Local Rules"}</span>
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setAiAssistantOpen(false)}
+                  className="w-7 h-7 rounded-lg text-[#A0A0A0] hover:text-[#F1F1F1] hover:bg-[#292D32] flex items-center justify-center cursor-pointer transition-colors"
+                >
+                  <X size={15} />
+                </button>
+              </div>
+
+              {/* Drawer Content: Saran & Asisten + Konfigurasi Mesin dalam satu halaman */}
+              <div className="p-4 flex-1 overflow-y-auto space-y-4">
+                    {/* Contextual Suggestion Card for Active Stage */}
+                    <div className="p-3.5 rounded-xl bg-[#202127] border border-[#2D3139] space-y-2">
+                      <div className="text-xs font-semibold text-[#D9AA37] flex items-center gap-1.5">
+                        <Wand2 size={13} />
+                        <span>Saran Tahap {stageLabel(stage)}</span>
+                      </div>
+                      <p className="text-xs text-[#A0A0A0] leading-relaxed">
+                        {stage === "develop"
+                          ? "Kembangkan premis cerita menjadi naskah utuh. Gunakan tombol 'Generate Director Blueprint' untuk membuat naskah adegan berdialog dan membedah 6 shot secara otomatis."
+                          : stage === "write"
+                          ? "Periksa dialog dan subteks dramaturgi. Setelah naskah siap, klik 'Bedah Menjadi Shot Deck' untuk otomatis mengonversi naskah menjadi shot kamera storyboard."
+                          : stage === "storyboard"
+                          ? "Pastikan komposisi lensa bervariasi (Wide follow → Shallow close-up) untuk menjaga tempo emosional short drama vertikal."
+                          : stage === "prompts"
+                          ? "Poles prompt tiap shot agar visual anchor wajah tokoh Satrio / Maya konsisten dan framing 9:16 vertikal tajam tanpa teks."
+                          : "Pastikan durasi total episode mendekati target (±15%). Cek hook 3 detik pertama agar penonton tidak scrolling."}
+                      </p>
+                    </div>
+
+                    {/* Quick Trigger: Generate Blueprint */}
+                    <div className="space-y-2">
+                      <button
+                        type="button"
+                        onClick={() => void generateBlueprint()}
+                        disabled={generating}
+                        className="w-full h-9 rounded-lg bg-gradient-to-r from-[#D9AA37] to-[#ECC359] text-[#141519] text-xs font-bold flex items-center justify-center gap-2 cursor-pointer shadow-[0_2px_12px_rgba(217,170,55,0.25)] hover:brightness-110 disabled:opacity-50"
+                      >
+                        {generating ? <Loader2 size={14} className="animate-spin" /> : <Wand2 size={14} />}
+                        <span>{generating ? "Menganalisis & Menyusun..." : "Generate Director Blueprint"}</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={handleCopyPrompt}
+                        className="w-full h-8 rounded-lg border border-[#2D3139] bg-[#202127] text-xs text-[#A0A0A0] hover:text-[#D9AA37] hover:border-[#D9AA37] flex items-center justify-center gap-1.5 cursor-pointer transition-all"
+                      >
+                        <ClipboardPaste size={12} />
+                        <span>Salin Prompt Sutradara Lengkap</span>
+                      </button>
+
+                      {onOpenAccountTab && activeLlmAccount && (
+                        <button
+                          type="button"
+                          onClick={() => onOpenAccountTab(activeLlmAccount.id)}
+                          className="w-full h-8 rounded-lg border border-[#2D3139] bg-[#202127] text-xs text-[#D9AA37] hover:bg-[#D9AA37]/10 flex items-center justify-center gap-1.5 cursor-pointer transition-all"
+                        >
+                          <span>Buka Tab Web Chat Profil ({activeLlmAccount.name})</span>
+                          <ExternalLink size={11} />
+                        </button>
+                      )}
+                    </div>
+
+                    {/* Execution Error Banner if any */}
+                    {data.lastGeneration?.sessionError && (
+                      <div className="p-3 rounded-lg bg-[#292D32] border border-[#F59E0B]/40 text-xs text-[#F59E0B] space-y-1">
+                        <div className="font-semibold flex items-center gap-1">
+                          <span>Catatan Sesi Otomatis:</span>
+                        </div>
+                        <p className="text-[11px] leading-relaxed text-[#A0A0A0]">
+                          Sesi browser ke {activeLlmAccount?.name || "LLM"} dialihkan ke Local Rules Agent ({data.lastGeneration.sessionError}). Blueprint tetap berhasil disusun.
+                        </p>
+                      </div>
+                    )}
+                {/* Konfigurasi Mesin */}
+                <div className="border-t border-[#2D3139] pt-4">
+                    <div className="space-y-3">
+                      <div>
+                        <label className="text-xs font-semibold text-[#F1F1F1] block mb-1.5 flex items-center gap-1.5">
+                          <Globe size={13} className="text-[#D9AA37]" />
+                          <span>Akun / Mesin LLM</span>
+                        </label>
+                        <select
+                          value={currentAccountId}
+                          onChange={(e) => {
+                            const id = e.target.value;
+                            setCurrentAccountId(id);
+                            if (id === "local") setUseSession(false);
+                            else setUseSession(true);
+                          }}
+                          className="v4-input w-full cursor-pointer text-xs"
+                        >
+                          {llmAccounts.length > 0 ? (
+                            llmAccounts.map((acc) => {
+                              const grp = groups.find((g) => g.id === acc.groupId);
+                              const prefix = grp?.name ? `${grp.name} · ` : "";
+                              return (
+                                <option key={acc.id} value={acc.id} className="bg-[#202127] text-[#F1F1F1]">
+                                  Sesi LLM: {prefix}{acc.name}
+                                </option>
+                              );
+                            })
+                          ) : (
+                            <option disabled value="" className="bg-[#202127] text-[#6E7380]">
+                              (Tidak ada akun LLM terdeteksi)
+                            </option>
+                          )}
+                          <option value="local" className="bg-[#202127] text-[#D9AA37]">
+                            Local Agent (Offline / Aturan Deterministik)
+                          </option>
+                        </select>
+                      </div>
+
+                      <label className="flex items-start gap-2 p-3 rounded-lg bg-[#202127] border border-[#2D3139] cursor-pointer text-xs text-[#A0A0A0] hover:text-[#F1F1F1]">
+                        <input
+                          type="checkbox"
+                          checked={useSession}
+                          onChange={(event) => setUseSession(event.target.checked)}
+                          disabled={currentAccountId === "local"}
+                          className="mt-0.5 accent-[#D9AA37]"
+                        />
+                        <span>
+                          Gunakan sesi web browser tersimpan (tanpa API key). Fallback ke rule lokal jika sesi web belum siap.
+                        </span>
+                      </label>
+
+                      {activeLlmAccount && (
+                        <div className="p-3 rounded-lg bg-[#202127] border border-[#2D3139] text-xs text-[#A0A0A0] space-y-1">
+                          <div className="text-[11px] text-[#6E7380] uppercase tracking-wider font-semibold">
+                            Info Profil Aktif
+                          </div>
+                          <div className="font-semibold text-[#F1F1F1]">
+                            {activeLlmGroup?.name ? `${activeLlmGroup.name} · ` : ""}{activeLlmAccount.name}
+                          </div>
+                          <div className="text-[11px] text-[#6E7380]">
+                            Isolated Session ID: persist:{activeLlmAccount.profileId}
+                          </div>
+                        </div>
+                      )}
+                    </div>
                 </div>
               </div>
             </div>
-          )}
-
-          {/* Explanation Banner if Fallback Occurred */}
-          {data.lastGeneration?.sessionError && (
-            <div className="rounded-xl bg-warning/10 border border-warning/25 p-2.5 space-y-1.5 text-xs text-warning/90 leading-relaxed">
-              <div className="font-semibold flex items-center gap-1.5 text-warning">
-                <span>Catatan eksekusi otomatis:</span>
-              </div>
-              <p>
-                Sesi browser headless ke <strong>{activeLlmAccount?.name || "LLM"}</strong> tidak dapat menyelesaikan proses ({data.lastGeneration.sessionError}).
-              </p>
-              <p className="text-warning/70">
-                AI Director dialihkan ke <strong>Local Rules Agent</strong> agar blueprint tetap selesai.
-              </p>
-              <div className="pt-1 flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={handleCopyPrompt}
-                  className="h-7 px-2 rounded bg-warning/20 hover:bg-warning/30 text-warning font-medium transition-colors cursor-pointer"
-                >
-                  Salin Prompt untuk Web Chat
-                </button>
-              </div>
-            </div>
-          )}
-
-          <label className="flex items-start gap-2 text-xs text-text-muted cursor-pointer leading-relaxed">
-            <input
-              type="checkbox"
-              checked={useSession}
-              onChange={(event) => setUseSession(event.target.checked)}
-              disabled={currentAccountId === "local"}
-              className="mt-0.5 accent-accent"
-            />
-            <span>Gunakan sesi web browser tersimpan (tanpa API Key). Fallback ke rule lokal jika sesi web belum siap.</span>
-          </label>
-        </div>
-
-        {/* STORY BRIEF (KONSEP / NASKAH UTAMA) */}
-        <div className="p-3.5 border-b border-text-muted/20 space-y-2.5 shrink-0">
-          <div className="flex items-center justify-between">
-            <span className="text-xs text-accent font-semibold flex items-center gap-1.5">
-              <Clapperboard size={12} /> Director story brief
-            </span>
-            <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                onClick={async () => {
-                  try {
-                    const text = await navigator.clipboard.readText();
-                    if (text && text.trim()) {
-                      patchData({ concept: text });
-                      setNotice(`✓ Naskah berhasil ditempel dari clipboard (${text.length} karakter).`);
-                    } else {
-                      setNotice("Clipboard kosong. Salin teks terlebih dahulu.");
-                    }
-                  } catch {
-                    setNotice("Gunakan kombinasi keyboard Ctrl+V untuk menempel.");
-                  }
-                }}
-                className="h-7 px-1.5 rounded bg-bg border border-text-muted/25 text-xs text-text-muted hover:text-accent hover:border-accent flex items-center gap-1 transition-all cursor-pointer"
-                title="Tempel naskah langsung dari clipboard"
-              >
-                <ClipboardPaste size={10} /> <span>Tempel</span>
-              </button>
-              <input
-                type="file"
-                ref={fileInputRef}
-                onChange={handleImportFile}
-                accept=".txt,.md,.json"
-                className="hidden"
-              />
-              <button
-                type="button"
-                onClick={() => fileInputRef.current?.click()}
-                className="h-7 px-1.5 rounded bg-bg border border-text-muted/25 text-xs text-text-muted hover:text-accent hover:border-accent flex items-center gap-1 transition-all cursor-pointer"
-                title="Impor file naskah (.txt / .md)"
-              >
-                <Upload size={10} /> <span>Impor</span>
-              </button>
-            </div>
-          </div>
-
-          <textarea
-            value={data.concept}
-            onChange={(event) => patchData({ concept: event.target.value })}
-            placeholder="Tuliskan naskah novel, sinopsis, atau tempel cerita di sini... AI Director akan mendeteksi genre, tone, karakter, naskah adegan, dan membedah shot."
-            className="w-full h-28 resize-none rounded-xl bg-bg border border-text-muted/25 p-2.5 text-xs text-text-primary placeholder:text-text-muted/60 focus:border-accent outline-none leading-relaxed transition-all"
-          />
-
-          {/* PARAMETER SINEMATIK AI */}
-          <div className="grid grid-cols-2 gap-2">
-            <div>
-              <label className="text-xs text-text-muted font-semibold block mb-1">
-                Genre
-              </label>
-              <input
-                value={data.genre}
-                onChange={(event) => patchData({ genre: event.target.value })}
-                placeholder="Dideteksi AI"
-                className="w-full h-7 rounded-lg bg-bg border border-text-muted/25 px-2 text-xs text-text-primary outline-none focus:border-accent"
-              />
-            </div>
-            <div>
-              <label className="text-xs text-text-muted font-semibold block mb-1">
-                Target durasi
-              </label>
-              <div className="flex items-center gap-1">
-                <input
-                  type="number"
-                  min={15}
-                  max={600}
-                  value={data.targetEpisodeSeconds}
-                  onChange={(event) => patchData({ targetEpisodeSeconds: Number(event.target.value) || 60 })}
-                  className="w-full h-7 rounded-lg bg-bg border border-text-muted/25 px-2 text-xs text-text-primary outline-none focus:border-accent text-center"
-                />
-                <span className="text-xs text-text-muted">dtk</span>
-              </div>
-            </div>
-            <div className="col-span-2">
-              <label className="text-xs text-text-muted font-semibold block mb-1">
-                Tone & ritme emosi
-              </label>
-              <input
-                value={data.tone}
-                onChange={(event) => patchData({ tone: event.target.value })}
-                placeholder="misal: Tegang, dramatis, emosional"
-                className="w-full h-7 rounded-lg bg-bg border border-text-muted/25 px-2 text-xs text-text-primary outline-none focus:border-accent"
-              />
-            </div>
-            <div className="col-span-2">
-              <label className="text-xs text-text-muted font-semibold block mb-1">
-                Gaya sinematik visual
-              </label>
-              <input
-                value={data.visualStyle}
-                onChange={(event) => patchData({ visualStyle: event.target.value })}
-                placeholder="misal: Sinematik realistis 9:16, kontras hangat, gerak dinamis"
-                className="w-full h-7 rounded-lg bg-bg border border-text-muted/25 px-2 text-xs text-text-primary outline-none focus:border-accent"
-              />
-            </div>
-          </div>
-
-          <button
-            onClick={generate}
-            disabled={generating}
-            className="w-full h-9 rounded-xl gold-btn-gradient text-sidebar text-xs font-semibold flex items-center justify-center gap-2 disabled:opacity-50 transition-all cursor-pointer"
-          >
-            {generating ? <Loader2 size={14} className="animate-spin" /> : <Wand2 size={14} />}
-            <span>{generating ? "Menganalisis Naskah & Merancang Shot..." : "Generate director blueprint"}</span>
-          </button>
-
-          {notice && (
-            <div className="text-xs leading-relaxed rounded-lg border border-accent/30 bg-accent/10 p-2 text-accent">
-              {notice}
-            </div>
-          )}
-        </div>
-
-        {/* PRODUCTION HANDOFF ACTION CENTER */}
-        <div className="mt-auto p-3.5 border-t border-text-muted/20 space-y-2 shrink-0 bg-bg-2">
-          <div className="flex items-center justify-between text-xs pb-1">
-            <span className="text-text-muted text-xs">Episode Aktif:</span>
-            <span className="text-accent font-semibold font-mono text-xs">
-              {episode ? `${episode.scenes.length} Shot · ${sumEpisodeDuration(episode)}s` : "0s"}
-            </span>
-          </div>
-
-          {/* Action 1: Kirim ke Flow Canvas */}
-          <button
-            onClick={() => sendToStudio(false, "canvas")}
-            className="w-full h-8 rounded-xl border border-accent/60 text-xs font-semibold text-accent hover:bg-accent/10 flex items-center justify-center gap-2 transition-all cursor-pointer"
-          >
-            <Layers size={13} />
-            <span>Buka di Flow Canvas</span>
-          </button>
-
-          {/* Action 2: 1-Click Auto-Pilot Master Render */}
-          <button
-            onClick={() => sendToStudio(true, "editor")}
-            className="w-full h-10 rounded-xl gold-btn-gradient text-sidebar text-[13px] font-semibold flex items-center justify-center gap-2 shadow-gold-glow cursor-pointer transition-all"
-          >
-            <ArrowRight size={14} />
-            <span>1-Click Auto-Pilot Render</span>
-          </button>
-
-          <div className="text-xs text-text-muted flex items-center justify-center gap-1.5 pt-1.5 border-t border-text-muted/20">
-            <ShieldCheck size={12} className="text-success" />
-            <span className="font-mono">
-              {project.aspectRatio}
-              {episode ? ` · ${episode.scenes.length} shot · ${sumEpisodeDuration(episode)} dtk` : " · belum ada episode"}
-            </span>
-          </div>
-        </div>
-      </aside>
-      )}
+          </>
+        )}
       </div>
 
-      {/* CHARACTER PROFILE EDITOR MODAL */}
+      {/* =========================================================================
+          CHARACTER PROFILE EDITOR MODAL
+      ========================================================================= */}
       {(editingCharacter || isCreatingCharacter) && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm">
-          <div className="w-full max-w-lg rounded-xl border border-accent/50 bg-surface shadow-2xl p-5 space-y-4 text-text-primary animate-in fade-in zoom-in-95 duration-150">
-            <div className="flex items-center justify-between border-b border-text-muted/20 pb-3">
+          <div className="w-full max-w-lg rounded-xl border border-[#D9AA37]/50 bg-[#202127] shadow-2xl p-5 space-y-4 text-[#F1F1F1]">
+            <div className="flex items-center justify-between border-b border-[#2D3139] pb-3">
               <div className="flex items-center gap-2">
-                <span className="w-8 h-8 rounded-xl bg-accent/20 border border-accent/40 text-accent font-semibold flex items-center justify-center text-sm">
+                <span className="w-8 h-8 rounded-xl bg-[#D9AA37]/20 border border-[#D9AA37]/40 text-[#D9AA37] font-semibold flex items-center justify-center text-sm">
                   {characterForm.name?.charAt(0)?.toUpperCase() || "T"}
                 </span>
                 <div>
-                  <h3 className="text-sm font-semibold text-text-primary">
+                  <h3 className="text-sm font-semibold text-[#F1F1F1]">
                     {isCreatingCharacter ? "Tambah Tokoh Baru" : `Edit Profil: ${characterForm.name || "Karakter"}`}
                   </h3>
-                  <p className="text-xs text-text-muted">
+                  <p className="text-xs text-[#A0A0A0]">
                     Kunci konsistensi identitas fisik dan wajah untuk AI Video Generator
                   </p>
                 </div>
@@ -2127,8 +2919,8 @@ FORMAT JSON YANG DIHARAPKAN:
                   setIsCreatingCharacter(false);
                   setCharacterForm({});
                 }}
-                className="w-7 h-7 rounded-lg text-text-muted hover:text-text-primary hover:bg-surface-3 flex items-center justify-center cursor-pointer"
-                aria-label="Tutup editor karakter"
+                className="w-7 h-7 rounded-lg text-[#A0A0A0] hover:text-[#F1F1F1] hover:bg-[#292D32] flex items-center justify-center cursor-pointer transition-colors"
+                title="Tutup editor karakter"
               >
                 <X size={15} />
               </button>
@@ -2137,24 +2929,24 @@ FORMAT JSON YANG DIHARAPKAN:
             <div className="space-y-3 max-h-[65vh] overflow-y-auto pr-1">
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="text-xs text-text-muted font-semibold block mb-1">
+                  <label className="text-xs text-[#A0A0A0] font-medium block mb-1">
                     Nama Tokoh
                   </label>
                   <input
                     value={characterForm.name || ""}
                     onChange={(e) => setCharacterForm((prev) => ({ ...prev, name: e.target.value }))}
                     placeholder="misal: Maya Ardiansyah"
-                    className="w-full h-8 rounded-lg bg-bg border border-text-muted/25 px-2.5 text-xs text-text-primary outline-none focus:border-accent"
+                    className="v4-input w-full text-xs"
                   />
                 </div>
                 <div>
-                  <label className="text-xs text-text-muted font-semibold block mb-1">
+                  <label className="text-xs text-[#A0A0A0] font-medium block mb-1">
                     Peran / Role
                   </label>
                   <select
                     value={characterForm.role || "Protagonis"}
                     onChange={(e) => setCharacterForm((prev) => ({ ...prev, role: e.target.value }))}
-                    className="w-full h-8 rounded-lg bg-bg border border-text-muted/25 px-2 text-xs text-text-primary outline-none focus:border-accent cursor-pointer"
+                    className="v4-input w-full text-xs cursor-pointer"
                   >
                     <option value="Protagonis">Protagonis (Tokoh Utama)</option>
                     <option value="Antagonis / Penantang">Antagonis / Penantang</option>
@@ -2167,79 +2959,465 @@ FORMAT JSON YANG DIHARAPKAN:
               </div>
 
               <div>
-                <label className="text-xs text-text-muted font-semibold flex items-center justify-between mb-1">
-                  <span>Visual Anchor (Deskripsi Fisik Pengunci Wajah & Tubuh)</span>
-                  <span className="text-xs text-accent">Penting untuk Konsistensi AI</span>
+                <label className="text-xs text-[#A0A0A0] font-medium flex items-center justify-between mb-1">
+                  <span>Visual Anchor (Deskripsi Fisik Pengunci Wajah &amp; Tubuh)</span>
+                  <span className="text-[11px] text-[#D9AA37]">Penting untuk Konsistensi AI</span>
                 </label>
                 <textarea
                   value={characterForm.visualAnchor || ""}
                   onChange={(e) => setCharacterForm((prev) => ({ ...prev, visualAnchor: e.target.value }))}
                   placeholder="misal: Wanita 27 tahun, wajah oval, rambut hitam lurus sebahu, tatapan tajam dan dingin, kulit sawo matang bersih..."
-                  className="w-full h-18 rounded-lg bg-bg border border-text-muted/25 p-2 text-xs text-text-primary outline-none focus:border-accent resize-none leading-relaxed"
+                  className="v4-textarea w-full h-20 text-xs resize-none"
                 />
-                <p className="text-xs text-text-muted mt-0.5">
+                <p className="text-[11px] text-[#6E7380] mt-0.5">
                   Deskripsi ini otomatis disuntikkan ke AI Video Prompt agar wajah tokoh tidak berubah-ubah antar shot.
                 </p>
               </div>
 
               <div>
-                <label className="text-xs text-text-muted font-semibold block mb-1">
+                <label className="text-xs text-[#A0A0A0] font-medium block mb-1">
                   Pakaian Khas (Wardrobe Continuity)
                 </label>
                 <input
                   value={characterForm.wardrobe || ""}
                   onChange={(e) => setCharacterForm((prev) => ({ ...prev, wardrobe: e.target.value }))}
                   placeholder="misal: Blazer hitam formal dengan kemeja sutra putih gading"
-                  className="w-full h-8 rounded-lg bg-bg border border-text-muted/25 px-2.5 text-xs text-text-primary outline-none focus:border-accent"
+                  className="v4-input w-full text-xs"
                 />
               </div>
 
               <div>
-                <label className="text-xs text-text-muted font-semibold block mb-1">
-                  Watak & Motivasi Karakter
+                <label className="text-xs text-[#A0A0A0] font-medium block mb-1">
+                  Watak &amp; Motivasi Karakter
                 </label>
                 <input
                   value={characterForm.personality || ""}
                   onChange={(e) => setCharacterForm((prev) => ({ ...prev, personality: e.target.value }))}
                   placeholder="misal: Tenang di luar, menyimpan luka mendalam dan rencana pembalasan terukur"
-                  className="w-full h-8 rounded-lg bg-bg border border-text-muted/25 px-2.5 text-xs text-text-primary outline-none focus:border-accent"
+                  className="v4-input w-full text-xs"
                 />
               </div>
 
-              <div>
-                <label className="text-xs text-text-muted font-semibold block mb-1">
-                  URL / Path Foto Portret Referensi (Opsional)
+              <div className="rounded-lg border border-[#2D3139] bg-[#141519] p-2.5">
+                <label className="text-xs text-[#A0A0A0] font-medium flex items-center justify-between mb-1.5">
+                  <span>Character Sheet — Foto Wajah Acuan</span>
+                  <span className="text-[10px] text-[#D9AA37]">Dipakai Flow Canvas</span>
                 </label>
-                <input
-                  value={characterForm.portraitUrl || ""}
-                  onChange={(e) => setCharacterForm((prev) => ({ ...prev, portraitUrl: e.target.value }))}
-                  placeholder="https://... atau path/ke/foto-wajah.jpg (untuk acuan Image-to-Video)"
-                  className="w-full h-8 rounded-lg bg-bg border border-text-muted/25 px-2.5 text-xs text-text-primary outline-none focus:border-accent font-mono text-xs"
-                />
+                <div className="flex items-center gap-2.5">
+                  {characterForm.portraitUrl ? (
+                    <img
+                      src={mediaPreview(characterForm.portraitUrl)}
+                      alt={characterForm.name || "Karakter"}
+                      className="w-16 h-16 rounded-lg object-cover border border-[#D9AA37]/35 shrink-0"
+                    />
+                  ) : (
+                    <span className="w-16 h-16 rounded-lg bg-[#D9AA37]/10 border border-dashed border-[#D9AA37]/35 text-[#D9AA37]/70 flex flex-col items-center justify-center shrink-0">
+                      <Upload size={14} />
+                      <span className="text-[9px] mt-0.5">Belum ada</span>
+                    </span>
+                  )}
+                  <div className="flex-1 space-y-1.5">
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => void importImageFor("character")}
+                        className="v4-btn-ghost h-7 px-2 text-[11px] flex items-center gap-1"
+                        title="Unggah foto wajah karakter (maks 1 foto, dipakai sebagai acuan visual)"
+                      >
+                        <Upload size={11} />
+                        <span>{characterForm.portraitUrl ? "Ganti Foto" : "Unggah Foto"}</span>
+                      </button>
+                      {characterForm.portraitUrl && (
+                        <button
+                          type="button"
+                          onClick={() => setCharacterForm((prev) => ({ ...prev, portraitUrl: undefined }))}
+                          className="text-[11px] text-[#A0A0A0] hover:text-[#F87171] flex items-center gap-0.5 cursor-pointer"
+                          title="Hapus foto acuan"
+                        >
+                          <Trash2 size={10} /> Hapus
+                        </button>
+                      )}
+                    </div>
+                    <input
+                      value={characterForm.portraitUrl || ""}
+                      onChange={(e) => setCharacterForm((prev) => ({ ...prev, portraitUrl: e.target.value }))}
+                      placeholder="atau tempel URL / path gambar"
+                      className="v4-input w-full font-mono text-[10px]"
+                    />
+                    <input
+                      ref={characterImageInputRef}
+                      type="file"
+                      accept="image/*"
+                      className="hidden"
+                      onChange={(e) => handleImageFilePicked(e, "character")}
+                    />
+                  </div>
+                </div>
+                <p className="text-[11px] text-[#6E7380] mt-1.5">
+                  Foto ini ikut terbawa ke Flow Canvas sebagai gambar pada node Karakter, jadi wajah tokoh sudah terkunci
+                  sebelum shot dibuat.
+                </p>
               </div>
             </div>
 
-            <div className="flex items-center justify-end gap-2 pt-3 border-t border-text-muted/20">
+            <div className="flex items-center justify-between gap-2 pt-3 border-t border-[#2D3139]">
+              {editingCharacter ? (
+                <button
+                  type="button"
+                  onClick={() => handleDeleteCharacter(editingCharacter)}
+                  className="text-[11px] text-[#A0A0A0] hover:text-[#F87171] flex items-center gap-1 cursor-pointer"
+                  title="Hapus karakter dari Character Bible"
+                >
+                  <Trash2 size={11} /> Hapus Karakter
+                </button>
+              ) : (
+                <span />
+              )}
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingCharacter(null);
+                    setIsCreatingCharacter(false);
+                    setCharacterForm({});
+                  }}
+                  className="v4-btn-ghost text-xs"
+                >
+                  Batal
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSaveCharacter}
+                  disabled={!characterForm.name?.trim()}
+                  className="v4-btn-primary text-xs"
+                >
+                  <Check size={13} />
+                  <span>Simpan Karakter</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* =========================================================================
+          ENVIRONMENT (LOCATION) BIBLE EDITOR MODAL
+      ========================================================================= */}
+      {(editingLocation || isCreatingLocation) && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm">
+          <div className="w-full max-w-lg rounded-xl border border-[#D9AA37]/50 bg-[#202127] shadow-2xl p-5 space-y-4 text-[#F1F1F1]">
+            <div className="flex items-center justify-between border-b border-[#2D3139] pb-3">
+              <div className="flex items-center gap-2">
+                <span className="w-8 h-8 rounded-xl bg-[#D9AA37]/20 border border-[#D9AA37]/40 text-[#D9AA37] flex items-center justify-center">
+                  <MapPin size={15} />
+                </span>
+                <div>
+                  <h3 className="text-sm font-semibold text-[#F1F1F1]">
+                    {isCreatingLocation ? "Tambah Lokasi" : `Environment: ${locationForm.name || "Lokasi"}`}
+                  </h3>
+                  <p className="text-xs text-[#A0A0A0]">
+                    Foto acuan tempat agar environment konsisten di setiap shot dan di Flow Canvas
+                  </p>
+                </div>
+              </div>
               <button
                 type="button"
                 onClick={() => {
-                  setEditingCharacter(null);
-                  setIsCreatingCharacter(false);
-                  setCharacterForm({});
+                  setEditingLocation(null);
+                  setIsCreatingLocation(false);
+                  setLocationForm({});
                 }}
-                className="px-3.5 py-1.5 rounded-xl border border-text-muted/25 text-xs text-text-muted hover:text-text-primary hover:border-text-muted/45 transition-all cursor-pointer"
+                className="w-7 h-7 rounded-lg text-[#A0A0A0] hover:text-[#F1F1F1] hover:bg-[#292D32] flex items-center justify-center cursor-pointer transition-colors"
+                title="Tutup editor lokasi"
               >
-                Batal
+                <X size={15} />
               </button>
+            </div>
+
+            <div className="space-y-3 max-h-[65vh] overflow-y-auto pr-1">
+              <div>
+                <label className="text-xs text-[#A0A0A0] font-medium block mb-1">Nama Lokasi</label>
+                <input
+                  value={locationForm.name || ""}
+                  onChange={(e) => setLocationForm((prev) => ({ ...prev, name: e.target.value }))}
+                  placeholder="misal: Ruang Kerja Satrio"
+                  className="v4-input w-full text-xs"
+                />
+                <p className="text-[11px] text-[#6E7380] mt-0.5">
+                  Harus sama dengan label Lokasi pada shot agar dikenali otomatis.
+                </p>
+              </div>
+
+              <div>
+                <label className="text-xs text-[#A0A0A0] font-medium block mb-1">
+                  Deskripsi Environment
+                </label>
+                <textarea
+                  value={locationForm.description || ""}
+                  onChange={(e) => setLocationForm((prev) => ({ ...prev, description: e.target.value }))}
+                  placeholder="misal: Kantor direksi lantai 32, kaca panorama malam, meja kayu gelap..."
+                  className="v4-textarea w-full h-20 text-xs resize-none"
+                />
+                <p className="text-[11px] text-[#6E7380] mt-0.5">
+                  Deskripsi disuntikkan ke prompt shot sebagai [Lokasi: ...], sehingga tempat tidak berubah antar shot.
+                </p>
+              </div>
+
+              <div className="rounded-lg border border-[#2D3139] bg-[#141519] p-2.5">
+                <label className="text-xs text-[#A0A0A0] font-medium flex items-center justify-between mb-1.5">
+                  <span>Foto Acuan Environment</span>
+                  <span className="text-[10px] text-[#D9AA37]">Referensi visual shot</span>
+                </label>
+                <div className="flex items-center gap-2.5">
+                  {locationForm.referenceImage ? (
+                    <img
+                      src={mediaPreview(locationForm.referenceImage)}
+                      alt={locationForm.name || "Lokasi"}
+                      className="w-20 h-14 rounded-lg object-cover border border-[#D9AA37]/35 shrink-0"
+                    />
+                  ) : (
+                    <span className="w-20 h-14 rounded-lg bg-[#D9AA37]/10 border border-dashed border-[#D9AA37]/35 text-[#D9AA37]/70 flex flex-col items-center justify-center shrink-0">
+                      <MapPin size={15} />
+                      <span className="text-[9px] mt-0.5">Belum ada</span>
+                    </span>
+                  )}
+                  <div className="flex-1 space-y-1.5">
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => void importImageFor("location")}
+                        className="v4-btn-ghost h-7 px-2 text-[11px] flex items-center gap-1"
+                        title="Unggah foto lokasi"
+                      >
+                        <Upload size={11} />
+                        <span>{locationForm.referenceImage ? "Ganti Foto" : "Unggah Foto"}</span>
+                      </button>
+                      {locationForm.referenceImage && (
+                        <button
+                          type="button"
+                          onClick={() => setLocationForm((prev) => ({ ...prev, referenceImage: undefined }))}
+                          className="text-[11px] text-[#A0A0A0] hover:text-[#F87171] flex items-center gap-0.5 cursor-pointer"
+                          title="Hapus foto acuan"
+                        >
+                          <Trash2 size={10} /> Hapus
+                        </button>
+                      )}
+                    </div>
+                    <input
+                      value={locationForm.referenceImage || ""}
+                      onChange={(e) => setLocationForm((prev) => ({ ...prev, referenceImage: e.target.value }))}
+                      placeholder="atau tempel URL / path gambar"
+                      className="v4-input w-full font-mono text-[10px]"
+                    />
+                    <input
+                      ref={locationImageInputRef}
+                      type="file"
+                      accept="image/*"
+                      className="hidden"
+                      onChange={(e) => handleImageFilePicked(e, "location")}
+                    />
+                  </div>
+                </div>
+                <p className="text-[11px] text-[#6E7380] mt-1.5">
+                  Foto ini menjadi gambar acuan shot yang memakai lokasi ini saat dilempar ke Flow Canvas.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-between gap-2 pt-3 border-t border-[#2D3139]">
+              {editingLocation ? (
+                <button
+                  type="button"
+                  onClick={handleDeleteLocation}
+                  className="text-[11px] text-[#A0A0A0] hover:text-[#F87171] flex items-center gap-1 cursor-pointer"
+                  title="Hapus lokasi dari Environment Bible"
+                >
+                  <Trash2 size={11} /> Hapus Lokasi
+                </button>
+              ) : (
+                <span />
+              )}
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingLocation(null);
+                    setIsCreatingLocation(false);
+                    setLocationForm({});
+                  }}
+                  className="v4-btn-ghost text-xs"
+                >
+                  Batal
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSaveLocation}
+                  disabled={!locationForm.name?.trim()}
+                  className="v4-btn-primary text-xs"
+                >
+                  <Check size={13} />
+                  <span>Simpan Lokasi</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* =========================================================================
+          PROP / ASSET BIBLE EDITOR MODAL
+      ========================================================================= */}
+      {(editingProp || isCreatingProp) && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm">
+          <div className="w-full max-w-lg rounded-xl border border-[#D9AA37]/50 bg-[#202127] shadow-2xl p-5 space-y-4 text-[#F1F1F1]">
+            <div className="flex items-center justify-between border-b border-[#2D3139] pb-3">
+              <div className="flex items-center gap-2">
+                <span className="w-8 h-8 rounded-xl bg-[#D9AA37]/20 border border-[#D9AA37]/40 text-[#D9AA37] flex items-center justify-center">
+                  <Package size={15} />
+                </span>
+                <div>
+                  <h3 className="text-sm font-semibold text-[#F1F1F1]">
+                    {isCreatingProp ? "Tambah Properti" : `Properti: ${propForm.name || "Aset"}`}
+                  </h3>
+                  <p className="text-xs text-[#A0A0A0]">
+                    Benda yang dipegang karakter — foto acuannya ikut ke node Properti di Flow Canvas
+                  </p>
+                </div>
+              </div>
               <button
                 type="button"
-                onClick={handleSaveCharacter}
-                disabled={!characterForm.name?.trim()}
-                className="px-4 py-1.5 rounded-xl gold-btn-gradient text-sidebar text-xs font-semibold disabled:opacity-50 transition-all cursor-pointer flex items-center gap-1.5"
+                onClick={() => {
+                  setEditingProp(null);
+                  setIsCreatingProp(false);
+                  setPropForm({});
+                }}
+                className="w-7 h-7 rounded-lg text-[#A0A0A0] hover:text-[#F1F1F1] hover:bg-[#292D32] flex items-center justify-center cursor-pointer transition-colors"
+                title="Tutup editor properti"
               >
-                <Check size={13} />
-                <span>Simpan Karakter</span>
+                <X size={15} />
               </button>
+            </div>
+
+            <div className="space-y-3 max-h-[65vh] overflow-y-auto pr-1">
+              <div>
+                <label className="text-xs text-[#A0A0A0] font-medium block mb-1">Nama Properti</label>
+                <input
+                  value={propForm.name || ""}
+                  onChange={(e) => setPropForm((prev) => ({ ...prev, name: e.target.value }))}
+                  placeholder="misal: Cincin Batu Akik Merah"
+                  className="v4-input w-full text-xs"
+                />
+                <p className="text-[11px] text-[#6E7380] mt-0.5">
+                  Shot yang menyebut nama ini di aksi, narasi, atau prompt otomatis memakai properti ini.
+                </p>
+              </div>
+
+              <div>
+                <label className="text-xs text-[#A0A0A0] font-medium block mb-1">Deskripsi Visual Properti</label>
+                <textarea
+                  value={propForm.description || ""}
+                  onChange={(e) => setPropForm((prev) => ({ ...prev, description: e.target.value }))}
+                  placeholder="misal: Batu akik merah tua, cincin perak berukir motif naga, sedikit tergores di sisi kiri..."
+                  className="v4-textarea w-full h-20 text-xs resize-none"
+                />
+                <p className="text-[11px] text-[#6E7380] mt-0.5">
+                  Dikirim ke prompt sebagai [Properti: ...] dan ke node Properti sebagai referensi visual.
+                </p>
+              </div>
+
+              <div className="rounded-lg border border-[#2D3139] bg-[#141519] p-2.5">
+                <label className="text-xs text-[#A0A0A0] font-medium flex items-center justify-between mb-1.5">
+                  <span>Foto Acuan Properti</span>
+                  <span className="text-[10px] text-[#D9AA37]">Chip referensi Flow</span>
+                </label>
+                <div className="flex items-center gap-2.5">
+                  {propForm.referenceImage ? (
+                    <img
+                      src={mediaPreview(propForm.referenceImage)}
+                      alt={propForm.name || "Properti"}
+                      className="w-16 h-16 rounded-lg object-cover border border-[#D9AA37]/35 shrink-0"
+                    />
+                  ) : (
+                    <span className="w-16 h-16 rounded-lg bg-[#D9AA37]/10 border border-dashed border-[#D9AA37]/35 text-[#D9AA37]/70 flex flex-col items-center justify-center shrink-0">
+                      <Package size={15} />
+                      <span className="text-[9px] mt-0.5">Belum ada</span>
+                    </span>
+                  )}
+                  <div className="flex-1 space-y-1.5">
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => void importImageFor("prop")}
+                        className="v4-btn-ghost h-7 px-2 text-[11px] flex items-center gap-1"
+                        title="Unggah foto properti"
+                      >
+                        <Upload size={11} />
+                        <span>{propForm.referenceImage ? "Ganti Foto" : "Unggah Foto"}</span>
+                      </button>
+                      {propForm.referenceImage && (
+                        <button
+                          type="button"
+                          onClick={() => setPropForm((prev) => ({ ...prev, referenceImage: undefined }))}
+                          className="text-[11px] text-[#A0A0A0] hover:text-[#F87171] flex items-center gap-0.5 cursor-pointer"
+                          title="Hapus foto acuan"
+                        >
+                          <Trash2 size={10} /> Hapus
+                        </button>
+                      )}
+                    </div>
+                    <input
+                      value={propForm.referenceImage || ""}
+                      onChange={(e) => setPropForm((prev) => ({ ...prev, referenceImage: e.target.value }))}
+                      placeholder="atau tempel URL / path gambar"
+                      className="v4-input w-full font-mono text-[10px]"
+                    />
+                    <input
+                      ref={propImageInputRef}
+                      type="file"
+                      accept="image/*"
+                      className="hidden"
+                      onChange={(e) => handleImageFilePicked(e, "prop")}
+                    />
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-between gap-2 pt-3 border-t border-[#2D3139]">
+              {editingProp ? (
+                <button
+                  type="button"
+                  onClick={handleDeleteProp}
+                  className="text-[11px] text-[#A0A0A0] hover:text-[#F87171] flex items-center gap-1 cursor-pointer"
+                  title="Hapus properti dari Prop & Asset Bible"
+                >
+                  <Trash2 size={11} /> Hapus Properti
+                </button>
+              ) : (
+                <span />
+              )}
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingProp(null);
+                    setIsCreatingProp(false);
+                    setPropForm({});
+                  }}
+                  className="v4-btn-ghost text-xs"
+                >
+                  Batal
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSaveProp}
+                  disabled={!propForm.name?.trim()}
+                  className="v4-btn-primary text-xs"
+                >
+                  <Check size={13} />
+                  <span>Simpan Properti</span>
+                </button>
+              </div>
             </div>
           </div>
         </div>

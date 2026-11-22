@@ -165,6 +165,117 @@ describe("Shot prompt composition", () => {
 
     expect(composed.referenceImage).toBe("C:/images/custom_shot_ref.png");
   });
+
+  it("instructs the model to keep the character identical to the attached image", () => {
+    const composed = composeShotPrompt({
+      shot: shot(),
+      characters: [
+        { id: "@hero", name: "Rina", description: "rambut pendek hitam", imageRef: "C:/refs/rina.png" },
+      ],
+      edges: [{ source: "char-@hero", target: shotNodeId("s1") }],
+    });
+
+    expect(composed.prompt).toContain("Konsistensi dengan gambar referensi (wajib):");
+    expect(composed.prompt).toContain('Referensi 1 — gambar karakter "Rina"');
+    expect(composed.prompt).toContain("wajib sama persis dengan gambar referensi");
+    expect(composed.prompt).toContain("jangan mendesain ulang");
+  });
+
+  it("names each property reference and forbids changing its shape", () => {
+    const composed = composeShotPrompt({
+      shot: shot(),
+      characters: [],
+      edges: [{ source: "node-prop-ring", target: shotNodeId("s1") }],
+      canvasNodes: [
+        { id: "node-prop-ring", kind: "property", label: "Cincin", mediaUrl: "C:/refs/ring.png" },
+      ],
+    });
+
+    expect(composed.prompt).toContain("Referensi 1 — gambar properti \"Cincin\"");
+    expect(composed.prompt).toContain("jangan mengganti, menambah, atau mengubah bentuknya");
+  });
+
+  it("numbers references in chip order so the prompt matches the Flow prompt bar", () => {
+    const composed = composeShotPrompt({
+      shot: shot({ referenceImage: "C:/refs/opening_frame.png" }),
+      characters: [
+        { id: "@hero", name: "Rina", description: "rambut pendek", imageRef: "C:/refs/rina.png" },
+      ],
+      edges: [
+        { source: "char-@hero", target: shotNodeId("s1") },
+        { source: "node-prop-ring", target: shotNodeId("s1") },
+      ],
+      canvasNodes: [
+        { id: "node-prop-ring", kind: "property", label: "Cincin", mediaUrl: "C:/refs/ring.png" },
+      ],
+    });
+
+    expect(composed.referenceImages).toEqual([
+      "C:/refs/opening_frame.png",
+      "C:/refs/ring.png",
+      "C:/refs/rina.png",
+    ]);
+    expect(composed.prompt).toContain("Referensi 1 — gambar acuan shot");
+    expect(composed.prompt).toContain('Referensi 2 — gambar properti "Cincin"');
+    expect(composed.prompt).toContain('Referensi 3 — gambar karakter "Rina"');
+  });
+
+  it("adds no reference-consistency block without reference images", () => {
+    const composed = composeShotPrompt({
+      shot: shot(),
+      characters,
+      edges: [{ source: "char-@hero", target: shotNodeId("s1") }],
+    });
+
+    expect(composed.referenceImages).toEqual([]);
+    expect(composed.prompt).not.toContain("Konsistensi dengan gambar referensi");
+  });
+});
+
+describe("Video prompt speaks only explicit dialogue", () => {
+  it("never turns narration into spoken dialogue", () => {
+    const composed = composeShotPrompt({
+      shot: shot({ narration: "Hari itu hujan turun tanpa henti di kota kecil." }),
+      characters,
+      edges: [{ source: "char-@hero", target: shotNodeId("s1") }],
+    });
+
+    expect(composed.prompt).toContain("Rina:");
+    expect(composed.prompt).not.toContain("Dialog yang diucapkan");
+    expect(composed.prompt).not.toContain("Hari itu hujan");
+  });
+
+  it("writes an explicit dialogue line into the lip-sync block", () => {
+    const composed = composeShotPrompt({
+      shot: shot({
+        dialogue: 'MAYA: "Jangan pergi."',
+        narration: "Maya menahan pintu dengan seluruh tenaganya.",
+      }),
+      characters: [{ id: "@maya", name: "Maya", description: "rambut pendek, kemeja putih" }],
+      edges: [{ source: "char-@maya", target: shotNodeId("s1") }],
+    });
+
+    expect(composed.prompt).toContain("Dialog yang diucapkan oleh Maya");
+    expect(composed.prompt).toContain('MAYA: "Jangan pergi."');
+    // The line is already quoted, so the block must not add a second pair.
+    expect(composed.prompt).not.toContain('"MAYA: "Jangan pergi.""');
+    expect(composed.prompt).not.toContain("Maya menahan pintu");
+  });
+
+  it("quotes a screenplay-shorthand line exactly once", () => {
+    const composed = composeShotPrompt({
+      shot: shot({ dialogue: "Maya: Jangan pergi." }),
+    });
+
+    expect(composed.prompt).toContain('\n"Maya: Jangan pergi."');
+  });
+
+  it("adds no speech block for a shot without dialogue", () => {
+    const composed = composeShotPrompt({ shot: shot() });
+
+    expect(composed.prompt).toBe("Wide shot, senja sinematik");
+    expect(composed.prompt).not.toContain("Dialog");
+  });
 });
 
 describe("Canvas edges gate provider execution", () => {

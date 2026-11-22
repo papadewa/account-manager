@@ -27,6 +27,8 @@ import {
   flowAutomationController,
 } from "./flowAutomation/index.js";
 import { flowBaselineManager } from "./flowAutomation/flowBaselineManager.js";
+import { shouldFailStalledGeneration } from "./flowAutomation/flowControlPolicy.js";
+import { beginAutomationDownload } from "./downloadRouting.js";
 import { normalizeFlowAspectRatio } from "./flowAutomation/flowConfig.js";
 import {
   canvasWebviewRegistry,
@@ -687,7 +689,26 @@ class GoogleFlowService {
 
     try {
       const bridge = new FlowBrowserBridge(webContents, profileId);
-      const prep = await flowAutomationController.prepareEditorCanvas(bridge);
+      let prep = await flowAutomationController.prepareEditorCanvas(bridge);
+
+      // Flow tears down and rebuilds its prompt bar while a finished render
+      // settles. Right after the previous shot downloads, the editor is still
+      // on PAGE_EDITOR but the prompt input has not been painted yet, so a
+      // single inspection failed the next shot even though the canvas becomes
+      // usable again a moment later. Wait for the controls instead of aborting
+      // the whole pipeline on that transient state.
+      if (!prep.ready && prep.pageResult.pageType === "PAGE_EDITOR" && !prep.pageResult.insufficientCredits) {
+        const readyDeadline = Date.now() + 30000;
+        let waited = 0;
+        while (!prep.ready && prep.pageResult.pageType === "PAGE_EDITOR" && !prep.pageResult.insufficientCredits && Date.now() < readyDeadline) {
+          await new Promise((r) => setTimeout(r, 1500));
+          waited += 1500;
+          prep = await flowAutomationController.prepareEditorCanvas(bridge);
+        }
+        if (prep.ready) {
+          console.log(`[GoogleFlowService] Google Flow controls became ready again after ${waited}ms.`);
+        }
+      }
 
       if (prep.ready) {
         return {
@@ -703,6 +724,16 @@ class GoogleFlowService {
           isReady: false,
           stage: "AUTHENTICATING",
           reason: "Sesi Google Flow membutuhkan otentikasi login Google.",
+          details: prep.pageResult,
+        };
+      }
+
+      if (prep.pageResult.pageType === "PAGE_EDITOR" && prep.pageResult.insufficientCredits) {
+        return {
+          isReady: false,
+          stage: "PROVIDER_READY",
+          reason:
+            "Poin/kredit Google Flow akun ini tidak cukup untuk memulai render. Isi ulang poin AI di akun Google Flow, lalu jalankan Auto-Pilot lagi; footage yang sudah selesai tetap dipakai ulang.",
           details: prep.pageResult,
         };
       }
@@ -1265,6 +1296,10 @@ class GoogleFlowService {
     const maxPolls = 240; // 10 minutes at 2.5s interval (tiered timeout for Veo generation)
     let pendingCompletionKey: string | null = null;
     let pendingCompletionCount = 0;
+    // A rejected/no-op submission never paints a pending tile. Track whether the
+    // provider ever showed active work so silence can fail fast instead of
+    // occupying the whole 10-minute window (shot #4 on 21 Nov 2026).
+    let generationObserved = false;
 
     const timer = setInterval(async () => {
       pollCount++;
@@ -1384,6 +1419,27 @@ class GoogleFlowService {
           // Reset pending completion if generation is still in progress.
           pendingCompletionKey = null;
           pendingCompletionCount = 0;
+
+          if (checkResult.isGenerating) {
+            generationObserved = true;
+          } else if (shouldFailStalledGeneration({ pollCount, generationObserved })) {
+            clearInterval(timer);
+            this.activeMonitors.delete(jobId);
+            flowSessionManager.releaseWorkerFromJob(liveJob.accountId, jobId);
+            studioJobManager.updateJob(jobId, {
+              status: "FAILED",
+              stage: "GENERATION_FAILED",
+              providerState: "UNKNOWN",
+              errorCode: "GENERATION_NOT_STARTED",
+              errorMessage:
+                "Google Flow tidak memulai render setelah 90 detik. Tombol Generate merespons tetapi provider tidak membuat tugas render; jalankan ulang shot ini.",
+              statusMessage: "Google Flow tidak memulai render (tidak ada tugas aktif setelah 90 detik).",
+              error: "Google Flow tidak memulai render setelah 90 detik.",
+            });
+            this.broadcastJobUpdate(jobId);
+            return;
+          }
+
           // Observable provider progress only: no synthetic formulas
           let observableProgress: number | undefined;
           if (checkResult.progressText) {
@@ -1398,12 +1454,16 @@ class GoogleFlowService {
           const elapsedSeconds = Math.max(0, Math.round((Date.now() - (liveJob.startedAt || Date.now())) / 1000));
           const progressDetail = checkResult.progressText ? ` (${checkResult.progressText})` : ` (${elapsedSeconds}s elapsed)`;
           const jobUpdate: any = {
-            stage: "GENERATION_IN_PROGRESS",
-            providerState: "RUNNING",
+            stage: checkResult.isGenerating ? "GENERATION_IN_PROGRESS" : "WAITING_FOR_RESULT",
+            // Only claim RUNNING when the provider shows active work; a quiet
+            // canvas is unknown state, not progress.
+            providerState: checkResult.isGenerating ? "RUNNING" : "UNKNOWN",
             lastProgressAt: Date.now(),
             elapsedSeconds,
             progressMode: observableProgress !== undefined ? "determinate" : "indeterminate",
-            statusMessage: `Google Flow sedang memproses render Veo...${progressDetail}`,
+            statusMessage: checkResult.isGenerating
+              ? `Google Flow sedang memproses render Veo...${progressDetail}`
+              : "Menunggu Google Flow memulai render...",
           };
           if (observableProgress !== undefined) {
             jobUpdate.progressPercent = observableProgress;
@@ -1432,12 +1492,14 @@ class GoogleFlowService {
     thumbnailUrl?: string
   ): Promise<{ success: boolean; error?: string }> {
     const ses = webContents.session;
+    const releaseAutomationDownload = beginAutomationDownload(ses);
     return new Promise((resolve) => {
       let settled = false;
       const finish = (result: { success: boolean; error?: string }) => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
+        releaseAutomationDownload();
         ses.removeListener("will-download", onWillDownload);
         resolve(result);
       };

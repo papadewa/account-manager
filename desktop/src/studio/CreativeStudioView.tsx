@@ -115,6 +115,33 @@ export const CreativeStudioView: React.FC<CreativeStudioViewProps> = ({
   const pendingProjectSavesRef = useRef<Map<string, StudioProject>>(new Map());
   const projectRefreshTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
 
+  // Typing in the Director commits on every keystroke. Reading the latest list
+  // from a ref keeps handleSaveProject stable and keeps the (large) localStorage
+  // mirror off that path: serializing the whole store per key stroke is what made
+  // typing feel like it stalled and then appeared all at once.
+  const projectsRef = useRef<StudioProject[]>(projects);
+  const projectStoreReadyRef = useRef(false);
+  const localMirrorTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => {
+    projectsRef.current = projects;
+  }, [projects]);
+  useEffect(() => {
+    projectStoreReadyRef.current = projectStoreReady;
+  }, [projectStoreReady]);
+
+  const scheduleLocalMirror = useCallback((list: StudioProject[]) => {
+    // The Electron backend owns the projects file; this snapshot only backs the
+    // standalone web fallback, so never pay its cost while the backend is there.
+    if ((window as any).api?.studioSaveProject) return;
+    if (localMirrorTimerRef.current) clearTimeout(localMirrorTimerRef.current);
+    localMirrorTimerRef.current = setTimeout(() => {
+      localMirrorTimerRef.current = null;
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(list));
+      } catch {}
+    }, 1500);
+  }, []);
+
   const refreshProjectFromBackend = useCallback((projectId: string) => {
     if (!projectId || !(window as any).api?.studioGetProject) return;
     // A pending local save is newer than the execution snapshot. Let the save
@@ -191,8 +218,58 @@ export const CreativeStudioView: React.FC<CreativeStudioViewProps> = ({
       for (const projectId of Array.from(saveTimersRef.current.keys())) {
         flushProjectSave(projectId);
       }
+      if (localMirrorTimerRef.current) clearTimeout(localMirrorTimerRef.current);
+      localMirrorTimerRef.current = null;
     };
   }, [flushProjectSave]);
+
+  // "Regenerate Shot" in the Video Editor submits through studio:flow:submit.
+  // The main process downloads the rendered clip, writes it into the project
+  // with studioProjectManager.updateShotMedia and broadcasts
+  // studio:flowJobUpdated — but the renderer never listened for it, so the
+  // editor kept showing the old footage (and a stuck "rendering" status until
+  // the project was reloaded by hand).
+  useEffect(() => {
+    const api = (window as any).api;
+    if (!api?.onStudioFlowJobUpdated) return;
+    const refreshWhenIdle = (projectId: string, attempt = 0) => {
+      // A pending local save is newer than the backend snapshot; wait for the
+      // debounce to flush instead of letting the fetch be skipped.
+      if (pendingProjectSavesRef.current.has(projectId)) {
+        if (attempt < 6) setTimeout(() => refreshWhenIdle(projectId, attempt + 1), 400);
+        return;
+      }
+      refreshProjectFromBackend(projectId);
+    };
+    const unsubscribe = api.onStudioFlowJobUpdated((job: any) => {
+      const projectId = job?.projectId;
+      if (!projectId) return;
+      const status = String(job?.status || "").toUpperCase();
+      if (status === "COMPLETED") {
+        refreshWhenIdle(projectId);
+        return;
+      }
+      if (status === "FAILED" || status === "CANCELED") {
+        // No footage was produced, so clear the pill the editor set before
+        // submitting; otherwise the shot stays "rendering" forever.
+        setProjects((prev) =>
+          prev.map((project) =>
+            project.id !== projectId
+              ? project
+              : {
+                  ...project,
+                  shots: project.shots.map((shot) =>
+                    shot.id === job.shotId && shot.status === "rendering"
+                      ? { ...shot, status: "error" as const }
+                      : shot
+                  ),
+                }
+          )
+        );
+      }
+    });
+    return () => unsubscribe?.();
+  }, [refreshProjectFromBackend]);
 
   // Active project reference
   const activeProject = projects.find((p) => p.id === activeProjectId) || null;
@@ -259,16 +336,39 @@ export const CreativeStudioView: React.FC<CreativeStudioViewProps> = ({
     flowAccounts[0]?.id || ""
   );
 
-  // Synchronize selectedAccountId when flowAccounts become available or if current selection is invalid
+  // True only after the user picked an account in the dropdown. Without it the
+  // startup default would be written back into the project binding.
+  const accountPickedByUserRef = useRef(false);
+  const lastProjectIdRef = useRef<string | null>(null);
+
+  // The project's Flow binding is authoritative: a project remembers the
+  // account it was rendered with. Defaulting to flowAccounts[0] on startup
+  // silently rebound the project to the oldest/default account, so Auto-Pilot
+  // dispatched to a different Google identity and opened that account's hidden
+  // worker instead of the visible canvas.
   useEffect(() => {
+    if (flowAccounts.length === 0) return;
+    if (activeProject && lastProjectIdRef.current !== activeProject.id) {
+      lastProjectIdRef.current = activeProject.id;
+      accountPickedByUserRef.current = false;
+    }
+    if (!accountPickedByUserRef.current) {
+      const boundId = activeProject?.targetAccountId || "";
+      if (boundId && flowAccounts.some((a) => a.id === boundId)) {
+        if (boundId !== selectedAccountId) setSelectedAccountId(boundId);
+        return;
+      }
+    }
     if (!selectedAccountId || !flowAccounts.some((a) => a.id === selectedAccountId)) {
       setSelectedAccountId(flowAccounts[0]?.id || "");
     }
-  }, [flowAccounts, selectedAccountId]);
+  }, [flowAccounts, selectedAccountId, activeProject?.id, activeProject?.targetAccountId]);
 
-  // Synchronize activeProject.targetAccountId when selectedAccountId changes
+  // Persist the selection only after an explicit account switch. Adopting a
+  // project binding above must never rewrite that binding.
   useEffect(() => {
     if (flowAccounts.length === 0) return;
+    if (!accountPickedByUserRef.current) return;
     if (activeProject && selectedAccountId && activeProject.targetAccountId !== selectedAccountId) {
       handleSaveProject({
         ...activeProject,
@@ -393,10 +493,8 @@ export const CreativeStudioView: React.FC<CreativeStudioViewProps> = ({
             migrated.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
             setProjects(migrated);
             setProjectStoreReady(true);
-            // Overwrite localStorage snapshot to strictly match backend
-            try {
-              localStorage.setItem(STORAGE_KEY, JSON.stringify(migrated));
-            } catch {}
+            projectsRef.current = migrated;
+            projectStoreReadyRef.current = true;
             return;
           }
         } catch (err) {
@@ -430,24 +528,21 @@ export const CreativeStudioView: React.FC<CreativeStudioViewProps> = ({
       console.error("[CreativeStudioView] Refused invalid project save", updated);
       return;
     }
-    if (!projectStoreReady) return;
-    const existing = projects.find((project) => project.id === updated.id);
+    if (!projectStoreReadyRef.current) return;
+    const prev = projectsRef.current;
+    const existing = prev.find((project) => project.id === updated.id);
     const nextUpdated = invalidateStaleRender(existing, updated);
-    setProjects((prev) => {
-      const idx = prev.findIndex((p) => p.id === nextUpdated.id);
-      let next: StudioProject[];
-      if (idx >= 0) {
-        const copy = [...prev];
-        copy[idx] = nextUpdated;
-        next = copy;
-      } else {
-        next = [nextUpdated, ...prev];
-      }
-      try {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
-      } catch {}
-      return next;
-    });
+    const idx = prev.findIndex((p) => p.id === nextUpdated.id);
+    let next: StudioProject[];
+    if (idx >= 0) {
+      next = [...prev];
+      next[idx] = nextUpdated;
+    } else {
+      next = [nextUpdated, ...prev];
+    }
+    projectsRef.current = next;
+    setProjects(next);
+    scheduleLocalMirror(next);
     if ((window as any).api?.studioSaveProject) {
       pendingProjectSavesRef.current.set(nextUpdated.id, nextUpdated);
       const existingTimer = saveTimersRef.current.get(nextUpdated.id);
@@ -455,7 +550,7 @@ export const CreativeStudioView: React.FC<CreativeStudioViewProps> = ({
       const timer = setTimeout(() => flushProjectSave(nextUpdated.id), 350);
       saveTimersRef.current.set(nextUpdated.id, timer);
     }
-  }, [flushProjectSave, projectStoreReady, projects]);
+  }, [flushProjectSave, scheduleLocalMirror]);
 
   /**
    * Waits until the Flow Canvas webview for this account is registered in the
@@ -481,13 +576,10 @@ export const CreativeStudioView: React.FC<CreativeStudioViewProps> = ({
     if (pendingTimer) clearTimeout(pendingTimer);
     saveTimersRef.current.delete(projectId);
     pendingProjectSavesRef.current.delete(projectId);
-    setProjects((prev) => {
-      const next = prev.filter((p) => p.id !== projectId);
-      try {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
-      } catch {}
-      return next;
-    });
+    const remaining = projectsRef.current.filter((p) => p.id !== projectId);
+    projectsRef.current = remaining;
+    setProjects(remaining);
+    scheduleLocalMirror(remaining);
     if ((window as any).api?.studioDeleteProject) {
       (window as any).api.studioDeleteProject({ id: projectId, deleteFiles }).catch(console.warn);
     }
@@ -626,22 +718,22 @@ export const CreativeStudioView: React.FC<CreativeStudioViewProps> = ({
   };
 
   return (
-    <div className="flex-1 flex flex-col min-h-0 bg-[#0D0F12] text-text-primary overflow-hidden">
+    <div className="flex-1 flex flex-col min-h-0 bg-[#141519] text-[#F1F1F1] overflow-hidden">
       {/* CREATIVE STUDIO SUB-HEADER */}
-      <div className="h-12 px-5 bg-[#14161C] border-b border-[#232733] flex items-center justify-between shrink-0 z-20">
+      <div className="h-12 px-5 bg-[#141519] border-b border-[#2D3139] flex items-center justify-between shrink-0 z-20">
         {/* Left: Studio Branding & Tab Switcher */}
         <div className="flex items-center gap-6">
           <div className="flex items-center gap-2">
-            <span className="w-7 h-7 rounded-lg gold-btn-gradient flex items-center justify-center text-sidebar font-bold shadow-gold-glow">
+            <span className="w-7 h-7 rounded-lg bg-gradient-to-br from-[#D9AA37] to-[#ECC359] flex items-center justify-center text-[#141519] font-bold shadow-[0_0_12px_rgba(217,170,55,0.35)]">
               <Sparkles size={16} />
             </span>
-            <span className="font-bold text-sm tracking-wide text-text-primary">
+            <span className="font-bold text-sm tracking-wide text-[#F1F1F1]">
               Creative Studio
             </span>
           </div>
 
           {/* Main Tabs: Director (Paling Kiri), Flow Canvas (Tengah), Video Editor (Kanan) */}
-          <div className="flex items-center bg-[#0D0F12] border border-[#232733] rounded-xl p-0.5">
+          <div className="flex items-center bg-[#202127] border border-[#2D3139] rounded-xl p-0.5">
             <button
               onClick={() => {
                 if (!activeProject && projects.length > 0) {
@@ -649,10 +741,10 @@ export const CreativeStudioView: React.FC<CreativeStudioViewProps> = ({
                 }
                 setViewMode("director");
               }}
-              className={`h-7 px-3 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-all ${
+              className={`h-7 px-3.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-all cursor-pointer ${
                 viewMode === "director"
-                  ? "bg-[#D4AF37] text-sidebar shadow-gold-glow"
-                  : "text-text-muted hover:text-text-primary"
+                  ? "bg-gradient-to-r from-[#D9AA37] to-[#ECC359] text-[#141519] font-bold shadow-[0_0_10px_rgba(217,170,55,0.3)]"
+                  : "text-[#A0A0A0] hover:text-[#F1F1F1]"
               }`}
             >
               <Clapperboard size={13} />
@@ -660,23 +752,23 @@ export const CreativeStudioView: React.FC<CreativeStudioViewProps> = ({
             </button>
             <button
               onClick={() => setViewMode("canvas")}
-              className={`h-7 px-3 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-all ${
+              className={`h-7 px-3.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-all cursor-pointer ${
                 viewMode === "canvas"
-                  ? "bg-[#D4AF37] text-sidebar shadow-gold-glow"
-                  : "text-text-muted hover:text-text-primary"
+                  ? "bg-gradient-to-r from-[#D9AA37] to-[#ECC359] text-[#141519] font-bold shadow-[0_0_10px_rgba(217,170,55,0.3)]"
+                  : "text-[#A0A0A0] hover:text-[#F1F1F1]"
               }`}
             >
               {canvasAutoPilotRunning && viewMode !== "canvas" ? (
                 <span className="relative flex w-2 h-2" title="Auto-Pilot masih berjalan di tab ini">
-                  <span className="absolute inline-flex w-full h-full rounded-full bg-[#D4AF37] opacity-70 animate-ping" />
-                  <span className="relative inline-flex w-2 h-2 rounded-full bg-[#D4AF37]" />
+                  <span className="absolute inline-flex w-full h-full rounded-full bg-[#D9AA37] opacity-70 animate-ping" />
+                  <span className="relative inline-flex w-2 h-2 rounded-full bg-[#D9AA37]" />
                 </span>
               ) : (
                 <Layers size={13} />
               )}
               <span>Flow Canvas</span>
               {canvasAutoPilotRunning && viewMode !== "canvas" && (
-                <span className="text-[9px] font-bold uppercase tracking-wide text-[#D4AF37]">live</span>
+                <span className="text-[9px] font-bold uppercase tracking-wide text-[#D9AA37]">live</span>
               )}
             </button>
             <button
@@ -686,10 +778,10 @@ export const CreativeStudioView: React.FC<CreativeStudioViewProps> = ({
                 }
                 setViewMode("editor");
               }}
-              className={`h-7 px-3 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-all ${
+              className={`h-7 px-3.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-all cursor-pointer ${
                 viewMode === "editor"
-                  ? "bg-[#D4AF37] text-sidebar shadow-gold-glow"
-                  : "text-text-muted hover:text-text-primary"
+                  ? "bg-gradient-to-r from-[#D9AA37] to-[#ECC359] text-[#141519] font-bold shadow-[0_0_10px_rgba(217,170,55,0.3)]"
+                  : "text-[#A0A0A0] hover:text-[#F1F1F1]"
               }`}
             >
               <Film size={13} />
@@ -698,15 +790,14 @@ export const CreativeStudioView: React.FC<CreativeStudioViewProps> = ({
           </div>
         </div>
 
-        {/* Right: production recovery. The Google Flow account selector lives
-            inside the Flow Canvas tab only, not on Director / Video Editor. */}
+        {/* Right: production recovery */}
         <div className="flex items-center gap-3">
           <button
             onClick={() => setIsRecoveryPanelOpen(true)}
-            className="h-7 px-2.5 rounded-lg bg-surface border border-border text-[11px] text-text-muted hover:text-[#D4AF37] hover:border-[#D4AF37] flex items-center gap-1.5 transition-all"
+            className="h-7 px-2.5 rounded-lg bg-[#202127] border border-[#2D3139] text-[11px] text-[#A0A0A0] hover:text-[#D9AA37] hover:border-[#D9AA37] flex items-center gap-1.5 transition-all cursor-pointer"
             title="Kelola & Pulihkan Pekerjaan Produksi (SQLite)"
           >
-            <Clock size={12} className="text-[#D4AF37]" />
+            <Clock size={12} className="text-[#D9AA37]" />
             <span>Pekerjaan</span>
           </button>
         </div>
@@ -749,6 +840,7 @@ export const CreativeStudioView: React.FC<CreativeStudioViewProps> = ({
                 availableAccounts={flowAccounts.map((a) => ({ id: a.id, name: a.name, profileId: a.profileId }))}
                 selectedAccountId={selectedAccountId}
                 onSelectAccount={(newAccId) => {
+                  accountPickedByUserRef.current = true;
                   setSelectedAccountId(newAccId);
                   if (activeProject) {
                     handleSaveProject({ ...activeProject, targetAccountId: newAccId });
@@ -768,7 +860,7 @@ export const CreativeStudioView: React.FC<CreativeStudioViewProps> = ({
 
         {viewMode !== "canvas" &&
           (viewMode === "director" && activeProject && projectStoreReady ? (
-          <div className="relative z-10 flex-1 flex flex-col min-h-0 bg-[#0D0F12]">
+          <div className="relative z-10 flex-1 flex flex-col min-h-0 bg-[#141519]">
             <StudioErrorBoundary onBackToCanvas={() => setViewMode("canvas")}>
               <DirectorView
                 project={activeProject}
@@ -785,7 +877,7 @@ export const CreativeStudioView: React.FC<CreativeStudioViewProps> = ({
             </StudioErrorBoundary>
           </div>
         ) : activeProject && projectStoreReady ? (
-          <div className="relative z-10 flex-1 flex flex-col min-h-0 bg-[#0D0F12]">
+          <div className="relative z-10 flex-1 flex flex-col min-h-0 bg-[#141519]">
             <StudioErrorBoundary onBackToCanvas={() => setViewMode("canvas")}>
               <StudioEditor
                 project={activeProject}

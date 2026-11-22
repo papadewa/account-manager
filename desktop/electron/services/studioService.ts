@@ -7,6 +7,7 @@ import { assetManager } from "./assetManager.js";
 import { synthesizeVoiceover } from "./ttsService.js";
 import { reconcileTimeline } from "./studioTimelineBuilder.js";
 import { buildComposition, isTrackAudible, isTrackVisible, normalizeTransition } from "../../src/studio/composition.js";
+import { narrationOnly } from "../../../shared/narration.js";
 import { slideFilterChain } from "../../src/studio/transitions.js";
 import { buildCrossfadeStitchPlan } from "../../src/studio/crossfade.js";
 import type { ClipTransition } from "../../src/studio/types.js";
@@ -368,6 +369,8 @@ export async function studioRenderMaster(payload: StudioRenderPayload): Promise<
       const voiceOut = path.join(tempDir, `voice_${i + 1}.mp3`);
 
       let hasVoice = false;
+      // Character dialogue is not rendered here: it comes with the video audio.
+      const narratorText = narrationOnly(clip.narrationText);
 
       // A muted/hidden A1 lane contributes no narration; the shot keeps its
       // picture and source audio.
@@ -376,9 +379,9 @@ export async function studioRenderMaster(payload: StudioRenderPayload): Promise<
       } else if (clip.ttsAudioPath && fs.existsSync(clip.ttsAudioPath) && fs.statSync(clip.ttsAudioPath).size > 100) {
         fs.copyFileSync(clip.ttsAudioPath, voiceOut);
         hasVoice = true;
-      } else if (clip.narrationText && clip.narrationText.trim()) {
+      } else if (narratorText) {
         try {
-          await synthesizeVoiceover(voiceModel, clip.narrationText.trim(), voiceOut);
+          await synthesizeVoiceover(voiceModel, narratorText, voiceOut);
           if (fs.existsSync(voiceOut) && fs.statSync(voiceOut).size > 100) {
             hasVoice = true;
           }

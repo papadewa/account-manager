@@ -231,6 +231,43 @@ describe("Character reference image lands in the Google Flow prompt column", () 
     expect(second.evidence?.thumbnailConfirmed).toBe(true);
   }, 20000);
 
+  it("clears the previous shot's reference chip before dropping this shot's image", async () => {
+    // Live evidence (shot #4, 21 Nov 2026): the native drop added its chip next
+    // to the one shot #3 left behind, so Flow rendered with two references.
+    let domRef: JSDOM | null = null;
+    const staleChip = `
+      <flow-ingredient-chip>
+        <span class="hover-icon-overlay"><mat-icon>cancel</mat-icon></span>
+        <img src="https://flow.example/previous-shot-character.png">
+      </flow-ingredient-chip>
+      <script>
+        document.querySelector('.hover-icon-overlay').addEventListener('click', function () {
+          this.closest('flow-ingredient-chip').remove();
+        });
+      </script>
+    `;
+    const bridge = makePromptBridge(`${PROMPT_BOX_HTML}${staleChip}`, (dom) => {
+      domRef = dom;
+      dom.window.document.querySelector(".prompt-box-content")!.insertAdjacentHTML(
+        "beforeend",
+        '<flow-ingredient-chip><img src="https://flow.example/shot-4-character.png"></flow-ingredient-chip>'
+      );
+    });
+
+    const result = await flowPageAgent.attachReferenceImage(
+      bridge,
+      { filePath: "C:/refs/shot-4.png", mimeType: "image/png" },
+      { chipTimeoutMs: 1200, thumbnailTimeoutMs: 600, dropChipTimeoutMs: 1200 }
+    );
+
+    expect(result.success).toBe(true);
+    expect(result.evidence?.clearedChips).toBe(1);
+    expect(result.evidence?.chipCountBefore).toBe(0);
+    expect(result.evidence?.chipCountAfter).toBe(1);
+    expect(result.evidence?.chipImageSrc).toBe("https://flow.example/shot-4-character.png");
+    expect(domRef!.window.document.querySelectorAll("flow-ingredient-chip").length).toBe(1);
+  }, 20000);
+
   it("does not pass off a stale chip from a previous shot as this shot's character image", async () => {
     const bridge = makePromptBridge(
       `${PROMPT_BOX_HTML}<flow-ingredient-chip><img src="https://flow.example/previous-shot-character.png"></flow-ingredient-chip>`,

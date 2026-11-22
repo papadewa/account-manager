@@ -72,6 +72,8 @@ export interface ShotItem {
   shotType: "Wide" | "Close-up" | "Medium" | "Drone" | "POV" | "Over-the-shoulder";
   characters: string[]; // e.g. ["@hero"]
   visualPrompt: string;
+  /** Explicit dialogue the video generator should speak; narration never goes here. */
+  dialogue?: string;
   narration?: string;
   sfx?: string;
   durationSeconds: number;
@@ -95,6 +97,9 @@ export interface ShotItem {
   narrationTrimStart?: number;
   /** Narration gain (0..2). */
   narrationGain?: number;
+  /** Per-clip narration fade envelope; absent falls back to the voiceover fades. */
+  narrationFadeIn?: number;
+  narrationFadeOut?: number;
   referenceImage?: string; // Local path of the shot's reference image
   referenceNote?: string; // Description of the reference image sent with the prompt
   assetId?: string; // Canonical asset reference
@@ -133,6 +138,8 @@ export interface SoundtrackItem {
    *  0.75s (or a quarter of the project when shorter) fade. */
   fadeIn?: number;
   fadeOut?: number;
+  /** Duck the bed while narration plays; absent keeps the historical ducking. */
+  duck?: boolean;
 }
 
 export interface MusicCue {
@@ -156,6 +163,8 @@ export interface MusicCue {
   trimStart?: number;
   fadeIn?: number;
   fadeOut?: number;
+  /** Duck this cue while narration plays; absent keeps the historical ducking. */
+  duck?: boolean;
   /** Shots covered by this cue; used by the timeline to keep cue edges on cuts. */
   shotIds?: string[];
   excludedFromRender?: boolean;
@@ -570,7 +579,32 @@ export function migrateStudioProject(raw: any): StudioProject {
         shotType: s.shotType || "Wide",
         characters: Array.isArray(s.characters) ? s.characters : [],
         visualPrompt: s.visualPrompt || "",
+        dialogue: typeof s.dialogue === "string" ? s.dialogue : "",
         narration: s.narration || "",
+        narrationGain:
+          typeof s.narrationGain === "number" && Number.isFinite(s.narrationGain)
+            ? Math.max(0, s.narrationGain)
+            : undefined,
+        narrationStartOffset:
+          typeof s.narrationStartOffset === "number" && Number.isFinite(s.narrationStartOffset)
+            ? s.narrationStartOffset
+            : undefined,
+        narrationDuration:
+          typeof s.narrationDuration === "number" && Number.isFinite(s.narrationDuration)
+            ? s.narrationDuration
+            : undefined,
+        narrationTrimStart:
+          typeof s.narrationTrimStart === "number" && Number.isFinite(s.narrationTrimStart)
+            ? s.narrationTrimStart
+            : undefined,
+        narrationFadeIn:
+          typeof s.narrationFadeIn === "number" && Number.isFinite(s.narrationFadeIn)
+            ? Math.max(0, s.narrationFadeIn)
+            : undefined,
+        narrationFadeOut:
+          typeof s.narrationFadeOut === "number" && Number.isFinite(s.narrationFadeOut)
+            ? Math.max(0, s.narrationFadeOut)
+            : undefined,
         sfx: s.sfx || "",
         durationSeconds: s.durationSeconds || 5,
         trimStart: typeof s.trimStart === "number" ? s.trimStart : 0,
@@ -638,6 +672,11 @@ export function migrateStudioProject(raw: any): StudioProject {
                 : "idle",
             error: typeof cue.error === "string" ? cue.error : undefined,
             volume: Number.isFinite(Number(cue.volume)) ? Number(cue.volume) : undefined,
+            trackId: typeof cue.trackId === "string" && cue.trackId ? cue.trackId : undefined,
+            trimStart: Number.isFinite(Number(cue.trimStart)) ? Number(cue.trimStart) : undefined,
+            fadeIn: Number.isFinite(Number(cue.fadeIn)) ? Number(cue.fadeIn) : undefined,
+            fadeOut: Number.isFinite(Number(cue.fadeOut)) ? Number(cue.fadeOut) : undefined,
+            duck: cue.duck === false ? false : undefined,
             shotIds: Array.isArray(cue.shotIds)
               ? cue.shotIds.filter((id: any) => typeof id === "string")
               : undefined,

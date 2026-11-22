@@ -1,0 +1,468 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>ASDS Director — proposal v4</title>
+  <meta name="description" content="Usulan desain Director: lima tahap sebagai navigasi, brief cerita, prompt per shot, dan handoff ke Flow Canvas. Terisolasi dari aplikasi." />
+  <link rel="stylesheet" href="styles-v4.css" />
+</head>
+<body>
+  <div class="app" id="app">
+
+    <!-- ============================ topbar ============================ -->
+    <header class="topbar">
+      <div class="topbar__brand">
+        <span class="mark" aria-hidden="true">A</span>
+        <div class="topbar__id">
+          <span class="topbar__project">Warisan Terkunci</span>
+          <span class="topbar__sub">Drama keluarga · 24 episode</span>
+        </div>
+        <span class="usulan">usulan v4</span>
+      </div>
+
+      <nav class="modes" id="modes" aria-label="Papan kerja">
+        <button class="mode" type="button" data-mode="director" aria-pressed="true">Direktur</button>
+        <button class="mode" type="button" data-mode="serial" aria-pressed="false">Peta serial</button>
+        <button class="mode" type="button" data-mode="compare" aria-pressed="false">Bandingkan</button>
+        <button class="mode" type="button" data-mode="sheet" aria-pressed="false">Lembar produksi</button>
+      </nav>
+
+      <div class="topbar__tools">
+        <span class="savestate" id="saveState">tersimpan di browser</span>
+        <button class="iconbtn" type="button" id="undoBtn" title="Urungkan (Ctrl+Z)" aria-label="Urungkan">&#8630;</button>
+        <button class="iconbtn" type="button" id="redoBtn" title="Ulangi (Ctrl+Shift+Z)" aria-label="Ulangi">&#8631;</button>
+        <button class="ghostbtn" type="button" id="exportBtn">Ekspor</button>
+        <button class="ghostbtn" type="button" id="importBtn">Impor</button>
+        <input type="file" id="importFile" accept=".json,application/json" hidden />
+        <button class="ghostbtn ghostbtn--quiet" type="button" id="resetData">Reset</button>
+        <button class="ghostbtn agenttoggle" type="button" id="agentToggle" aria-pressed="false" aria-controls="agent">Asisten</button>
+      </div>
+    </header>
+
+    <!-- ============================ direktur ============================ -->
+    <section class="mode-panel" id="mode-director">
+      <div class="workbench">
+
+        <!-- rail: episode -->
+        <aside class="reel" aria-label="Daftar episode">
+          <div class="reel__top">
+            <span>Episode</span>
+            <span class="reel__count" id="reelCount">3 / 24</span>
+          </div>
+          <div class="reel__list" id="reelList"></div>
+          <p class="reel__foot">24 episode direncanakan. Tiga sudah punya shot.</p>
+        </aside>
+
+        <!-- center: episode + lima tahap -->
+        <div class="center">
+          <div class="episodebar">
+            <div class="episodebar__id">
+              <h1 id="tabsEpisode">EP 01 — Pembukaan</h1>
+              <p class="episodebar__logline">
+                Nadia menemukan berkas tanah ayahnya di laci suaminya, dengan tanda tangan
+                yang tidak mungkin ada.
+              </p>
+
+              <dl class="specs">
+                <div><dt>Format</dt><dd>9:16</dd></div>
+                <div><dt>Episode</dt><dd id="specEpisodes">3<span>/24</span></dd></div>
+                <div><dt>Target</dt><dd id="specTarget">72<span>dtk</span></dd></div>
+                <div><dt>Shot</dt><dd id="specShots">10</dd></div>
+              </dl>
+            </div>
+
+            <div class="episodebar__handoff">
+              <button class="handoff" type="button" id="handoff">
+                <span>Kirim ke Flow Canvas</span>
+                <span class="handoff__sub" id="handoffSub">10 shot · 72 dtk</span>
+              </button>
+              <p class="handoff__note" id="handoffNote">Gerbang storyboard belum lulus.</p>
+            </div>
+          </div>
+
+          <nav class="stages" id="stages" aria-label="Tahap produksi"></nav>
+
+          <!-- 01 · Develop -->
+          <section class="panel" id="panel-develop">
+            <div class="panel__head">
+              <div class="panel__title">
+                <h2>Develop</h2>
+                <p class="panel__contract">Premis, karakter, peta 24 episode, dan target durasi.</p>
+                <p class="panel__gate" id="gate-develop"></p>
+              </div>
+              <button class="tinybtn" type="button" id="run-develop">Susun blueprint</button>
+            </div>
+
+            <div class="brief">
+              <label class="brief__field brief__field--wide">
+                <span>Premis</span>
+                <textarea id="briefConcept" rows="3"></textarea>
+              </label>
+
+              <div class="brief__grid">
+                <label class="brief__field">
+                  <span>Genre</span>
+                  <select id="briefGenre">
+                    <option>Drama keluarga</option>
+                    <option>Fantasi misteri</option>
+                    <option>Thriller</option>
+                    <option>Romansa</option>
+                    <option>Horor</option>
+                    <option>Komedi gelap</option>
+                  </select>
+                </label>
+                <label class="brief__field">
+                  <span>Target durasi</span>
+                  <span class="brief__unit">
+                    <input id="briefTarget" type="number" min="30" max="180" step="1" />
+                    <em>dtk</em>
+                  </span>
+                </label>
+              </div>
+
+              <div class="brief__grid">
+                <label class="brief__field">
+                  <span>Tone &amp; ritme</span>
+                  <input id="briefTone" type="text" />
+                </label>
+                <label class="brief__field">
+                  <span>Gaya sinematik</span>
+                  <input id="briefStyle" type="text" />
+                </label>
+              </div>
+
+              <p class="brief__foot">Brief ini yang dibaca agen saat menulis 24 episode. Perubahan disimpan di browser ini.</p>
+            </div>
+          </section>
+
+          <!-- 02 · Write -->
+          <section class="panel" id="panel-script" hidden>
+            <div class="panel__head">
+              <div class="panel__title">
+                <h2>Write</h2>
+                <p class="panel__contract" id="scriptNote">Naskah per episode: hook, satu konflik, cliffhanger.</p>
+                <p class="panel__gate" id="gate-script"></p>
+              </div>
+              <button class="tinybtn" type="button" id="run-script">Tulis ulang naskah</button>
+            </div>
+            <div class="coverage" id="coverage"></div>
+            <article class="script" id="script"></article>
+          </section>
+
+          <!-- 03 · Storyboard -->
+          <section class="panel" id="panel-board" hidden>
+            <div class="panel__head">
+              <div class="panel__title">
+                <h2>Storyboard</h2>
+                <p class="panel__contract" id="boardNote">Daftar shot, lensa, durasi, batas 8 dtk per shot.</p>
+                <p class="panel__gate" id="gate-board"></p>
+              </div>
+              <div class="panel__actions">
+                <button class="ghostbtn" type="button" id="toContinuity">Kontinuitas</button>
+                <button class="ghostbtn" type="button" id="addShot">Tambah shot</button>
+                <button class="tinybtn" type="button" id="run-board">Pecah jadi shot</button>
+              </div>
+            </div>
+            <div class="filterbar" id="filterBar" hidden></div>
+            <ol class="board" id="board"></ol>
+          </section>
+
+          <!-- 03b · kontinuitas, sub-tampilan dari Storyboard -->
+          <section class="panel" id="panel-continuity" hidden>
+            <div class="panel__head">
+              <div class="panel__title">
+                <h2>Kontinuitas</h2>
+                <p class="panel__contract" id="continuityNote">Tokoh dan properti dilacak dari shot, bukan dari catatan terpisah.</p>
+                <p class="panel__gate" id="gate-continuity"></p>
+              </div>
+              <div class="panel__actions">
+                <button class="ghostbtn" type="button" id="toBoard">Kembali ke shot</button>
+              </div>
+            </div>
+            <div id="continuity"></div>
+          </section>
+
+          <!-- 04 · Video prompt -->
+          <section class="panel" id="panel-prompts" hidden>
+            <div class="panel__head">
+              <div class="panel__title">
+                <h2>Video prompt</h2>
+                <p class="panel__contract">Prompt per shot: 9:16, anchor gaya, gerak kamera, frame rujukan.</p>
+                <p class="panel__gate" id="gate-prompts"></p>
+              </div>
+              <button class="tinybtn" type="button" id="run-prompts">Susun prompt</button>
+            </div>
+            <ol class="prompts" id="promptsList"></ol>
+          </section>
+
+          <!-- 05 · Edit -->
+          <section class="panel" id="panel-pacing" hidden>
+            <div class="panel__head">
+              <div class="panel__title">
+                <h2>Edit</h2>
+                <p class="panel__contract">Timeline 72 dtk, urutan cut, dan kesiapan handoff.</p>
+                <p class="panel__gate" id="gate-pacing"></p>
+              </div>
+              <div class="panel__actions">
+                <div class="playbar">
+                  <button class="playbtn" type="button" id="playBtn" aria-pressed="false">
+                    <span class="playbtn__icon" aria-hidden="true">&#9654;</span>
+                    <span id="playLabel">Putar</span>
+                  </button>
+                  <span class="playbar__readout" id="playReadout">00:00 / 00:00</span>
+                </div>
+                <button class="tinybtn" type="button" id="run-pacing">Susun cut</button>
+              </div>
+            </div>
+
+            <div class="rulerwrap">
+              <div class="ruler" id="ruler" aria-label="Garis waktu shot"></div>
+              <div class="playhead" id="playhead" hidden aria-hidden="true"></div>
+            </div>
+            <p class="ruler__scale" id="rulerScale"></p>
+
+            <div class="metrics" id="metrics"></div>
+
+            <div class="checks">
+              <div class="checks__head">
+                <h3>Pemeriksaan sebelum handoff</h3>
+                <p>Dihitung dari shot, durasi, dan peta beat. Bukan dari teks naskah.</p>
+              </div>
+              <ul class="checks__list" id="checksList"></ul>
+            </div>
+          </section>
+
+          <p class="panel__summary" id="pacingSummary" hidden></p>
+        </div>
+
+        <!-- inspector: monitor + sunting shot -->
+        <aside class="monitor" aria-label="Monitor dan suntingan shot">
+          <div class="monitor__head">
+            <span>Monitor</span>
+            <span class="monitor__live"><i class="dot" aria-hidden="true"></i>belum dirender</span>
+          </div>
+
+          <div class="frame" id="frame">
+            <div class="frame__thirds" aria-hidden="true"></div>
+            <p class="frame__tc" id="frameTc">00:00</p>
+            <p class="frame__shot" id="frameShot">SHOT 01</p>
+            <p class="frame__type" id="frameType">Wide</p>
+          </div>
+
+          <div class="monitor__body">
+            <div id="monitorView">
+              <h3 id="shotAction"></h3>
+              <dl class="shotmeta" id="shotMeta"></dl>
+
+              <p class="promptlabel">Prompt video</p>
+              <p class="prompt" id="shotPrompt"></p>
+
+              <details class="builder" id="builder">
+                <summary>Susun prompt</summary>
+                <div class="buildergrid">
+                  <label class="field"><span>Subjek</span><input id="pbSubject" type="text" /></label>
+                  <label class="field"><span>Wardrobe &amp; properti</span><input id="pbWardrobe" type="text" /></label>
+                  <label class="field"><span>Lensa</span><input id="pbLens" type="text" placeholder="35mm, f/2" /></label>
+                  <label class="field"><span>Cahaya</span><input id="pbLight" type="text" placeholder="lampu meja hangat" /></label>
+                  <label class="field"><span>Gerak kamera</span><input id="pbMovement" type="text" /></label>
+                  <label class="field"><span>Negatif</span><input id="pbNegative" type="text" placeholder="tanpa teks, tanpa logo" /></label>
+                </div>
+                <p class="builder__preview" id="builderPreview"></p>
+                <div class="builder__tools">
+                  <button class="tinybtn" type="button" id="builderApply">Pakai prompt ini</button>
+                  <button class="ghostbtn" type="button" id="builderCopy">Salin</button>
+                  <span class="builder__status" id="builderStatus"></span>
+                </div>
+              </details>
+
+              <p class="promptlabel">Catatan shot</p>
+              <ul class="shotissues" id="shotIssues"></ul>
+            </div>
+
+            <form class="editor" id="shotEditor" autocomplete="off" novalidate>
+              <p class="promptlabel">Sunting shot</p>
+
+              <div class="editgrid">
+                <label class="field">
+                  <span>Tipe</span>
+                  <select id="editType">
+                    <option>Wide</option>
+                    <option>Close-up</option>
+                    <option>Medium</option>
+                    <option>Drone</option>
+                    <option>POV</option>
+                    <option>Over-the-shoulder</option>
+                  </select>
+                </label>
+                <label class="field">
+                  <span>Durasi</span>
+                  <input id="editDur" type="number" min="1" max="30" step="1" />
+                </label>
+              </div>
+
+              <label class="field">
+                <span>Kamera &amp; gerak</span>
+                <input id="editCamera" type="text" />
+              </label>
+
+              <label class="field">
+                <span>Lokasi</span>
+                <input id="editLoc" type="text" />
+              </label>
+
+              <label class="field">
+                <span>Karakter <em>pisahkan dengan koma</em></span>
+                <input id="editChars" type="text" />
+              </label>
+
+              <label class="field">
+                <span>Properti <em>pisahkan dengan koma</em></span>
+                <input id="editProps" type="text" />
+              </label>
+
+              <label class="field">
+                <span>Aksi adegan</span>
+                <textarea id="editAction" rows="3"></textarea>
+              </label>
+
+              <label class="field">
+                <span>Prompt video</span>
+                <textarea id="editPrompt" rows="4"></textarea>
+              </label>
+
+              <label class="field">
+                <span>Frame rujukan</span>
+                <input id="editFrameRef" type="text" placeholder="frame terakhir shot 03" />
+              </label>
+
+              <div class="editor__tools">
+                <button type="button" data-op="up">Naik</button>
+                <button type="button" data-op="down">Turun</button>
+                <button type="button" data-op="duplicate">Duplikat</button>
+                <button type="button" data-op="delete">Hapus</button>
+              </div>
+            </form>
+          </div>
+        </aside>
+
+        <!-- dock: asisten penulis -->
+        <aside class="agent" id="agent" aria-label="Asisten penulis">
+          <div class="agent__head">
+            <div>
+              <h2>Asisten penulis</h2>
+              <p class="agent__state" id="agentState"><i class="dot dot--ok" aria-hidden="true"></i>sesi siap</p>
+            </div>
+            <button class="agent__close" type="button" id="agentClose" aria-label="Tutup asisten">&times;</button>
+          </div>
+
+          <section class="agent__session" aria-label="Sesi LLM">
+            <div class="agent__sessionhead">
+              <span>Sesi LLM</span>
+              <span class="agent__sessionsource" id="sessionState">Dola 1</span>
+            </div>
+
+            <div class="agent__sessionrow">
+              <select id="sessionProvider" aria-label="Akun sesi LLM">
+                <option>Dola · Dola 1</option>
+                <option>Gemini</option>
+                <option>ChatGPT</option>
+                <option>Claude</option>
+              </select>
+              <button class="agent__sessionbtn" type="button" id="sessionOpen">Buka tab</button>
+            </div>
+
+            <label class="agent__check">
+              <input type="checkbox" id="sessionStored" checked />
+              <span>Pakai sesi web tersimpan, tanpa API key</span>
+            </label>
+
+            <p class="agent__fallback" id="sessionFallback" hidden></p>
+          </section>
+
+          <section class="agent__shot" id="agentShot"></section>
+
+          <section class="agent__log">
+            <div class="agent__loghead">
+              <h3>Catatan kerja</h3>
+              <span>sesi ini</span>
+            </div>
+            <ol id="agentLog"></ol>
+          </section>
+
+          <div class="agent__handoff" id="agentHandoff"></div>
+        </aside>
+
+      </div>
+    </section>
+
+    <!-- ============================ peta serial ============================ -->
+    <section class="mode-panel mode-panel--scroll" id="mode-serial" hidden>
+      <div class="modehead">
+        <div>
+          <h2 class="modehead__title">Peta serial</h2>
+          <p id="serialSummary"></p>
+        </div>
+        <ul class="legend">
+          <li data-state="pass">hook bekerja</li>
+          <li data-state="warn">catatan</li>
+          <li data-state="idle">belum ditulis</li>
+        </ul>
+      </div>
+      <ol class="serialmap" id="serialMap"></ol>
+    </section>
+
+    <!-- ============================ bandingkan ============================ -->
+    <section class="mode-panel mode-panel--scroll" id="mode-compare" hidden>
+      <div class="modehead">
+        <div>
+          <h2 class="modehead__title">Bandingkan dua cut</h2>
+          <p>Selisih per shot: durasi, tipe, kesiapan prompt. Angka negatif berarti cut B lebih pendek.</p>
+        </div>
+        <div class="modehead__picks">
+          <label class="field">
+            <span>Cut A</span>
+            <select id="cmpA"></select>
+          </label>
+          <label class="field">
+            <span>Cut B</span>
+            <select id="cmpB"></select>
+          </label>
+        </div>
+      </div>
+      <div id="compare" class="compare"></div>
+    </section>
+
+    <!-- ============================ lembar produksi ============================ -->
+    <section class="mode-panel mode-panel--scroll" id="mode-sheet" hidden>
+      <div class="modehead">
+        <div>
+          <h2 class="modehead__title">Lembar produksi</h2>
+          <p id="sheetNote"></p>
+        </div>
+        <div class="modehead__picks">
+          <label class="field">
+            <span>Episode</span>
+            <select id="sheetEpisode"></select>
+          </label>
+          <button class="tinybtn" type="button" id="printSheet">Cetak</button>
+        </div>
+      </div>
+      <div class="sheet" id="sheet"></div>
+    </section>
+
+    <!-- ============================ status ============================ -->
+    <footer class="statusbar">
+      <span class="statusbar__note">
+        UI terisolasi: data contoh di browser ini saja. Tidak ada import ke
+        <code>desktop/</code>, tidak ada build, tidak ada tulisan ke proyek.
+      </span>
+      <span class="statusbar__meta">asds-director-ui · v4</span>
+    </footer>
+  </div>
+
+  <script src="data.js"></script>
+  <script src="app.js"></script>
+  <script src="assistant-v4.js"></script>
+</body>
+</html>

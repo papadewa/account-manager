@@ -3,6 +3,7 @@ import { isTrackAudible } from "./composition";
 
 export function toMediaUrl(filePath?: string): string | undefined {
   if (!filePath) return undefined;
+  if (/^(data:|https?:|media:)/i.test(filePath)) return filePath;
   return `media:///${filePath.replace(/\\/g, "/")}`;
 }
 

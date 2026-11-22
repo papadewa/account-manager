@@ -137,6 +137,40 @@ async function waitForChipThumbnail(
   return { chipState, newImage };
 }
 
+/**
+ * Removes reference chips left in the prompt column by a previous shot.
+ *
+ * The native drag-and-drop attach path never touched existing chips, so the
+ * first reference of shot N silently rendered together with shot N-1's
+ * character image. Clearing keeps the submitted references equal to the
+ * references the canvas actually wired to this shot.
+ */
+async function clearPromptChips(bridge: FlowBrowserBridge): Promise<number> {
+  let cleared = 0;
+  for (let pass = 0; pass < 12; pass += 1) {
+    const res = await bridge.executeInPage<{ clicked: boolean }>(`
+      const chips = querySelectorAllDeep('flow-ingredient-chip');
+      if (chips.length === 0) return { clicked: false };
+      const removable = chips.find((chip) => {
+        const icon = chip.querySelector('.hover-icon-overlay mat-icon');
+        return icon && /cancel|close|delete|hapus/i.test(String(icon.textContent || ''));
+      });
+      if (!removable) return { clicked: false };
+      const remove = removable.querySelector('.hover-icon-overlay');
+      remove.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true }));
+      remove.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+      triggerFullClick(remove);
+      return { clicked: true };
+    `);
+    if (!res.success || !res.data?.clicked) break;
+    cleared += 1;
+    await sleep(450);
+    const state = await readChipState(bridge);
+    if (state.chips === 0) break;
+  }
+  return cleared;
+}
+
 function buildReferenceEvidence(params: {
   method: string;
   fileName?: string;
@@ -348,7 +382,11 @@ export class FlowPageAgent {
       const supported = availableDurations.length ? availableDurations : [8];
       const targetDuration = supported.find((value) => value >= requestedDuration) ?? supported[supported.length - 1];
 
-      const modeIsAlreadyVideo = /video|veo/i.test(labelOf(pill));
+      // Flow does not always repeat the mode inside the pill label (it can read
+      // "16:9 · 8s" while the Veo/video tab is active). A settings sheet that
+      // lists second-based durations is itself proof of video mode: image
+      // generation has no duration in seconds.
+      const modeIsAlreadyVideo = /video|veo/i.test(labelOf(pill)) || durationOptions().length > 0;
       if (!modeIsAlreadyVideo) {
         let videoTab = null;
         for (const b of controls()) {
@@ -416,7 +454,8 @@ export class FlowPageAgent {
       const pillDuration = durationOf(actualPillText);
       const actualDuration = pillDuration ?? (panelDurationSelected ? targetDuration : null);
 
-      if (!/video|veo/i.test(actualPillText)) {
+      const videoModeConfirmed = /video|veo/i.test(actualPillText) || availableDurations.length > 0;
+      if (!videoModeConfirmed) {
         return {
           success: false,
           appliedAspect: actualAspect || targetAspect,
@@ -424,7 +463,7 @@ export class FlowPageAgent {
           requestedDuration,
           actualPillText,
           availableDurations,
-          error: 'FLOW_MODE_NOT_VIDEO: Mode Google Flow tidak berubah ke Video.',
+          error: 'FLOW_MODE_NOT_VIDEO: Mode Google Flow tidak berubah ke Video. pill="' + actualPillText + '" durations=[' + availableDurations.join(',') + ']',
         };
       }
       if (!aspectButton) {
@@ -679,8 +718,28 @@ export class FlowPageAgent {
     // an attach can prove it added the requested image instead of succeeding
     // on a chip left over from a previous shot's character.
     const chipSnapshot = await readChipState(bridge);
-    const chipsBefore = chipSnapshot.chips;
-    const previousChipImages: string[] = chipSnapshot.images;
+    let chipsBefore = chipSnapshot.chips;
+    let previousChipImages: string[] = chipSnapshot.images;
+
+    // Clear what a previous shot left behind before attaching this shot's first
+    // reference. A second reference (index > 0) must keep the first one.
+    let clearedChips = 0;
+    if (!options.preserveExistingChips) {
+      clearedChips = await clearPromptChips(bridge);
+      if (clearedChips > 0) {
+        const cleared = await readChipState(bridge);
+        chipsBefore = cleared.chips;
+        previousChipImages = cleared.images;
+        flowLogger.info(
+          `Cleared ${clearedChips} stale reference chip(s) from a previous shot before attaching the new reference.`
+        );
+      }
+      if (chipsBefore > 0) {
+        flowLogger.warn(
+          `REFERENCE_STALE_CHIP_REMAINS: ${chipsBefore} chip referensi lama tidak dapat dihapus dari kotak prompt.`
+        );
+      }
+    }
     const previousImages = new Set(previousChipImages);
     const droppedFileName = imageInfo.filePath
       ? String(imageInfo.filePath).split(/[\\/]/).pop()
@@ -725,6 +784,7 @@ export class FlowPageAgent {
                 chipsBefore,
                 chipState: thumbnail.chipState,
                 newImage: thumbnail.newImage,
+                clearedChips,
                 chipConfirmed: true,
               });
               if (evidence.warning) flowLogger.warn(evidence.warning);
@@ -787,6 +847,7 @@ export class FlowPageAgent {
                   chipsBefore,
                   chipState: thumbnail.chipState,
                   newImage: thumbnail.newImage,
+                  clearedChips,
                   chipConfirmed: true,
                 }),
               };
@@ -818,12 +879,13 @@ export class FlowPageAgent {
           return {
             success: true,
             method: "cdp_file_input",
-            evidence: buildReferenceEvidence({
+                            evidence: buildReferenceEvidence({
               method: "cdp_file_input",
               fileName: droppedFileName,
               chipsBefore,
               chipState: thumbnail.chipState,
               newImage: thumbnail.newImage,
+              clearedChips,
               chipConfirmed: true,
             }),
           };
@@ -1164,6 +1226,20 @@ export class FlowPageAgent {
         await new Promise(r => setTimeout(r, 300));
       }
       const preClickButtonDisabled = genBtn ? (genBtn.disabled || genBtn.getAttribute('aria-disabled') === 'true') : false;
+      // Flow keeps the rejection banner of a previous failed render on screen.
+      // Reading every matching element after the click treated that stale
+      // banner as this submission's rejection and aborted a generation Flow had
+      // actually accepted. Only banners that appear after this click count.
+      const readErrorBanners = () => querySelectorAllDeep('[role="alert"], .error, .toast-error, [class*="error"], [class*="alert"]')
+        .map((eb) => {
+          const r = eb.getBoundingClientRect();
+          return {
+            text: (eb.innerText || '').trim().replace(/\\s+/g, ' '),
+            visible: r.width > 0 && r.height > 0 && r.bottom > 0 && r.top < window.innerHeight,
+          };
+        })
+        .filter((b) => b.text.length > 5 && /error|quota|kuota|fail|gagal|unable|tidak dapat|policy|kebijakan|limit|batas/i.test(b.text));
+      const bannersBeforeClick = new Set(readErrorBanners().map((b) => b.text));
       const clickTimestamp = Date.now();
       const btnRect = genBtn ? genBtn.getBoundingClientRect() : null;
       const buttonRect = btnRect && btnRect.width > 0 && btnRect.height > 0
@@ -1213,13 +1289,12 @@ export class FlowPageAgent {
         if (!state.postClickButtonDisabled && attempt >= 1) break;
       }
 
-      // 4. Check for error banners (fail-fast)
-      const errorBanners = querySelectorAllDeep('[role="alert"], .error, .toast-error, [class*="error"], [class*="alert"]');
-      for (const eb of errorBanners) {
-        const errTxt = (eb.innerText || '').trim();
-        if (errTxt.length > 5 && /error|quota|kuota|fail|gagal|unable|tidak dapat|policy|kebijakan|limit|batas/i.test(errTxt)) {
-          return { success: false, buttonFound: true, errorText: errTxt, clickTimestamp };
-        }
+      // 4. Check for error banners that appeared after this click (fail-fast).
+      // A banner already on screen before the click belongs to a previous
+      // attempt and must not fail the generation we just submitted.
+      const freshError = readErrorBanners().find((b) => b.visible && !bannersBeforeClick.has(b.text));
+      if (freshError) {
+        return { success: false, buttonFound: true, errorText: freshError.text, clickTimestamp };
       }
 
       // 5. Post-click state verification
@@ -1251,7 +1326,11 @@ export class FlowPageAgent {
     if (!d?.success) {
       return {
         success: false,
-        error: d?.error || "Submission tidak diterima oleh Google Flow.",
+        error:
+          d?.error ||
+          (d?.errorText
+            ? `FLOW_ERROR_BANNER: ${d.errorText}`
+            : "Submission tidak diterima oleh Google Flow."),
       };
     }
 

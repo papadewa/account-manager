@@ -16,6 +16,7 @@ import { synthesizeVoiceover } from "../ttsService.js";
 import type { WorkflowNode, WorkflowExecutionContext } from "./workflowTypes.js";
 import type { ExecutionNodeStatus } from "../../../../shared/studioExecution.js";
 import { composeShotPrompt } from "../../../../shared/shotPrompt.js";
+import { narrationOnly } from "../../../../shared/narration.js";
 import { analyzeCanvasExecution } from "../../../../shared/canvasExecution.js";
 import { buildCanvasOverlayClips } from "../../../../shared/canvasOverlays.js";
 import { buildCharacterReferenceSheet } from "../characterConsistencyService.js";
@@ -428,7 +429,9 @@ export class WorkflowExecutors {
 
     for (const shot of project.shots || []) {
       if (!queuedIds.has(shot.id)) continue;
-      if (!shot.narration || !shot.narration.trim()) continue;
+      // A1 is narrator-only; character dialogue ships with the video audio.
+      const narratorText = narrationOnly(shot.narration);
+      if (!narratorText) continue;
       if (shot.ttsAudioPath && fs.existsSync(shot.ttsAudioPath)) continue;
       if (context.abortSignal?.aborted) throw new Error("EXECUTION_CANCELLED");
       hooks.onProgress(node.id, {
@@ -436,7 +439,7 @@ export class WorkflowExecutors {
         message: `Membuat voiceover Shot #${shot.shotNumber}...`,
       });
       const filePath = path.join(tempDir, `tts_${hooks.executionId}_${shot.id}.mp3`);
-      await synthesizeVoiceover(voice, shot.narration.trim(), filePath);
+      await synthesizeVoiceover(voice, narratorText, filePath);
       if (!fs.existsSync(filePath) || fs.statSync(filePath).size <= 100) {
         throw new Error(`TTS_FAILED: Shot #${shot.shotNumber}`);
       }

@@ -290,8 +290,15 @@ export function buildComposition(project: StudioProject, options: CompositionOpt
         durationFrames: voiceFrames,
         sourceInFrame: narrationIn,
         gain: Math.max(0, Math.min(2, num(shot.narrationGain, 1))),
-        fadeInSeconds: Math.min(voiceSeconds / 2, Math.max(0, num(project.voiceover?.fadeIn, 0))),
-        fadeOutSeconds: Math.min(voiceSeconds / 2, Math.max(0, num(project.voiceover?.fadeOut, 0))),
+        // A per-clip fade wins over the project-wide narration envelope.
+        fadeInSeconds: Math.min(
+          voiceSeconds / 2,
+          Math.max(0, num(shot.narrationFadeIn, num(project.voiceover?.fadeIn, 0)))
+        ),
+        fadeOutSeconds: Math.min(
+          voiceSeconds / 2,
+          Math.max(0, num(shot.narrationFadeOut, num(project.voiceover?.fadeOut, 0)))
+        ),
         loop: false,
         duck: false,
         enabled: true,
@@ -430,7 +437,7 @@ export function buildComposition(project: StudioProject, options: CompositionOpt
         fadeInSeconds: Math.max(0, Math.min(cueSeconds / 2, num(cue.fadeIn, defaultFade))),
         fadeOutSeconds: Math.max(0, Math.min(cueSeconds / 2, num(cue.fadeOut, defaultFade))),
         loop: true,
-        duck: true,
+        duck: cue.duck !== false,
         enabled: true,
       });
     }
@@ -461,7 +468,7 @@ export function buildComposition(project: StudioProject, options: CompositionOpt
       fadeInSeconds: Math.max(0, Math.min(bgmSeconds / 2, num(project.soundtrack?.fadeIn, defaultFade))),
       fadeOutSeconds: Math.max(0, Math.min(bgmSeconds / 2, num(project.soundtrack?.fadeOut, defaultFade))),
       loop: true,
-      duck: true,
+      duck: project.soundtrack?.duck !== false,
       enabled: true,
     });
   }

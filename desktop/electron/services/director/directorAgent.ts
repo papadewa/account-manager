@@ -1,4 +1,7 @@
+import fs from "fs";
+import path from "path";
 import { getDirectorSkills, DEFAULT_DIRECTOR_SKILL_IDS } from "./skillRegistry.js";
+import { jsonErrorContext, parseDirectorJson } from "./directorJson.js";
 import {
   characterNameKey,
   dedupeCharacterNames,
@@ -7,6 +10,19 @@ import {
   isSameCharacterName,
   normalizeCharacterName,
 } from "../../../../shared/directorCharacters.js";
+import { hasStagePatchContent, sliceStagePatch } from "../../../../shared/directorStage.js";
+import {
+  DEFAULT_NARRATION_STYLE_ID,
+  composeNarration,
+  narrationOnly,
+  resolveNarrationStyle,
+} from "../../../../shared/narration.js";
+import type {
+  DirectorStageCharacterPatch,
+  DirectorStageId,
+  DirectorStagePatch,
+  DirectorStageScenePatch,
+} from "../../../../shared/directorStage.js";
 import type {
   DirectorCharacter,
   DirectorData,
@@ -20,6 +36,11 @@ import type {
 
 function cleanText(value: unknown, fallback: string, max = 5000): string {
   return typeof value === "string" && value.trim() ? value.trim().slice(0, max) : fallback;
+}
+
+/** Stage patches never invent text: an empty answer stays absent, not a fallback. */
+function optionalText(value: unknown, max = 500): string | undefined {
+  return typeof value === "string" && value.trim() ? value.trim().slice(0, max) : undefined;
 }
 
 export function extractCharactersFromConcept(concept: string, genre = ""): DirectorCharacter[] {
@@ -243,14 +264,22 @@ function extractSentencesFromText(text: string): string[] {
   return refined.length >= 2 ? refined : (primary.length ? primary : [text.trim()]);
 }
 
-function normalizeScene(raw: any, index: number, total: number, targetSeconds: number, fallback?: DirectorScene): DirectorScene {
+function normalizeScene(
+  raw: any,
+  index: number,
+  total: number,
+  targetSeconds: number,
+  fallback?: DirectorScene,
+  episodeNumber: number = 1
+): DirectorScene {
   const duration =
     Number.isFinite(Number(raw?.durationSeconds)) && Number(raw.durationSeconds) >= 1
       ? Math.min(30, Number(raw.durationSeconds))
       : Math.max(1, Math.round(targetSeconds / Math.max(1, total)));
   const shotTypes: DirectorShotType[] = ["Wide", "Close-up", "Medium", "Drone", "POV", "Over-the-shoulder"];
+  const defaultSceneId = `ep${episodeNumber}-sc${index + 1}`;
   return {
-    id: cleanText(raw?.id, fallback?.id || `sc-${index + 1}`, 80),
+    id: cleanText(raw?.id, defaultSceneId, 80),
     shotNumber: Number.isFinite(Number(raw?.shotNumber)) ? Number(raw.shotNumber) : index + 1,
     shotType: shotTypes.includes(raw?.shotType) ? raw.shotType : fallback?.shotType || "Medium",
     camera: cleanText(raw?.camera, fallback?.camera || "Fixed, 50mm", 200),
@@ -259,12 +288,233 @@ function normalizeScene(raw: any, index: number, total: number, targetSeconds: n
       ? dedupeCharacterNames(raw.characters.filter((name: any) => typeof name === "string" && name.trim())).slice(0, 8)
       : fallback?.characters || [],
     action: cleanText(raw?.action, fallback?.action || "", 2000),
+    dialogue: cleanText(raw?.dialogue, fallback?.dialogue || "", 500),
     narration: cleanText(raw?.narration, fallback?.narration || "", 1000),
     visualPrompt: cleanText(raw?.visualPrompt, fallback?.visualPrompt || "", 2000),
     sfxCue: cleanText(raw?.sfxCue, fallback?.sfxCue || "", 200),
     bgmCue: cleanText(raw?.bgmCue, fallback?.bgmCue || "", 200),
     durationSeconds: duration,
   };
+}
+
+/** Setting words a premise actually names. Longer keywords win at the same position. */
+const PREMISE_SETTING_LEXICON: Array<{ label: string; keyword: string }> = [
+  { label: "Ruang rapat", keyword: "ruang rapat" },
+  { label: "Ruang sidang", keyword: "ruang sidang" },
+  { label: "Ruang tamu", keyword: "ruang tamu" },
+  { label: "Ruang gelap", keyword: "ruang gelap" },
+  { label: "Ruang makan", keyword: "ruang makan" },
+  { label: "Ruang kerja", keyword: "ruang kerja" },
+  { label: "Ruang tunggu", keyword: "ruang tunggu" },
+  { label: "Ruang bawah tanah", keyword: "ruang bawah tanah" },
+  { label: "Kamar tidur", keyword: "kamar tidur" },
+  { label: "Kamar hotel", keyword: "kamar hotel" },
+  { label: "Kamar mandi", keyword: "kamar mandi" },
+  { label: "Kamar pasien", keyword: "kamar pasien" },
+  { label: "Sel tahanan", keyword: "sel tahanan" },
+  { label: "Kantor polisi", keyword: "kantor polisi" },
+  { label: "Rumah sakit", keyword: "rumah sakit" },
+  { label: "Tangga darurat", keyword: "tangga darurat" },
+  { label: "Jalan raya", keyword: "jalan raya" },
+  { label: "Kantor", keyword: "kantor" },
+  { label: "Aula", keyword: "aula" },
+  { label: "Kelas", keyword: "kelas" },
+  { label: "Laboratorium", keyword: "laboratorium" },
+  { label: "Perpustakaan", keyword: "perpustakaan" },
+  { label: "Galeri", keyword: "galeri" },
+  { label: "Dapur", keyword: "dapur" },
+  { label: "Teras", keyword: "teras" },
+  { label: "Balkon", keyword: "balkon" },
+  { label: "Halaman", keyword: "halaman" },
+  { label: "Gudang", keyword: "gudang" },
+  { label: "Pabrik", keyword: "pabrik" },
+  { label: "Toko", keyword: "toko" },
+  { label: "Pasar", keyword: "pasar" },
+  { label: "Kafe", keyword: "kafe" },
+  { label: "Warung", keyword: "warung" },
+  { label: "Restoran", keyword: "restoran" },
+  { label: "Hotel", keyword: "hotel" },
+  { label: "Studio", keyword: "studio" },
+  { label: "Koridor", keyword: "koridor" },
+  { label: "Lift", keyword: "lift" },
+  { label: "Parkiran", keyword: "parkiran" },
+  { label: "Stasiun", keyword: "stasiun" },
+  { label: "Terminal", keyword: "terminal" },
+  { label: "Bandara", keyword: "bandara" },
+  { label: "Pelabuhan", keyword: "pelabuhan" },
+  { label: "Kapal", keyword: "kapal" },
+  { label: "Kereta", keyword: "kereta" },
+  { label: "Mobil", keyword: "mobil" },
+  { label: "Hutan", keyword: "hutan" },
+  { label: "Sawah", keyword: "sawah" },
+  { label: "Kebun", keyword: "kebun" },
+  { label: "Pantai", keyword: "pantai" },
+  { label: "Sungai", keyword: "sungai" },
+  { label: "Gunung", keyword: "gunung" },
+  { label: "Desa", keyword: "desa" },
+  { label: "Pemakaman", keyword: "pemakaman" },
+  { label: "Masjid", keyword: "masjid" },
+  { label: "Gereja", keyword: "gereja" },
+  { label: "Kuil", keyword: "kuil" },
+  { label: "Penjara", keyword: "penjara" },
+  { label: "Sekolah", keyword: "sekolah" },
+  { label: "Kampus", keyword: "kampus" },
+  { label: "Rumah", keyword: "rumah" },
+];
+
+/** Concrete objects a premise mentions; these become insert/detail shots. */
+const PREMISE_OBJECT_LEXICON = [
+  "surat wasiat",
+  "kontrak palsu",
+  "kontrak",
+  "dokumen",
+  "berkas",
+  "arsip",
+  "rekaman",
+  "video",
+  "cincin",
+  "kalung",
+  "foto",
+  "ponsel",
+  "telepon",
+  "laptop",
+  "dompet",
+  "kunci",
+  "uang",
+  "obat",
+  "surat",
+  "buku",
+  "gelas",
+  "kopi",
+  "pisau",
+  "pedang",
+  "pistol",
+];
+
+function titleCaseSetting(value: string): string {
+  return value
+    .toLowerCase()
+    .split(/\s+/)
+    .filter(Boolean)
+    .map((word) => (word.length > 2 ? word.charAt(0).toUpperCase() + word.slice(1) : word))
+    .join(" ");
+}
+
+/**
+ * Things a premise mentions that already tell us the room, even when the room
+ * itself is never named: waking up happens in a bedroom, a sofa is a living room.
+ */
+const PREMISE_SETTING_CLUES: Array<{ label: string; keyword: string }> = [
+  { label: "Kamar tidur", keyword: "bangun dari tidurnya" },
+  { label: "Kamar tidur", keyword: "bangun dari tidur" },
+  { label: "Kamar tidur", keyword: "terbangun" },
+  { label: "Kamar tidur", keyword: "tempat tidur" },
+  { label: "Kamar tidur", keyword: "kasur" },
+  { label: "Kamar tidur", keyword: "bantal" },
+  { label: "Kamar tidur", keyword: "selimut" },
+  { label: "Ruang tamu", keyword: "sofa" },
+  { label: "Ruang tamu", keyword: "kursi tamu" },
+  { label: "Ruang makan", keyword: "meja makan" },
+  { label: "Dapur", keyword: "kompor" },
+  { label: "Dapur", keyword: "kulkas" },
+  { label: "Kamar mandi", keyword: "wastafel" },
+  { label: "Kamar mandi", keyword: "pancuran" },
+  { label: "Ruang kerja", keyword: "meja kerja" },
+  { label: "Koridor", keyword: "lorong" },
+  { label: "Garasi", keyword: "garasi" },
+];
+
+/** A second word that describes a room vaguely instead of naming it. */
+const ROOM_STOPWORDS = new Set([
+  "yang", "itu", "ini", "dan", "untuk", "dengan", "dari", "saat", "tadi", "sudah",
+  "masih", "begitu", "penuh", "kosong", "tertutup", "sebelah", "sana", "sini",
+]);
+
+type SettingMention = { label: string; start: number; end: number };
+
+/** Every place a text names or clearly implies, ordered by first mention. */
+function findSettingMentions(text: string): SettingMention[] {
+  const lower = text.toLowerCase();
+  const raw: SettingMention[] = [];
+  for (const entry of [...PREMISE_SETTING_LEXICON, ...PREMISE_SETTING_CLUES]) {
+    let index = lower.indexOf(entry.keyword);
+    while (index !== -1) {
+      raw.push({ label: entry.label, start: index, end: index + entry.keyword.length });
+      index = lower.indexOf(entry.keyword, index + entry.keyword.length);
+    }
+  }
+
+  // A room the premise describes but the lexicon does not know yet:
+  // "ruang gelap", "kamar sempit", "lobi utama".
+  const roomRegex = /\b(ruang|kamar|lorong|lobi|selasar|garasi|gudang)\s+([a-z]{3,18})/gi;
+  let room: RegExpExecArray | null;
+  while ((room = roomRegex.exec(lower)) !== null) {
+    if (ROOM_STOPWORDS.has(room[2])) continue;
+    raw.push({
+      label: titleCaseSetting(room[0]),
+      start: room.index,
+      end: room.index + room[0].length,
+    });
+  }
+
+  raw.sort((a, b) => a.start - b.start || b.end - b.start - (a.end - a.start));
+  const accepted: SettingMention[] = [];
+  for (const hit of raw) {
+    if (accepted.some((other) => hit.start < other.end && hit.end > other.start)) continue;
+    accepted.push(hit);
+  }
+  return accepted;
+}
+
+/**
+ * Settings named by the premise itself. Deterministic and conservative: an
+ * unnamed setting stays "Lokasi utama" instead of inventing a meeting room.
+ */
+function extractPremiseSettings(text: string): string[] {
+  const labels: string[] = [];
+  const add = (label: string) => {
+    const key = label.toLowerCase();
+    const trimmed = label.trim();
+    if (trimmed && !labels.some((existing) => existing.toLowerCase() === key)) labels.push(trimmed);
+  };
+
+  // 1. Explicit scene headers: "[AREA UTAMA - WIDE]" or "INT. KANTOR - SIANG".
+  const headerRegex = /^\s*(?:\[([^\]]{3,80})\]|(?:INT|EXT)\.?\s*([^\n]{3,80}))\s*$/gim;
+  let header: RegExpExecArray | null;
+  while ((header = headerRegex.exec(text)) !== null) {
+    const cleaned = (header[1] || header[2] || "")
+      .replace(
+        /\b(wide|medium|close[\s-]?up|extreme close[\s-]?up|pov|over[\s-]the[\s-]shoulder|ots|drone|insert|two[\s-]?shot|shot|cut to|sudut|kamera|siang|malam|pagi|sore|subuh)\b/gi,
+        " "
+      )
+      .replace(/[-–—/|]+/g, " ")
+      .replace(/\s{2,}/g, " ")
+      .trim();
+    if (cleaned.length >= 3) add(titleCaseSetting(cleaned));
+  }
+
+  // 2. Settings named or clearly implied in the prose, in order of first mention.
+  for (const hit of findSettingMentions(text)) add(hit.label);
+
+  const unique = labels.slice(0, 4);
+  return unique.length ? unique : ["Lokasi utama"];
+}
+
+/**
+ * The place a shot's own beat lands in. A beat may name two rooms ("bangun dari
+ * tidurnya di atas sofa"); the last one is where the shot ends up.
+ */
+function settingNamedIn(text: string): string | null {
+  const mentions = findSettingMentions(text);
+  return mentions.length ? mentions[mentions.length - 1].label : null;
+}
+
+function extractFocusObject(text: string): string | null {
+  const lower = text.toLowerCase();
+  for (const keyword of PREMISE_OBJECT_LEXICON) {
+    if (lower.includes(keyword)) return keyword;
+  }
+  return null;
 }
 
 function localEpisode(
@@ -275,12 +525,63 @@ function localEpisode(
 ): DirectorEpisode {
   const target = Math.max(15, Math.min(600, Math.round(input.targetEpisodeSeconds || 60)));
   const concept = cleanText(input.concept, "Seorang tokoh menemukan kebohongan yang mengubah hidupnya.", 1000);
-  const quotes = extractQuotesFromText(concept);
-  const sentences = extractSentencesFromText(concept);
+  const premiseSentences = extractSentencesFromText(concept);
+  // Creative Studio produces narrator voiceover only: quoted dialogue belongs
+  // to the video generator, which already renders its own character audio.
+  const narrationStyle = resolveNarrationStyle(input.narrationStyle || DEFAULT_NARRATION_STYLE_ID);
+  // Dialogue is removed from the whole premise before splitting, since a plain
+  // sentence split leaves quote fragments (and half a spoken line) behind.
+  const narratorBeats = (() => {
+    const seen = new Set<string>();
+    return extractSentencesFromText(
+      concept.replace(/"[^"]*"/g, ". ").replace(/[“”«»][^“”«»]*[“”«»]/g, ". ")
+    )
+      .flatMap((sentence) =>
+        sentence.split(
+          /[,;—–]+|\s+(?:lalu|kemudian|sambil|tetapi|namun|dan|karena|ketika|saat|setelah|sebelum|sampai|hingga)\s+/i
+        )
+      )
+      .map((part) => narrationOnly(part, 220))
+      .filter((line) => line.length >= 8 && /[A-Za-z]{2}/.test(line))
+      .filter((line) => {
+        const key = line.toLowerCase();
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      });
+  })();
+  // Each episode reads a different stretch of the premise instead of restating episode 1.
+  const shift = premiseSentences.length
+    ? Math.floor(((episodeNumber - 1) * premiseSentences.length) / Math.max(1, totalEpisodes))
+    : 0;
+  const sentences = premiseSentences.length
+    ? [...premiseSentences.slice(shift), ...premiseSentences.slice(0, shift)]
+    : [];
+  const premiseBody = concept.replace(/\s+/g, " ").trim();
+  const firstBeat = (sentences[0] || premiseBody).replace(/[.;:]+$/, "").slice(0, 220);
+  const lastBeat = (sentences[sentences.length - 1] || premiseBody).replace(/[.;:]+$/, "").slice(0, 220);
+  // Finer beats: a shot reads one clause, so consecutive shots do not repeat
+  // the same sentence verbatim.
+  const beatPool = (
+    premiseSentences.length
+      ? premiseSentences
+          .flatMap((sentence) =>
+            sentence.split(
+              /\s+(?:lalu|kemudian|sambil|tetapi|namun|dan|karena|ketika|saat|setelah|sebelum|sampai|hingga)\s+/i
+            )
+          )
+          .flatMap((part) => part.split(/[,;—–]+/))
+      : [premiseBody]
+  )
+    .map((part) => part.trim())
+    .filter((part) => part.length >= 12);
+  const beats = beatPool.length ? beatPool : [premiseBody];
 
   const char1 = allCharacters[0]?.name || "Tokoh Utama";
-  const char2 = allCharacters[1]?.name || "Penantang";
-  const char3 = allCharacters[2]?.name || "Saksi";
+  const char2 = allCharacters[1]?.name || "Tokoh Kedua";
+  const char3 = allCharacters[2]?.name || "Tokoh Ketiga";
+  const hasSecond = allCharacters.length >= 2;
+  const hasThird = allCharacters.length >= 3;
   const knownNames = new Set(allCharacters.map((character) => characterNameKey(character.name)));
   // Role labels are never people: only tag characters that really exist.
   const tagCharacters = (names: string[]) => {
@@ -290,6 +591,15 @@ function localEpisode(
 
   const escalation = ["tekanan awal", "harga yang naik", "keputusan yang tidak bisa dibatalkan"][episodeNumber % 3];
 
+  // Settings and the key object come from the premise, so two different stories
+  // no longer share a boardroom confrontation set.
+  const settings = extractPremiseSettings(concept);
+  const focusObject = extractFocusObject(concept);
+  const loc = (index: number) => settings[Math.min(Math.max(0, index), settings.length - 1)];
+  const objectDetail = focusObject ? `detail ${focusObject}` : "detail objek di sekitar tokoh";
+  const beat = (sentence: string | undefined, fallback: string) =>
+    (sentence && sentence.trim() ? sentence.trim() : fallback).replace(/[.;:]+$/, "").slice(0, 200);
+
   // In cinematography and AI video generation (Kling/Wan/Veo/Sora), 1 video generation = 1 shot of 3-5s.
   // A dynamic 60s vertical short drama requires 10-14 dynamic camera shots, NOT 6 flat shots.
   const shotTemplates: Array<{
@@ -298,181 +608,151 @@ function localEpisode(
     location: string;
     characters: string[];
     baseDuration: number;
-    actionDesc: (sentence?: string) => string;
-    narrationText: (quote?: string) => string;
-    sfx: string;
+    actionDesc: (sentence?: string, location?: string) => string;
+    sfx: string | ((location: string) => string);
     bgm: string;
   }> = [
     {
       type: "Wide",
-      camera: "35mm handheld follow, tempo cepat",
-      location: "Area utama / Koridor krisis",
+      camera: "35mm wide static, ruang terbaca penuh",
+      location: loc(0),
       characters: [char1],
       baseDuration: 4,
-      actionDesc: (s) =>
-        s
-          ? `${char1} membuka situasi genting: ${s}. Kamera handheld bergerak cepat menangkap urgensi tanpa eksposisi lambat.`
-          : `Hook 0-3 detik langsung ke aksi: ${char1} melangkah tergesa menghadapi situasi darurat tanpa eksposisi lambat.`,
-      narrationText: (q) => q || `${char1}: "Waktuku tidak banyak sebelum semua ini terbongkar."`,
-      sfx: "Suara langkah tergesa / hembusan angin pintu terbuka",
-      bgm: "Low tension drone pulsing",
+      actionDesc: (s, place) =>
+        `Establishing ${place || loc(0)}: ${beat(s, firstBeat)}. Kamera lebar menahan komposisi ruang, posisi tubuh ${char1}, dan arah pandang sebelum aksi bergerak.`,
+      sfx: (place: string) => `Ambience ${place.toLowerCase()}`,
+      bgm: "Drone rendah, tempo lambat",
     },
     {
       type: "Medium",
-      camera: "50mm tracking shot, sudut dinamis",
-      location: "Pintu masuk ruangan pertemuan",
+      camera: "50mm handheld follow, tempo mengikuti tokoh",
+      location: loc(0),
       characters: [char1],
       baseDuration: 3,
-      actionDesc: (s) =>
-        s
-          ? `${char1} bergerak mendekat dengan waspada saat ${s}. Langkah terhenti melihat sesuatu di depan.`
-          : `${char1} mendorong pintu dan mendapati ${char2} telah menunggunya dengan ekspresi mengancam.`,
-      narrationText: (q) => q || "",
-      sfx: "Pintu berderit tajam / derap langkah berhenti mendadak",
-      bgm: "Bass pulse meningkat perlahan",
+      actionDesc: (s, place) =>
+        `${char1} bergerak masuk ke dalam peristiwa di ${place || loc(0)}: ${beat(s, firstBeat)}. Medium mengikuti langkah, bahu, dan ritme napas yang mulai berubah.`,
+      sfx: "Langkah kaki dan gesekan kain",
+      bgm: "Bass pulse pelan meningkat",
     },
     {
       type: "Close-up",
       camera: "85mm static, shallow depth of field fokus mata",
-      location: "Ruang pertemuan",
+      location: loc(0),
       characters: [char1],
       baseDuration: 3,
       actionDesc: (s) =>
-        s
-          ? `Kamera mengunci tatapan ${char1}, pupil melebar syok dan napas tertahan menyadari ${s}.`
-          : `${char1} menahan napas syok, pupil melebar melihat situasi yang di luar dugaannya.`,
-      narrationText: (q) => q || "",
-      sfx: "Detak jantung satu ketukan berat / hening tegang",
-      bgm: "Sub-bass rumble hening",
+        `Reaksi ${char1} atas apa yang baru terjadi: ${beat(s, firstBeat)}. Close-up menahan kedipan mata dan rahang yang mengunci.`,
+      sfx: "Satu ketukan napas tertahan",
+      bgm: "Sub-bass hening",
     },
     {
       type: "POV",
-      camera: "40mm handheld rack focus ke bukti",
-      location: "Meja konfrontasi",
-      characters: [char1, char2],
+      camera: "40mm handheld rack focus ke objek",
+      location: loc(0),
+      characters: [char1],
       baseDuration: 2,
       actionDesc: (s) =>
-        s
-          ? `Sudut pandang subjektif ${char1}: Mengamati objek dan bukti krusial terkait ${s}.`
-          : `Sudut pandang ${char1}: Berkas dokumen dan bukti rahasia terbentang di atas meja.`,
-      narrationText: (q) => q || "",
-      sfx: "Kertas bergeser / tamparan dokumen di meja",
-      bgm: "Tension riser",
-    },
-    {
-      type: "Over-the-shoulder",
-      camera: "50mm over-shoulder dolly in",
-      location: "Meja konfrontasi",
-      characters: [char2, char1],
-      baseDuration: 4,
-      actionDesc: (s) =>
-        s
-          ? `Dari balik bahu ${char1}, ketegangan memuncak saat menghadapi konsekuensi: ${s}. Suasana semakin menekan.`
-          : `Dari balik bahu ${char1}, ${char2} tersenyum sinis sambil meletakkan pena dan mengajukan ultimatum.`,
-      narrationText: (q) => q || `${char2}: "Tanda tangani sekarang, atau kau kehilangan segalanya."`,
-      sfx: "Pena diketukkan ke meja",
-      bgm: "Menacing synth drone",
+        `Sisipan ${objectDetail} dari sudut pandang ${char1}: ${beat(s, firstBeat)}. Fokus kamera menyapu permukaan benda lalu berhenti di bagian yang mengubah pemahaman.`,
+      sfx: focusObject ? `Gesekan ${focusObject}` : "Gesekan benda di permukaan",
+      bgm: "Tension riser tipis",
     },
     {
       type: "Medium",
-      camera: "40mm two-shot medium konfrontasi",
-      location: "Meja konfrontasi",
-      characters: [char1, char2],
+      camera: "40mm two-shot medium, jarak tubuh terbaca",
+      location: loc(1),
+      characters: hasSecond ? [char1, char2] : [char1],
       baseDuration: 3,
-      actionDesc: (s) =>
-        s
-          ? `${char1} menolak mundur dan mengambil sikap tegas menghadapi ${s}. Jarak konfrontasi kian merapat.`
-          : `Kedua tokoh saling menatap tajam dari seberang meja. Jarak tegang tanpa ada yang mau mundur.`,
-      narrationText: (q) => q || `${char1}: "Kau pikir aku datang tanpa persiapan?"`,
-      sfx: "Suara dengung tegang / napas berat",
-      bgm: "Staccato strings rhythmic",
+      actionDesc: (s, place) =>
+        hasSecond
+          ? `${char1} dan ${char2} berada dalam satu frame di ${place || loc(1)}: ${beat(s, firstBeat)}. Medium menjaga jarak tubuh dan siapa yang menguasai ruang.`
+          : `${char1} berhenti di tengah ${place || loc(1)}: ${beat(s, firstBeat)}. Medium menahan posisi tubuh dan jarak dengan benda di sekitarnya.`,
+      sfx: "Dengung ruangan",
+      bgm: "Staccato strings pelan",
     },
     {
       type: "Close-up",
       camera: "100mm macro fokus mikro-ekspresi",
-      location: "Meja konfrontasi",
-      characters: [char2],
+      location: loc(1),
+      characters: hasSecond ? [char2] : [char1],
       baseDuration: 3,
       actionDesc: (s) =>
-        s
-          ? `Kamera menangkap perubahan mikro pada raut muka lawan, keyakinannya mulai goyah saat ${char1} bertindak.`
-          : `Senyum percaya diri ${char2} mendadak goyah, alisnya berkerut menyadari ada yang salah.`,
-      narrationText: (q) => q || "",
+        hasSecond
+          ? `Mata ${char2} menakar ${char1}: ${beat(s, firstBeat)}. Close-up menangkap perubahan mikro pada alis dan sudut mulut.`
+          : `Wajah ${char1} dari sisi lain ruangan: ${beat(s, firstBeat)}. Close-up menangkap ketegangan di pelipis dan leher.`,
       sfx: "Hening menusuk",
       bgm: "Tension drone crescendo",
     },
     {
-      type: "POV",
-      camera: "35mm Dutch tilt, sudut miring dramatis",
-      location: "Sisi ruangan",
-      characters: [char3, char1],
-      baseDuration: 2,
+      type: hasSecond ? "Over-the-shoulder" : "Wide",
+      camera: hasSecond
+        ? "50mm over-shoulder dolly in"
+        : "35mm wide dari belakang tokoh, ruang kosong ikut terbaca",
+      location: loc(1),
+      characters: hasSecond ? [char2, char1] : [char1],
+      baseDuration: 3,
+      actionDesc: (s, place) =>
+        hasSecond
+          ? `Dari balik bahu ${char1}, ${char2} terlihat di ${place || loc(1)}: ${beat(s, firstBeat)}. Over-the-shoulder menjaga kesejajaran mata dan siapa yang mendominasi frame.`
+          : `Dari balik bahu ${char1}, ${place || loc(1)} terlihat kosong di belakangnya: ${beat(s, firstBeat)}. Ruang kosong itu terasa mengganggu.`,
+      sfx: "Napas pelan di dekat mikrofon",
+      bgm: "Menacing synth drone",
+    },
+    {
+      type: "Medium",
+      camera: "50mm whip pan cepat mengikuti gerak",
+      location: loc(2),
+      characters: [char1],
+      baseDuration: 3,
+      actionDesc: (s, place) =>
+        `${char1} mengambil langkah yang mengubah arah situasi di ${place || loc(2)}: ${beat(s, firstBeat)}. Medium menangkap perpindahan berat badan dan benda yang berpindah tangan.`,
+      sfx: "Gebrakan benda diletakkan",
+      bgm: "Impact boom pendek",
+    },
+    {
+      type: "Close-up",
+      camera: "85mm extreme close-up mata dan tangan",
+      location: loc(0),
+      characters: [char1],
+      baseDuration: 3,
       actionDesc: (s) =>
-        s
-          ? `Sudut miring dramatis (Dutch tilt): Menyaksikan dari samping ketegangan batin saat situasi ${s} kian runyam.`
-          : `Sudut pandang ${char3} di sudut ruangan: tangan gemetar menyaksikan perdebatan berbahaya ini.`,
-      narrationText: (q) => q || `${char3}: "Hentikan... kalian berdua bisa hancur!"`,
-      sfx: "Gesekan kursi mundur",
+        `Konsekuensi langkah tadi mulai terbaca di wajah ${char1}: ${beat(s, firstBeat)}. Close-up menahan getaran kecil di tangan dan napas yang tertahan.`,
+      sfx: "Napas tersengal",
+      bgm: "High pitch string tipis",
+    },
+    {
+      type: "POV",
+      camera: "35mm Dutch tilt, sudut miring",
+      location: loc(2),
+      characters: hasThird ? [char3, char1] : [char1],
+      baseDuration: 2,
+      actionDesc: (s, place) =>
+        `Sudut pandang ${hasThird ? char3 : char1} dari sudut ${place || loc(2)}: ${beat(s, firstBeat)}. POV sempit menyorot apa yang tidak diperhatikan tokoh lain di ruangan.`,
+      sfx: "Gesekan kursi atau kain",
       bgm: "Suspenseful cello tremolo",
     },
     {
       type: "Medium",
-      camera: "50mm whip pan cepat ke tangan",
-      location: "Meja konfrontasi",
-      characters: [char1],
+      camera: "35mm slow push-out, ruang terasa lebih luas",
+      location: loc(0),
+      characters: hasThird ? [char1, char2, char3] : hasSecond ? [char1, char2] : [char1],
       baseDuration: 3,
-      actionDesc: (s) =>
-        s
-          ? `${char1} melakukan manuver tak terduga yang membalikkan keadaan terkait ${s}.`
-          : `${char1} membanting bukti rekaman tandingan tepat di hadapan ${char2}.`,
-      narrationText: (q) => q || `${char1}: "Buka matamu dan dengarkan ini baik-baik."`,
-      sfx: "Gebrakan meja keras / rekaman audio berputar",
-      bgm: "Impact boom hit",
-    },
-    {
-      type: "Close-up",
-      camera: "85mm extreme close-up bibir dan tatapan",
-      location: "Meja konfrontasi",
-      characters: [char2],
-      baseDuration: 3,
-      actionDesc: (s) =>
-        s
-          ? `Keringat dingin mengucur dan rahang mengeras saat tak mampu membantah kebenaran dari ${s}.`
-          : `${char2} membeku. Keringat dingin menetes di pelipisnya saat menyadari posisinya berbalik total.`,
-      narrationText: (q) => q || `${char2}: "Dari mana kau mendapatkan berkas itu?!"`,
-      sfx: "Nafas tersengal",
-      bgm: "High pitch eerie string",
-    },
-    {
-      type: "Medium",
-      camera: "35mm slow push-out, ruang terasa mencekam",
-      location: "Ruang pertemuan",
-      characters: [char1, char2, char3],
-      baseDuration: 3,
-      actionDesc: (s) =>
-        s
-          ? `Kamera bergerak mundur perlahan, memperlihatkan atmosfer sunyi mencekam saat ${char1} menguasai keadaan.`
-          : `Situasi berbalik 180 derajat. ${char1} berdiri tegak, sementara ${char2} terpuruk di kursinya.`,
-      narrationText: (q) => q || "",
-      sfx: "Langkah kaki mendekat di luar lorong",
-      bgm: "Building climax tension",
+      actionDesc: (s, place) =>
+        `Keadaan setelah momen itu: ${beat(s, lastBeat)}. Kamera melebar perlahan memperlihatkan ${place || loc(0)} yang kini terasa berbeda.`,
+      sfx: (place: string) => `Ambience ${place.toLowerCase()}`,
+      bgm: "Building tension",
     },
     {
       type: "Close-up",
       camera: "100mm crash zoom cepat ke tatapan",
-      location: "Pintu keluar",
+      location: loc(1),
       characters: [char1],
       baseDuration: 4,
       actionDesc: (s) =>
-        s
-          ? `Tiba-tiba situasi berbalik drastis tak terduga! Crash zoom ke mata ${char1} yang terbelalak menatap ancaman baru terkait ${s}. Freeze frame di titik krisis!`
-          : `Tiba-tiba pintu belakang terbuka keras. Seseorang tak terduga muncul! ${char1} menoleh syok. Freeze frame tepat di titik kritis!`,
-      narrationText: (q) =>
         episodeNumber < totalEpisodes
-          ? `Handoff ke Episode ${episodeNumber + 1}: Siapa sosok misterius di balik pintu?`
-          : "Resolusi dramatis akhir serial.",
-      sfx: "Ledakan pintu dibuka keras / string staccato cliffhanger hit",
-      bgm: "Dramatic cliffhanger sting crescendo hening mendadak",
+          ? `Titik gantung episode: ${beat(s, lastBeat)}. Close-up tajam ke ${char1}, potong tepat sebelum reaksinya selesai.`
+          : `Penutup: ${beat(s, lastBeat)}. Close-up menahan wajah ${char1} sampai ekspresinya selesai berubah, lalu potong ke gelap.`,
+      sfx: "String staccato pendek",
+      bgm: "Sting penutup, hening mendadak",
     },
   ];
 
@@ -502,28 +782,35 @@ function localEpisode(
       ? `[Subjek: ${activeChar.name} (${activeChar.visualAnchor}, pakaian: ${activeChar.wardrobe || "pakaian formal"})]`
       : `[Subjek: ${tmpl.characters.join(" & ")}]`;
 
-    const progress = activeShots.length > 1 ? index / (activeShots.length - 1) : 0;
-    const sentenceIndex = sentences.length > 0
-      ? Math.min(sentences.length - 1, Math.floor(progress * sentences.length))
-      : 0;
-    const currentSentence = sentences[sentenceIndex] || "";
-    const actionText = tmpl.actionDesc(currentSentence);
+    const beatIndex = Math.min(beats.length - 1, Math.floor((index * beats.length) / activeShots.length));
+    const currentBeat = beats[beatIndex] || "";
+    // The shot lives where its own beat happens. A template location is only a
+    // seed, so a beat that wakes the character up moves the shot to the bedroom
+    // instead of leaving the whole episode in one generic place.
+    const namedLocation = settingNamedIn(currentBeat);
+    const location = namedLocation || tmpl.location;
+    const actionText = tmpl.actionDesc(currentBeat, location);
+    const sfxText = typeof tmpl.sfx === "function" ? tmpl.sfx(location) : tmpl.sfx;
 
-    const quoteIndex = quotes.length > 0
-      ? Math.min(quotes.length - 1, Math.floor(progress * quotes.length))
-      : 0;
-    const narrationText = tmpl.narrationText(
-      quotes.length > 0 && (index === 0 || index === activeShots.length - 2 || index === activeShots.length - 1)
-        ? quotes[quoteIndex]
-        : undefined
-    );
+    // Narration is written, not copied: a narrator beat wrapped in the chosen
+    // narrator style, then fitted to the shot duration.
+    const narrationBeat = narratorBeats.length ? narratorBeats[index % narratorBeats.length] : "";
+    const narrationText = narrationBeat
+      ? composeNarration({
+          beat: narrationBeat,
+          styleId: narrationStyle.id,
+          index,
+          total: activeShots.length,
+          durationSeconds: durations[index],
+        })
+      : "";
 
     return {
       id: `ep${episodeNumber}-sc${index + 1}`,
       shotNumber: index + 1,
       shotType: tmpl.type,
       camera: tmpl.camera,
-      location: tmpl.location,
+      location,
       characters: tagCharacters(tmpl.characters),
       action: actionText,
       narration: narrationText,
@@ -534,7 +821,7 @@ function localEpisode(
         cleanText(input.visualStyle, "Sinematik realistis kontras hangat"),
         "kualitas sinematik 4k, fotografi tajam natural, ekspresi dramatis intens, tanpa teks atau watermark di layar",
       ].join(", "),
-      sfxCue: tmpl.sfx,
+      sfxCue: sfxText,
       bgmCue: tmpl.bgm,
       durationSeconds: durations[index],
     };
@@ -547,26 +834,27 @@ function localEpisode(
       `KARAKTER: ${sc.characters.join(", ") || "-"}`,
       `AKSI: ${sc.action}`,
     ];
-    if (sc.narration) lines.push(`DIALOG / VO: ${sc.narration}`);
+    if (sc.narration) lines.push(`NARASI (VO): ${sc.narration}`);
     if (sc.sfxCue) lines.push(`SFX: ${sc.sfxCue}`);
     return lines.join("\n");
   });
 
+  const handoffState =
+    episodeNumber < totalEpisodes
+      ? `Berhenti tepat setelah: ${lastBeat}. Dioper ke detik 0 Episode ${episodeNumber + 1}.`
+      : `Penutup: ${lastBeat}.`;
+
   const screenplay = [
     `# ${episodeNumber === 1 ? "EPISODE 1: PEMBUKAAN" : `EPISODE ${episodeNumber}`}`,
     `LOGLINE: ${concept.slice(0, 180)} (${escalation})`,
-    `HOOK 0-3 DETIK: ${char1} langsung menghadapi situasi darurat tanpa eksposisi lambat.`,
+    `HOOK 0-3 DETIK: Aksi pembuka langsung dari premis — ${firstBeat}.`,
     "",
     "---",
     "",
     shotBlocks.join("\n\n"),
     "",
     "---",
-    `HANDOFF KONTINUITAS: ${
-      episodeNumber < totalEpisodes
-        ? `Layar freeze pada reaksi syok ${char1}. Dioper ke detik 0 Episode ${episodeNumber + 1}.`
-        : "Resolusi dramatis akhir serial."
-    }`,
+    `HANDOFF KONTINUITAS: ${handoffState}`,
   ].join("\n");
 
   return {
@@ -576,13 +864,10 @@ function localEpisode(
     logline: `${concept.slice(0, 180)} (${escalation})`,
     hook:
       episodeNumber === 1
-        ? `Mulai saat konflik sudah berjalan: ${char1} langsung menghadapi situasi darurat tanpa eksposisi.`
+        ? `Aksi pembuka 0-3 detik: ${firstBeat}.`
         : `Buka tepat melanjutkan akhir Episode ${episodeNumber - 1}, tanpa rekap.`,
     screenplay,
-    handoffState:
-      episodeNumber < totalEpisodes
-        ? `Layar freeze pada reaksi syok ${char1}. Dioper ke detik 0 Episode ${episodeNumber + 1}.`
-        : "Resolusi dramatis akhir serial.",
+    handoffState,
     scenes,
   };
 }
@@ -615,6 +900,7 @@ export function generateLocalDirectorData(input: DirectorGenerateInput): Directo
     audience: safeInput.audience,
     tone: safeInput.tone,
     visualStyle: safeInput.visualStyle,
+    narrationStyle: resolveNarrationStyle(safeInput.narrationStyle || DEFAULT_NARRATION_STYLE_ID).id,
     targetEpisodeSeconds: safeInput.targetEpisodeSeconds,
     activeEpisodeId: episodes[0].id,
     characters,
@@ -655,15 +941,24 @@ export function normalizeDirectorData(raw: any, input: DirectorGenerateInput): D
           screenplay: cleanText(episode?.screenplay, fallback.screenplay || "", 15000),
           handoffState: cleanText(episode?.handoffState, fallback.handoffState || "", 1000),
           scenes: Array.isArray(episode?.scenes) && episode.scenes.length
-            ? episode.scenes.slice(0, 30).map((scene: any, i: number) =>
-                normalizeScene(
-                  scene,
-                  i,
-                  episode.scenes.length,
-                  input.targetEpisodeSeconds || 60,
-                  fallback.scenes[i % fallback.scenes.length]
-                )
-              )
+            ? (() => {
+                const seenSceneIds = new Set<string>();
+                return episode.scenes.slice(0, 30).map((scene: any, i: number) => {
+                  const norm = normalizeScene(
+                    scene,
+                    i,
+                    episode.scenes.length,
+                    input.targetEpisodeSeconds || 60,
+                    fallback.scenes[i % fallback.scenes.length],
+                    index + 1
+                  );
+                  if (seenSceneIds.has(norm.id)) {
+                    norm.id = `ep${index + 1}-sc${i + 1}`;
+                  }
+                  seenSceneIds.add(norm.id);
+                  return norm;
+                });
+              })()
             : fallback.scenes,
         };
       })
@@ -686,6 +981,7 @@ export function normalizeDirectorData(raw: any, input: DirectorGenerateInput): D
     audience: detectedAudience,
     tone: detectedTone,
     visualStyle: detectedVisualStyle,
+    narrationStyle: resolveNarrationStyle(raw?.narrationStyle || input.narrationStyle || DEFAULT_NARRATION_STYLE_ID).id,
     targetEpisodeSeconds: Math.max(15, Math.min(600, input.targetEpisodeSeconds || 60)),
     activeEpisodeId: episodes[0].id,
     characters: uniqueCharacters,
@@ -695,7 +991,210 @@ export function normalizeDirectorData(raw: any, input: DirectorGenerateInput): D
   };
 }
 
+const STAGE_SHOT_TYPES: DirectorShotType[] = [
+  "Wide",
+  "Close-up",
+  "Medium",
+  "Drone",
+  "POV",
+  "Over-the-shoulder",
+];
+
+/**
+ * One narrow instruction per stage. The JSON schema only lists the fields that
+ * stage owns, so a revision cannot quietly rewrite another stage's work.
+ */
+export function buildStageInstruction(stage: DirectorStageId, input: DirectorGenerateInput): string {
+  const target = Math.max(15, Math.min(600, Math.round(input.targetEpisodeSeconds || 60)));
+  const snapshot = input.episodeSnapshot;
+  const shotNumbers = (snapshot?.scenes || [])
+    .map((scene) => Number(scene.shotNumber))
+    .filter((value) => Number.isFinite(value));
+  const shotList = shotNumbers.length ? shotNumbers.join(", ") : "sesuai snapshot";
+
+  const rules: Record<DirectorStageId, string> = {
+    develop: [
+      "TAHAP DEVELOP — Anda hanya menyusun brief cerita. JANGAN menulis episode, naskah, atau shot.",
+      'Balas JSON: {"genre":"","tone":"","audience":"","visualStyle":"","characters":[{"name":"","role":"","visualAnchor":"","wardrobe":"","personality":""}]}',
+      "Karakter wajib nama asli dari naskah/konsep (bukan placeholder), dengan visualAnchor fotografi spesifik dan wardrobe konsisten.",
+    ].join("\n"),
+    write: [
+      `TAHAP WRITE — Anda hanya menulis episode ${snapshot?.number || 1} yang sudah ada. JANGAN membuat episode baru, JANGAN mengubah shot, durasi, atau prompt.`,
+      'Balas JSON: {"episode":{"title":"","logline":"","hook":"","screenplay":"","handoffState":""}}',
+      `Screenplay wajib memakai format [SHOT n: LOKASI - TIPE_SHOT] dengan satu baris kosong antar shot, hanya untuk shotNumber yang ada di snapshot (${shotList}).`,
+      "Hook = aksi mendesak 0-3 detik. handoffState = kondisi detik terakhir untuk episode berikutnya.",
+    ].join("\n"),
+    storyboard: [
+      `TAHAP STORYBOARD — Anda hanya mempertajam shot yang sudah ada (shotNumber: ${shotList}). JANGAN menambah, mengurangi, atau mengubah durasi dan visualPrompt.`,
+      'Balas JSON: {"scenes":[{"shotNumber":1,"shotType":"Wide|Close-up|Medium|Drone|POV|Over-the-shoulder","camera":"","location":"","characters":[""],"action":"","dialogue":"","narration":"","sfxCue":"","bgmCue":""}]}',
+      "Setiap shot harus merekam aksi, framing, dan emosi yang berbeda dan progresif (Hook -> Reaksi -> Detail -> Konfrontasi -> Titik balik -> Cliffhanger).",
+      `Lokasi dan aksi wajib berasal dari premis. 'narration' hanya untuk kalimat narator bergaya "${resolveNarrationStyle(input.narrationStyle).label}", maksimal ~2,5 kata per detik durasi shot; dialog tokoh tidak boleh di sana.`,
+      'Dialog tokoh diisi di \'dialogue\' (format NAMA: "kalimat") hanya untuk kata yang diucapkan di shot itu, dan dikosongkan bila shot bisu.',
+      'Setiap "location" harus tempat konkret ("INT. Kamar Tidur - Malam") dan mengikuti perpindahan ruang di aksi: jangan menyalin lokasi shot sebelumnya ketika aksi sudah pindah ruang, dan jangan memakai "Lokasi utama"/"Area utama".',
+    ].join("\n"),
+    prompts: [
+      `TAHAP PROMPTS — Anda hanya menulis ulang visualPrompt untuk shot yang ada (shotNumber: ${shotList}). JANGAN mengubah aksi, durasi, narasi, atau field lain.`,
+      'Balas JSON: {"scenes":[{"shotNumber":1,"visualPrompt":""}]}',
+      "visualPrompt: subjek + visualAnchor/wardrobe, aksi konkret, lensa/kamera, pencahayaan, arah pandang, format 9:16 vertikal, tanpa teks. Minimal 40 karakter, satu shot satu prompt.",
+    ].join("\n"),
+    edit: [
+      `TAHAP EDIT — Anda hanya mengatur durasi shot yang ada (shotNumber: ${shotList}). JANGAN mengubah teks, prompt, kamera, atau jumlah shot.`,
+      `Balas JSON: {"scenes":[{"shotNumber":1,"durationSeconds":4}],"targetEpisodeSeconds":${target}}`,
+      `durationSeconds tiap shot 1-10 detik. Ritme dinamis: reaksi/insert 1-2 detik, dialog 3-4 detik, pembuka dan penutup 4-5 detik. Total seluruh shot harus dalam rentang ±15% dari ${target} detik.`,
+    ].join("\n"),
+  };
+
+  const blocks = [rules[stage]];
+  if (stage !== "develop" && snapshot) {
+    blocks.push(`KONTEKS EPISODE SAAT INI (jangan diubah di luar field tahap ini):\n${JSON.stringify(snapshot)}`);
+  }
+  return blocks.join("\n\n");
+}
+
+/**
+ * Validates a stage answer into a patch. Only owned fields survive; scenes are
+ * matched by shotNumber against the snapshot, so an invented shot is dropped.
+ */
+export function normalizeStagePayload(
+  stage: DirectorStageId,
+  raw: any,
+  input: DirectorGenerateInput
+): DirectorStagePatch {
+  const snapshotNumbers = new Set(
+    (input.episodeSnapshot?.scenes || [])
+      .map((scene) => Number(scene.shotNumber))
+      .filter((value) => Number.isFinite(value) && value > 0)
+  );
+  const patch: DirectorStagePatch = { stage };
+
+  if (stage === "develop") {
+    const genre = optionalText(raw?.genre ?? raw?.detectedGenre, 120);
+    const tone = optionalText(raw?.tone ?? raw?.detectedTone, 200);
+    const audience = optionalText(raw?.audience ?? raw?.detectedAudience, 120);
+    const visualStyle = optionalText(raw?.visualStyle ?? raw?.detectedVisualStyle, 500);
+    const seen = new Set<string>();
+    const characters: DirectorStageCharacterPatch[] = (Array.isArray(raw?.characters) ? raw.characters : [])
+      .filter((item: any) => item && typeof item === "object" && typeof item.name === "string" && item.name.trim())
+      .slice(0, 12)
+      .map((item: any, index: number) => {
+        const name = normalizeCharacterName(cleanText(item.name, `Tokoh ${index + 1}`, 100));
+        const role = optionalText(item.role, 100);
+        const visualAnchor = optionalText(item.visualAnchor, 500);
+        const wardrobe = optionalText(item.wardrobe, 300);
+        const personality = optionalText(item.personality, 500);
+        const id = optionalText(item.id, 50);
+        return {
+          ...(id ? { id } : {}),
+          name,
+          ...(role ? { role } : {}),
+          ...(visualAnchor ? { visualAnchor } : {}),
+          ...(wardrobe ? { wardrobe } : {}),
+          ...(personality ? { personality } : {}),
+        };
+      })
+      .filter((item: { name: string }) => {
+        const key = characterNameKey(item.name);
+        if (!key || seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      });
+
+    patch.develop = {
+      ...(genre ? { genre } : {}),
+      ...(tone ? { tone } : {}),
+      ...(audience ? { audience } : {}),
+      ...(visualStyle ? { visualStyle } : {}),
+      ...(characters.length ? { characters } : {}),
+    };
+    return patch;
+  }
+
+  if (stage === "write") {
+    const source = raw?.episode && typeof raw.episode === "object" ? raw.episode : raw;
+    const title = optionalText(source?.title, 160);
+    const logline = optionalText(source?.logline, 1000);
+    const hook = optionalText(source?.hook, 1000);
+    const screenplay = optionalText(source?.screenplay, 15000);
+    const handoffState = optionalText(source?.handoffState, 1000);
+    patch.episode = {
+      ...(title ? { title } : {}),
+      ...(logline ? { logline } : {}),
+      ...(hook ? { hook } : {}),
+      ...(screenplay ? { screenplay } : {}),
+      ...(handoffState ? { handoffState } : {}),
+    };
+    return patch;
+  }
+
+  const rawScenes: any[] = Array.isArray(raw?.scenes)
+    ? raw.scenes
+    : Array.isArray(raw?.shots)
+      ? raw.shots
+      : [];
+  const scenes: DirectorStageScenePatch[] = [];
+
+  rawScenes.slice(0, 24).forEach((scene: any, index: number) => {
+    const shotNumber = Number(scene?.shotNumber ?? scene?.number ?? index + 1);
+    if (!Number.isFinite(shotNumber) || shotNumber <= 0) return;
+    if (snapshotNumbers.size > 0 && !snapshotNumbers.has(shotNumber)) return;
+
+    if (stage === "prompts") {
+      const visualPrompt = optionalText(scene?.visualPrompt, 2000);
+      if (!visualPrompt) return;
+      scenes.push({ shotNumber, visualPrompt });
+      return;
+    }
+
+    if (stage === "edit") {
+      const durationSeconds = Number(scene?.durationSeconds);
+      if (!Number.isFinite(durationSeconds)) return;
+      scenes.push({
+        shotNumber,
+        durationSeconds: Math.max(1, Math.min(10, Math.round(durationSeconds * 10) / 10)),
+      });
+      return;
+    }
+
+    const shotType = STAGE_SHOT_TYPES.includes(scene?.shotType) ? scene.shotType : undefined;
+    const camera = optionalText(scene?.camera, 200);
+    const location = optionalText(scene?.location, 200);
+    const action = optionalText(scene?.action, 2000);
+    const dialogue = optionalText(scene?.dialogue, 500);
+    const narration = optionalText(scene?.narration, 1000);
+    const sfxCue = optionalText(scene?.sfxCue, 200);
+    const bgmCue = optionalText(scene?.bgmCue, 200);
+    const characters = Array.isArray(scene?.characters)
+      ? dedupeCharacterNames(
+          scene.characters.filter((name: any) => typeof name === "string" && name.trim())
+        ).slice(0, 8)
+      : undefined;
+
+    scenes.push({
+      shotNumber,
+      ...(shotType ? { shotType } : {}),
+      ...(camera ? { camera } : {}),
+      ...(location ? { location } : {}),
+      ...(action ? { action } : {}),
+      ...(dialogue ? { dialogue } : {}),
+      ...(narration ? { narration } : {}),
+      ...(sfxCue ? { sfxCue } : {}),
+      ...(bgmCue ? { bgmCue } : {}),
+      ...(characters && characters.length ? { characters } : {}),
+    });
+  });
+
+  patch.scenes = scenes;
+  if (stage === "edit") {
+    const targetEpisodeSeconds = Number(raw?.targetEpisodeSeconds);
+    if (Number.isFinite(targetEpisodeSeconds)) {
+      patch.targetEpisodeSeconds = Math.max(15, Math.min(600, Math.round(targetEpisodeSeconds)));
+    }
+  }
+  return patch;
+}
+
 export function buildDirectorPrompt(input: DirectorGenerateInput): string {
+  const narrationStyle = resolveNarrationStyle(input.narrationStyle);
   const skills = getDirectorSkills(
     Array.isArray(input.skills) && input.skills.length ? input.skills : DEFAULT_DIRECTOR_SKILL_IDS
   );
@@ -728,10 +1227,13 @@ export function buildDirectorPrompt(input: DirectorGenerateInput): string {
             {
               shotType: "Wide|Close-up|Medium|Drone|POV|Over-the-shoulder",
               camera: "misal: 50mm slow push-in / handheld follow",
-              location: "Interior/Exterior spesifik",
+              location:
+                'Lokasi konkret shot ini, format "INT. Kamar Tidur - Malam" atau "EXT. Jalan Raya - Siang". DILARANG "Lokasi utama", "Area utama", atau label generik. Wajib lokasi baru bila aksi berpindah ruang.',
               characters: ["Nama Tokoh"],
               action: "Deskripsi aksi konkret adegan (awal -> eskalasi -> titik henti)",
-              narration: "Dialog atau voiceover karakter",
+              dialogue:
+                'Dialog tokoh yang benar-benar diucapkan di shot ini, format NAMA: "kalimat". Kosongkan bila shot bisu atau hanya aksi.',
+              narration: "Kalimat narator (voiceover TTS). JANGAN dialog karakter: dialog tokoh punya field sendiri.",
               sfxCue: "Efek suara kunci (misal: gebrakan meja, tamparan kertas dokumen, detak jantung)",
               visualPrompt: "Prompt model video: subjek dengan deskripsi visual, aksi, lensa, pencahayaan, arah pandang",
               durationSeconds: 4,
@@ -752,32 +1254,124 @@ export function buildDirectorPrompt(input: DirectorGenerateInput): string {
     "5. Pastikan ada hook visual 0-3 detik di awal dan cliffhanger menggantung di akhir tiap episode.",
     "6. CHARACTER BIBLE: Ekstrak semua nama tokoh asli dari naskah/cerita (bukan placeholder generik). Tuliskan 'visualAnchor' yang sangat detail dan spesifik fotografi (usia, etnis, bentuk rahang, gaya & warna rambut, ekspresi khas, ciri unik wajah) dan 'wardrobe' (warna, bahan, gaya pakaian) yang konsisten agar generator video AI tidak mengubah wajah dan pakaian tokoh di tiap shot.",
     "7. Di setiap item scene, masukkan 'characters' dengan nama tokoh yang muncul di shot tersebut. Di 'visualPrompt', sertakan deskripsi visual subjek (visualAnchor dan wardrobe) yang telah didefinisikan.",
-    "8. FORMAT SCREENPLAY / NASKAH: Format penulisin screenplay harus memisahkan setiap shot dengan BARIS KOSONG (pemisah paragraf) agar rapi dan mudah dibaca:\n[SHOT 1: LOKASI - TIPE_SHOT]\nKAMERA: ... | DURASI: ...s\nKARAKTER: ...\nAKSI: ...\nDIALOG / VO: ...\nSFX: ...\n\n[SHOT 2: LOKASI - TIPE_SHOT]\nKAMERA: ...\n...\n(Wajib ada 1 baris kosong pemisah antar shot!).",
+    "8. FORMAT SCREENPLAY / NASKAH: Format penulisin screenplay harus memisahkan setiap shot dengan BARIS KOSONG (pemisah paragraf) agar rapi dan mudah dibaca:\n[SHOT 1: LOKASI - TIPE_SHOT]\nKAMERA: ... | DURASI: ...s\nKARAKTER: ...\nAKSI: ...\nDIALOG: ...\nNARASI (VO): ...\nSFX: ...\n\n[SHOT 2: LOKASI - TIPE_SHOT]\nKAMERA: ...\n...\n(Wajib ada 1 baris kosong pemisah antar shot!).",
     "9. PROGRESI SHOT & ANTI-DUPLIKASI: Setiap shot harus merekam aksi fisik, framing kamera, dan perkembangan emosi yang BERBEDA dan PROGRESIF mengikuti alur cerita (Hook -> Reaksi -> Observasi Detail -> Konfrontasi -> Titik Balik -> Cliffhanger). DILARANG KERAS menduplikasi atau mengulang deskripsi aksi atau shot yang sama!",
+    "10. SETIAP SHOT WAJIB BERASAL DARI PREMIS: lokasi, properti, urutan peristiwa, dan akhir episode harus diambil dari naskah/konsep yang diberikan. DILARANG memakai lokasi, adegan, atau konflik stok yang tidak disebut premis (misalnya ruang rapat/meja konfrontasi/pintu terbuka) hanya karena terdengar dramatis.",
+          "11. DIALOG DAN NARASI DIPISAH: Isi 'dialogue' HANYA dengan dialog tokoh yang benar-benar diucapkan di shot itu, format NAMA: \"kalimat\". Kosongkan 'dialogue' bila shot bisu. Isi 'narration' HANYA dengan kalimat narator untuk voiceover TTS; DILARANG menaruh dialog tokoh di 'narration'. Narator dan tokoh adalah dua suara berbeda, jadi keduanya tidak boleh bertukar tempat. Jika premis tidak punya bahan narasi, kosongkan 'narration'.",
+    `12. NARASI DITULIS, BUKAN DISALIN: Susun 'narration' sebagai narasi cerita orang ketiga yang mengalir dari premis dengan gaya narasi "${narrationStyle.label}" — ${narrationStyle.instruction}. Jangan menyalin kalimat premis apa adanya. Panjang narasi maksimal ±2,5 kata per detik durasi shot (contoh: shot 4 detik ≈ 10 kata) supaya voiceover tidak melewati durasi gambar.`,
+    "13. PETA LOKASI (LOCATION BIBLE): Tentukan lebih dulu 1-3 lokasi konkret yang disebut premis, lalu beri setiap shot satu lokasi dari peta itu. Shot yang aksinya berpindah ruang (bangun dari tidur, masuk ke, tiba di, pindah ke) WAJIB memakai lokasi barunya, dan shot sesudahnya tetap di sana sampai perpindahan berikutnya. DILARANG memakai 'Lokasi utama' atau satu lokasi yang sama untuk seluruh episode bila cerita berpindah tempat.",
+    "14. SATU SHOT SATU PERISTIWA: 'action' hanya memuat satu fragmen peristiwa untuk shot itu (maksimal ~2 kalimat). DILARANG menempelkan seluruh kalimat premis ke setiap shot. Bila satu kalimat premis mencampur dua keadaan (mis. tokoh berdiri di ruang gelap lalu terbangun dari tidur), pecah menjadi dua shot dengan dua lokasi berbeda.",
     "PRINSIP SKILL TERPILIH:",
     ...skills.map((skill) => `- ${skill.name}: ${skill.prompt}`),
+    ...(input.stage ? [buildStageInstruction(input.stage, input)] : []),
   ].join("\n");
+}
+
+function responsePreview(text: string): string {
+  const clean = String(text || "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!clean) return "(kosong)";
+  return clean.length > 160 ? `${clean.slice(0, 160)}…` : clean;
+}
+
+/**
+ * Parse a browser-LLM answer tolerantly. A rejected answer is written next to
+ * the app logs so the exact text that broke parsing can be inspected later.
+ */
+function readSessionPayload(text: string, label: string): any {
+  const parsed = parseDirectorJson(text);
+  if (parsed.ok) {
+    if (parsed.repaired) {
+      console.log(`[Director] json repaired label=${label} length=${parsed.text.length}`);
+    }
+    return parsed.value;
+  }
+  const detail = parsed.error || "JSON tidak valid.";
+  console.log(
+    `[Director] json rejected label=${label} length=${text.length} error=${detail} context=${jsonErrorContext(
+      parsed.text || text,
+      parsed.position
+    )}`
+  );
+  persistDirectorFailure(label, text, detail);
+  throw new Error(
+    `Sesi browser tidak mengembalikan JSON yang bisa dibaca (${detail}). Jawaban diterima: "${responsePreview(text)}"`
+  );
+}
+
+function persistDirectorFailure(label: string, text: string, error: string): void {
+  try {
+    const dataRoot = path.join(process.env.PORTABLE_EXECUTABLE_DIR || process.cwd(), "Data");
+    const logsDir = path.join(dataRoot, "logs", "director");
+    fs.mkdirSync(logsDir, { recursive: true });
+    const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+    const file = path.join(logsDir, `session-${label}-${stamp}.txt`);
+    fs.writeFileSync(
+      file,
+      `# Director session failure\nlabel: ${label}\nerror: ${error}\nlength: ${text.length}\n\n${text}`,
+      "utf-8"
+    );
+    console.log(`[Director] failure saved to ${file}`);
+  } catch (writeError: any) {
+    console.log(`[Director] failed to save session payload: ${writeError?.message || writeError}`);
+  }
 }
 
 export async function generateDirectorData(
   input: DirectorGenerateInput,
   sessionRunner?: (prompt: string, accountId: string) => Promise<string>
 ): Promise<DirectorGenerateResult> {
+  const usesSession = input.mode === "session" && Boolean(input.accountId) && Boolean(sessionRunner);
+
+  // Stage revisions never fall back to the deterministic generator: that result
+  // would overwrite the user's own writing without them noticing.
+  if (input.stage) {
+    const stage = input.stage;
+    if (usesSession) {
+      try {
+        const text = await sessionRunner!(buildDirectorPrompt(input), input.accountId!);
+        const parsed = readSessionPayload(text, `stage-${stage}`);
+        const patch = normalizeStagePayload(stage, parsed, input);
+        if (!hasStagePatchContent(patch)) {
+          throw new Error("Sesi tidak mengembalikan field yang bisa dipakai untuk tahap ini.");
+        }
+        return { patch, stage, engine: "browser-session" };
+      } catch (error: any) {
+        const message = error?.message || String(error);
+        console.log(`[Director] session failed stage=${stage} error=${message}`);
+        return {
+          patch: undefined,
+          stage,
+          engine: "local-rules",
+          sessionError: message,
+        };
+      }
+    }
+
+    const episodeNumber = Number(input.episodeSnapshot?.number) || 1;
+    return {
+      patch: sliceStagePatch(stage, generateLocalDirectorData(input), episodeNumber),
+      stage,
+      engine: "local-rules",
+    };
+  }
+
   const local = generateLocalDirectorData(input);
-  if (input.mode === "session" && input.accountId && sessionRunner) {
+  if (usesSession) {
     try {
-      const text = await sessionRunner(buildDirectorPrompt(input), input.accountId);
-      const match = text.match(/\{[\s\S]*\}/);
-      if (!match) throw new Error("Sesi browser tidak mengembalikan JSON.");
-      const parsed = JSON.parse(match[0]);
+      const text = await sessionRunner!(buildDirectorPrompt(input), input.accountId!);
+      const parsed = readSessionPayload(text, "full");
       const data = normalizeDirectorData(parsed, input);
       data.lastGeneration = { engine: "browser-session", at: Date.now() };
       return { data, engine: "browser-session" };
     } catch (error: any) {
+      const message = error?.message || String(error);
+      console.log(`[Director] session failed stage=full error=${message}`);
       return {
         data: local,
         engine: "local-rules",
-        sessionError: error?.message || String(error),
+        sessionError: message,
       };
     }
   }

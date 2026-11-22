@@ -1,0 +1,9 @@
+{
+  "name": "creative-studio-video-editor-ui-kit",
+  "version": "1.0.0",
+  "description": "Design tokens, SVG icons, reusable React components and implementation prompt for Creative Studio Video Editor redesign.",
+  "license": "UNLICENSED",
+  "peerDependencies": {
+    "react": ">=18"
+  }
+}

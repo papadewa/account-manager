@@ -35,11 +35,16 @@ import {
   Flag,
   Repeat,
   Keyboard,
+  Camera,
+  LayoutGrid,
   Link2,
   Unlink,
   ArrowLeftRight,
   ArrowUpToLine,
-  ArrowDownToLine
+  ArrowDownToLine,
+  PanelLeftClose,
+  PanelLeftOpen,
+  CheckCircle2
 } from "lucide-react";
 import type { StudioProject, ShotItem, OverlayClip, SfxClip, ClipTransitionType, ExtraTrack, MusicCue } from "./types";
 import { buildCanonicalTimeline } from "./timelineHelper";
@@ -54,9 +59,11 @@ import {
 } from "./transitions";
 import { PreviewCompositor } from "./PreviewCompositor";
 import { toMediaUrl } from "./previewAudio";
+import { composeShotPrompt } from "../../../shared/shotPrompt";
 import { duplicateShotForVideoOnly, splitShotTiming, trimShotTiming } from "./editMath";
 import { ExportModal } from "./ExportModal";
 import { ClipThumbnailStrip, ClipWaveform } from "./TimelineVisuals";
+import { MediaLibraryPanel, MediaLibraryItem } from "./editor/MediaLibraryPanel";
 import {
   EditorHistoryState,
   canRedo,
@@ -76,6 +83,38 @@ import {
 } from "./trackState";
 
 const RULER_STEPS = [0.1, 0.25, 0.5, 1, 2, 5, 10, 15, 30, 60, 120];
+
+/** Provider lifecycle shown in AI Tools. Mirrors the persisted job stage. */
+const FLOW_LIFECYCLE: Array<{ id: string; label: string; stages: string[] }> = [
+  { id: "generating", label: "Generating", stages: ["SUBMITTING", "SUBMITTED", "GENERATING", "WAITING_FOR_RESULT"] },
+  { id: "processing", label: "Processing", stages: ["GENERATION_COMPLETED", "RESULT_AVAILABLE", "RESULT_RESOLVED"] },
+  { id: "downloading", label: "Downloading", stages: ["DOWNLOADING", "DOWNLOAD_STARTED", "DOWNLOAD_COMPLETED"] },
+  { id: "validating", label: "Validating", stages: ["ASSET_VALIDATED", "ASSET_REGISTERED"] },
+  { id: "completed", label: "Completed", stages: ["COMPLETED"] },
+  { id: "failed", label: "Failed", stages: ["GENERATION_FAILED", "DOWNLOAD_FAILED", "VALIDATION_FAILED", "FAILED"] },
+];
+
+function flowLifecycleIndex(stage?: string, status?: string): number {
+  const key = String(stage || status || "").toUpperCase();
+  const index = FLOW_LIFECYCLE.findIndex((entry) => entry.stages.includes(key));
+  if (index >= 0) return index;
+  if (key === "FAILED" || key === "NEEDS_USER_ACTION") return FLOW_LIFECYCLE.length - 1;
+  return 0;
+}
+
+/** Inspector tabs. Each tab jumps to its section in the contextual inspector;
+ *  every control stays mounted so no existing capability is hidden away. */
+const INSPECTOR_TABS: Array<{
+  id: "clip" | "transform" | "effects" | "audio" | "transition" | "ai";
+  label: string;
+}> = [
+  { id: "clip", label: "Clip" },
+  { id: "transform", label: "Transform" },
+  { id: "effects", label: "Efek" },
+  { id: "audio", label: "Audio" },
+  { id: "transition", label: "Transisi" },
+  { id: "ai", label: "AI Tools" },
+];
 
 const ASPECT_VALUES: Record<string, number> = {
   "16:9": 16 / 9,
@@ -182,6 +221,25 @@ export function StudioEditor({
   const previewPaneRef = useRef<HTMLDivElement>(null);
   // Draggable splitter height for the multitrack area.
   const [timelineHeight, setTimelineHeight] = useState<number>(360);
+
+  // Presentation-only workspace chrome: panel visibility, media library width
+  // and the active inspector tab. None of this touches project data.
+  const [libraryOpen, setLibraryOpen] = useState<boolean>(true);
+  const [libraryWidth, setLibraryWidth] = useState<number>(264);
+  const [inspectorOpen, setInspectorOpen] = useState<boolean>(true);
+  const [inspectorTab, setInspectorTab] = useState<
+    "clip" | "transform" | "effects" | "audio" | "transition" | "ai"
+  >("clip");
+  const inspectorScrollRef = useRef<HTMLDivElement | null>(null);
+  // Monitor overlays: safe-area guides and a rule-of-thirds grid made visible.
+  const [showSafeArea, setShowSafeArea] = useState<boolean>(false);
+  const [showPreviewGrid, setShowPreviewGrid] = useState<boolean>(false);
+  const [previewFullscreen, setPreviewFullscreen] = useState<boolean>(false);
+  // Snapshot of the composited preview frame (copied to the clipboard).
+  const [snapshotRequest, setSnapshotRequest] = useState<number>(0);
+  const [snapshotNotice, setSnapshotNotice] = useState<string | null>(null);
+  // Latest Google Flow job for the selected shot, read from the persisted queue.
+  const [shotFlowJob, setShotFlowJob] = useState<any | null>(null);
   const [shortcutsOpen, setShortcutsOpen] = useState<boolean>(true);
   // Per-track row height (presentation only, persisted as a UI preference).
   const [trackHeights, setTrackHeights] = useState<Record<string, number>>(() => ({
@@ -891,8 +949,8 @@ export function StudioEditor({
         mediaUrl: shot.ttsAudioPath || "",
         sourceDuration: num(shot.ttsDuration, voiceDuration),
         gain: num(shot.narrationGain, 1),
-        fadeIn: Math.max(0, num(project.voiceover?.fadeIn, 0)),
-        fadeOut: Math.max(0, num(project.voiceover?.fadeOut, 0)),
+        fadeIn: Math.max(0, num(shot.narrationFadeIn, num(project.voiceover?.fadeIn, 0))),
+        fadeOut: Math.max(0, num(shot.narrationFadeOut, num(project.voiceover?.fadeOut, 0))),
         enabled: true,
       };
       const clips: SfxClip[] = [
@@ -1362,8 +1420,220 @@ export function StudioEditor({
   const [bgmSelected, setBgmSelected] = useState(false);
   /** Selected music cue (auto-scored or split bed) for the BGM inspector. */
   const [selectedCueId, setSelectedCueId] = useState<string | null>(null);
+  /** Flow Music re-roll for one BGM track (cue or the single bed). */
+  const [bgmRegenerating, setBgmRegenerating] = useState(false);
+  const [bgmRegenError, setBgmRegenError] = useState<string | null>(null);
+  /** ElevenLabs SFX generation for the selected shot's SFX tag. */
+  const [sfxGenerating, setSfxGenerating] = useState(false);
+  const [sfxGenError, setSfxGenError] = useState<string | null>(null);
   const clipInspectorVisible =
     !selectedOverlayId && !selectedSfxId && !bgmSelected && !selectedNarrationShotId;
+
+  // Media Library contents: derived from the active project only. No demo or
+  // cross-project assets are ever created here.
+  const mediaLibraryItems = useMemo<MediaLibraryItem[]>(() => {
+    const fileName = (path?: string) => (path ? path.split(/[\\/]/).pop() || path : "");
+    const shotStarts = new Map(clipRanges.map((range) => [range.shot.id, range.start]));
+    const items: MediaLibraryItem[] = [];
+
+    for (const shot of project.shots) {
+      items.push({
+        id: `shot:${shot.id}`,
+        entity: "shot",
+        entityId: shot.id,
+        name: fileName(shot.videoUrl) || `Shot ${shot.shotNumber}`,
+        kind: "video",
+        category: shot.status === "completed" && shot.videoUrl ? "generated" : "footage",
+        duration: shot.durationSeconds,
+        startTime: shotStarts.get(shot.id),
+        mediaUrl: shot.videoUrl ? toMediaUrl(shot.videoUrl) : undefined,
+        subtitle: `V1 • Shot ${shot.shotNumber}`,
+        used: Boolean(shot.videoUrl),
+        status: shot.status,
+      });
+      if (shot.ttsAudioPath) {
+        items.push({
+          id: `narration:${shot.id}`,
+          entity: "narration",
+          entityId: shot.id,
+          name: fileName(shot.ttsAudioPath) || `Narasi ${shot.shotNumber}`,
+          kind: "audio",
+          category: "audio",
+          duration: shot.ttsDuration ?? shot.durationSeconds,
+          startTime: shotStarts.get(shot.id),
+          mediaUrl: toMediaUrl(shot.ttsAudioPath),
+          subtitle: `A1 • Narasi shot ${shot.shotNumber}`,
+          used: true,
+        });
+      }
+      // Only real transitions are listed: a hard cut has no controls to open.
+      for (const edge of ["in", "out"] as const) {
+        const transition = normalizeTransition(edge === "in" ? shot.transitionIn : shot.transitionOut);
+        if (transition.type === "cut") continue;
+        items.push({
+          id: `transition:${shot.id}:${edge}`,
+          entity: "shot",
+          entityId: shot.id,
+          name: transitionOption(transition.type).label,
+          kind: "video",
+          category: "transition",
+          duration: transition.durationSeconds,
+          startTime: shotStarts.get(shot.id),
+          subtitle: `Shot #${shot.shotNumber} • Transisi ${edge === "in" ? "masuk" : "keluar"}`,
+          used: true,
+          inspectorTab: "transition",
+        });
+      }
+    }
+
+    for (const overlay of project.overlays || []) {
+      const isText = overlay.kind === "text";
+      items.push({
+        id: `overlay:${overlay.id}`,
+        entity: "overlay",
+        entityId: overlay.id,
+        name: overlay.title || (isText ? overlay.text || "Teks" : "Overlay"),
+        kind: isText ? "text" : overlay.kind,
+        category: isText ? "text" : "image",
+        duration: overlay.duration,
+        startTime: overlay.startTime,
+        mediaUrl: !isText && overlay.mediaUrl ? toMediaUrl(overlay.mediaUrl) : undefined,
+        subtitle: overlay.trackId ? `Track ${overlay.trackId}` : isText ? "T1 • Teks" : "V2 • Overlay",
+        used: overlay.enabled !== false,
+        inspectorTab: isText ? "effects" : "transform",
+      });
+      // Text style is a real, persisted effect: list it under Efek so the
+      // inspector can be opened straight on its controls.
+      if (isText) {
+        const st = normalizeTextStyle(overlay.textStyle);
+        items.push({
+          id: `effect:${overlay.id}`,
+          entity: "overlay",
+          entityId: overlay.id,
+          name: `Efek teks • ${overlay.title || overlay.text || "Teks"}`.slice(0, 60),
+          kind: "text",
+          category: "effect",
+          duration: overlay.duration,
+          startTime: overlay.startTime,
+          subtitle: `T1 • warna ${st.color} • outline ${st.outlineWidth}px`,
+          used: overlay.enabled !== false,
+          inspectorTab: "effects",
+        });
+      }
+    }
+
+    for (const sfx of project.sfxClips || []) {
+      items.push({
+        id: `sfx:${sfx.id}`,
+        entity: "sfx",
+        entityId: sfx.id,
+        name: sfx.title || fileName(sfx.mediaUrl),
+        kind: "audio",
+        category: "sfx",
+        duration: sfx.duration,
+        startTime: sfx.startTime,
+        mediaUrl: sfx.mediaUrl ? toMediaUrl(sfx.mediaUrl) : undefined,
+        subtitle: sfx.trackId ? `Track ${sfx.trackId}` : "A2 • SFX",
+        used: sfx.enabled !== false,
+      });
+    }
+
+    for (const cue of project.musicCues || []) {
+      if (!cue.audioUrl) continue;
+      items.push({
+        id: `music:${cue.id}`,
+        entity: "music",
+        entityId: cue.id,
+        name: fileName(cue.audioUrl) || cue.mood || "Musik",
+        kind: "audio",
+        category: "music",
+        duration: typeof cue.duration === "number" ? cue.duration : undefined,
+        startTime: num(cue.startTime, 0),
+        mediaUrl: toMediaUrl(cue.audioUrl),
+        subtitle: `A3 • Musik ${cue.mood || ""}`.trim(),
+        used: cue.excludedFromRender !== true,
+      });
+    }
+
+    if (project.soundtrack?.audioUrl) {
+      items.push({
+        id: "music:soundtrack",
+        entity: "music",
+        entityId: "soundtrack",
+        name: fileName(project.soundtrack.audioUrl) || "Soundtrack",
+        kind: "audio",
+        category: "music",
+        duration: project.soundtrack.duration ?? duration,
+        startTime: num(project.soundtrack.startTime, 0),
+        mediaUrl: toMediaUrl(project.soundtrack.audioUrl),
+        subtitle: `A3 • ${project.soundtrack.genreOrMood || "BGM"}`,
+        used: project.soundtrack.excludedFromRender !== true,
+      });
+    }
+
+    return items;
+  }, [project.shots, project.overlays, project.sfxClips, project.musicCues, project.soundtrack, clipRanges, duration]);
+
+  const activeMediaId = useMemo(() => {
+    if (selectedOverlayId) return `overlay:${selectedOverlayId}`;
+    if (selectedSfxId) return `sfx:${selectedSfxId}`;
+    if (selectedNarrationShotId) return `narration:${selectedNarrationShotId}`;
+    if (bgmSelected) return project.soundtrack?.audioUrl ? "music:soundtrack" : null;
+    return selectedShotId ? `shot:${selectedShotId}` : null;
+  }, [selectedOverlayId, selectedSfxId, selectedNarrationShotId, bgmSelected, selectedShotId, project.soundtrack?.audioUrl]);
+
+  const selectMediaItem = (item: MediaLibraryItem) => {
+    setInspectorTab(item.inspectorTab || "clip");
+    if (typeof item.startTime === "number") setCurrentTime(item.startTime);
+    setSelectedOverlayId(item.entity === "overlay" ? item.entityId : null);
+    setSelectedSfxId(item.entity === "sfx" ? item.entityId : null);
+    setSelectedNarrationShotId(item.entity === "narration" ? item.entityId : null);
+    if (item.entity === "music") {
+      setBgmSelected(true);
+      setSelectedCueId(item.entityId === "soundtrack" ? null : item.entityId);
+      setSelectedShotIds([]);
+    } else {
+      setBgmSelected(false);
+      setSelectedCueId(null);
+      if (item.entity === "shot") {
+        setSelectedShotId(item.entityId);
+        setSelectedShotIds([item.entityId]);
+      } else {
+        setSelectedShotIds([]);
+      }
+    }
+  };
+
+  const focusInspectorTab = (tab: typeof inspectorTab) => {
+    setInspectorTab(tab);
+    setInspectorOpen(true);
+    requestAnimationFrame(() => {
+      const container = inspectorScrollRef.current;
+      if (!container) return;
+      if (tab === "clip") {
+        container.scrollTo({ top: 0, behavior: "smooth" });
+        return;
+      }
+      const target = container.querySelector(`[data-inspector-region="${tab}"]`);
+      target?.scrollIntoView({ block: "start", behavior: "smooth" });
+    });
+  };
+
+  const startLibraryResize = (event: React.MouseEvent) => {
+    event.preventDefault();
+    const startX = event.clientX;
+    const startWidth = libraryWidth;
+    const onMove = (moveEvent: MouseEvent) => {
+      const next = Math.max(212, Math.min(440, startWidth + (moveEvent.clientX - startX)));
+      setLibraryWidth(next);
+    };
+    const onUp = () => {
+      document.removeEventListener("mousemove", onMove);
+      document.removeEventListener("mouseup", onUp);
+    };
+    document.addEventListener("mousemove", onMove);
+    document.addEventListener("mouseup", onUp);
+  };
   const [sfxFadePreview, setSfxFadePreview] = useState<{
     id: string;
     edge: "in" | "out";
@@ -1651,8 +1921,8 @@ export function StudioEditor({
       sourceDuration: num(shot.ttsDuration, voiceDur),
       trimStart: num(shot.narrationTrimStart, shot.ttsTrimStart || 0),
       gain: num(shot.narrationGain, 1),
-      fadeIn: Math.max(0, num(project.voiceover?.fadeIn, 0)),
-      fadeOut: Math.max(0, num(project.voiceover?.fadeOut, 0)),
+      fadeIn: Math.max(0, num(shot.narrationFadeIn, num(project.voiceover?.fadeIn, 0))),
+      fadeOut: Math.max(0, num(shot.narrationFadeOut, num(project.voiceover?.fadeOut, 0))),
       enabled: true,
     };
     const newShots = project.shots.map((s) =>
@@ -2145,6 +2415,317 @@ export function StudioEditor({
       );
   const selectedOverlay = overlays.find((o) => o.id === selectedOverlayId) || null;
   const selectedSfx = sfxClips.find((s) => s.id === selectedSfxId) || null;
+
+  // The tab bar filters the inspector instead of only scrolling it. Every tab
+  // that has no control for the current selection says so instead of rendering
+  // an empty panel.
+  const inspectorTabHasContent: Record<typeof inspectorTab, boolean> = {
+    clip: clipInspectorVisible,
+    transform: Boolean(selectedOverlay),
+    effects: Boolean(selectedOverlay && selectedOverlay.kind === "text"),
+    audio: true,
+    transition: clipInspectorVisible && Boolean(selectedShot),
+    ai: clipInspectorVisible && Boolean(selectedShot),
+  };
+  const inspectorTabClass = (tab: typeof inspectorTab) => (inspectorTab === tab ? "" : "hidden");
+  const inspectorTabLabel = INSPECTOR_TABS.find((tab) => tab.id === inspectorTab)?.label || inspectorTab;
+
+  // Selecting a different kind of clip switches to the tab that owns its
+  // controls, so a filter never hides the fields the user just clicked.
+  const selectionKey = selectedOverlayId
+    ? `overlay:${selectedOverlayId}:${selectedOverlay?.kind || ""}`
+    : selectedSfxId
+    ? `sfx:${selectedSfxId}`
+    : selectedNarrationShotId
+    ? `narration:${selectedNarrationShotId}`
+    : bgmSelected
+    ? "bgm"
+    : `shot:${selectedShotId}`;
+  const lastSelectionKeyRef = useRef(selectionKey);
+  useEffect(() => {
+    if (lastSelectionKeyRef.current === selectionKey) return;
+    lastSelectionKeyRef.current = selectionKey;
+    if (selectedOverlayId) {
+      setInspectorTab(selectedOverlay?.kind === "text" ? "effects" : "transform");
+    } else if (selectedSfxId || selectedNarrationShotId || bgmSelected) {
+      setInspectorTab("audio");
+    } else {
+      setInspectorTab("clip");
+    }
+  }, [selectionKey, selectedOverlayId, selectedSfxId, selectedNarrationShotId, bgmSelected, selectedOverlay?.kind]);
+
+  // AI Tools reads the persisted Flow job for the selected shot; the lifecycle
+  // reflects the real provider stage instead of a static label.
+  useEffect(() => {
+    const api = (window as any).api;
+    if (inspectorTab !== "ai" || !selectedShot || !api?.studioListFlowJobs) {
+      setShotFlowJob(null);
+      return;
+    }
+    let cancelled = false;
+    void (async () => {
+      try {
+        const res = await api.studioListFlowJobs(project.id);
+        const jobs: any[] = Array.isArray(res) ? res : Array.isArray(res?.jobs) ? res.jobs : [];
+        const mine = jobs
+          .filter((job) => job?.shotId === selectedShot.id && (!job.projectId || job.projectId === project.id))
+          .sort(
+            (a, b) =>
+              Number(b.startedAt || b.updatedAt || 0) - Number(a.startedAt || a.updatedAt || 0)
+          )[0];
+        if (!cancelled) setShotFlowJob(mine || null);
+      } catch {
+        if (!cancelled) setShotFlowJob(null);
+      }
+    })();
+    const unsubscribe = api.onStudioFlowJobUpdated?.((job: any) => {
+      if (cancelled || !job || job.shotId !== selectedShot.id) return;
+      setShotFlowJob(job);
+    });
+    return () => {
+      cancelled = true;
+      unsubscribe?.();
+    };
+  }, [inspectorTab, selectedShot?.id, project.id]);
+
+  useEffect(() => {
+    const onChange = () => setPreviewFullscreen(Boolean(document.fullscreenElement));
+    document.addEventListener("fullscreenchange", onChange);
+    return () => document.removeEventListener("fullscreenchange", onChange);
+  }, []);
+
+  // Re-rolls one BGM track through Flow Music. The main process owns the
+  // generation and hands back only the produced asset, so the live project
+  // (with its unsaved edits) is patched here instead of being replaced by a
+  // stale copy read from disk.
+  const regenerateBgmTrack = useCallback(
+    async (cueId: string, mood?: string) => {
+      const api = (window as any).api;
+      if (!api?.studioRegenerateMusicCue) {
+        setBgmRegenError("API Flow Music belum tersedia. Jalankan ulang aplikasi.");
+        return;
+      }
+      const effectiveAccountId = selectedAccountId || project.targetAccountId;
+      if (!effectiveAccountId) {
+        setBgmRegenError("Pilih akun Google Flow pada bilah atas terlebih dahulu.");
+        return;
+      }
+      setBgmRegenerating(true);
+      setBgmRegenError(null);
+      try {
+        const res = await api.studioRegenerateMusicCue({
+          projectId: project.id,
+          cueId,
+          accountId: effectiveAccountId,
+          mood,
+          project,
+        });
+        if (!res?.success) throw new Error(res?.error || "Gagal membuat ulang BGM.");
+        if (cueId === "soundtrack") {
+          pushHistory({
+            ...project,
+            soundtrack: {
+              ...project.soundtrack,
+              prompt: res.prompt || project.soundtrack.prompt,
+              audioUrl: res.audioUrl,
+              assetId: res.assetId || project.soundtrack.assetId,
+              durationSeconds: res.durationSeconds || project.soundtrack.durationSeconds,
+              status: "completed",
+              excludedFromRender: false,
+              updatedAt: Date.now(),
+            },
+            updatedAt: Date.now(),
+          });
+        } else if (res.cue) {
+          const nextCue: MusicCue = res.cue;
+          if (nextCue.status === "failed") {
+            // Keep the cue that already works: persisting the failed attempt
+            // would drop it from the timeline and lose the playable audio.
+            setBgmRegenError(nextCue.error || "Flow Music gagal membuat ulang cue ini.");
+          } else {
+            pushHistory({
+              ...project,
+              musicCues: (project.musicCues || []).map((candidate) =>
+                candidate.id === nextCue.id ? { ...candidate, ...nextCue } : candidate
+              ),
+              updatedAt: Date.now(),
+            });
+          }
+        }
+      } catch (err: any) {
+        setBgmRegenError(err?.message || String(err));
+      } finally {
+        setBgmRegenerating(false);
+      }
+    },
+    [project, selectedAccountId, pushHistory]
+  );
+
+  // Generates one A2 sound effect from the shot's SFX tag and places it at the
+  // shot start, so the tag becomes a real clip instead of only a label.
+  const generateShotSfx = useCallback(
+    async (shot: ShotItem) => {
+      const api = (window as any).api;
+      const prompt = (shot.sfx || "").trim();
+      if (!api?.studioGenerateSfx) {
+        setSfxGenError("API SFX belum tersedia. Jalankan ulang aplikasi.");
+        return;
+      }
+      if (!prompt) {
+        setSfxGenError("Isi SFX Tag terlebih dahulu.");
+        return;
+      }
+      setSfxGenerating(true);
+      setSfxGenError(null);
+      try {
+        const res = await api.studioGenerateSfx({
+          projectId: project.id,
+          shotId: shot.id,
+          prompt,
+          durationSeconds: Math.max(0.5, Math.min(30, num(shot.durationSeconds, 3))),
+        });
+        if (!res?.success || !res.audioUrl) {
+          throw new Error(res?.error || "Gagal membuat SFX.");
+        }
+        const shotStart = clipRanges.find((range) => range.shot.id === shot.id)?.start ?? 0;
+        const length = Math.max(0.3, num(res.durationSeconds, num(shot.durationSeconds, 3)));
+        const clip: SfxClip = {
+          id: `sfx_${Date.now()}`,
+          title: prompt.slice(0, 40),
+          mediaUrl: res.audioUrl,
+          startTime: Number(shotStart.toFixed(2)),
+          duration: length,
+          sourceDuration: length,
+          trimStart: 0,
+          gain: 0.8,
+          fadeIn: 0.05,
+          fadeOut: Math.min(0.3, length / 4),
+          enabled: true,
+        };
+        pushHistory({
+          ...project,
+          sfxClips: [...(project.sfxClips || []), clip],
+          updatedAt: Date.now(),
+        });
+        setSelectedSfxId(clip.id);
+        setSelectedNarrationShotId(null);
+        setBgmSelected(false);
+      } catch (err: any) {
+        setSfxGenError(err?.message || String(err));
+      } finally {
+        setSfxGenerating(false);
+      }
+    },
+    [project, clipRanges, pushHistory]
+  );
+
+  // Swaps the audio file of the BGM bed or one cue for an imported file while
+  // keeping placement, fades and volume.
+  const replaceBgmAudio = useCallback(
+    async (target: "soundtrack" | string) => {
+      const api = (window as any).api;
+      const lane =
+        target === "soundtrack"
+          ? project.soundtrack?.trackId || "a3"
+          : (project.musicCues || []).find((cue) => cue.id === target)?.trackId || "a3";
+      if (isTrackLocked(tracks, lane)) {
+        alert("Track BGM terkunci. Buka kunci track untuk mengganti file audio.");
+        return;
+      }
+      try {
+        const result = await api?.studioImportMedia?.("audio");
+        if (!result) {
+          alert("Fitur impor media tidak tersedia di lingkungan ini.");
+          return;
+        }
+        if (result.canceled) return;
+        const asset = result.asset;
+        if (!asset?.filePath || asset.isValid === false) {
+          alert("Berkas audio tidak valid: " + (asset?.validationError || "file tidak dapat dibaca."));
+          return;
+        }
+        const length = Math.max(0.3, Number(asset.duration) || 1);
+        if (target === "soundtrack") {
+          pushHistory({
+            ...project,
+            soundtrack: {
+              ...project.soundtrack,
+              audioUrl: asset.filePath,
+              assetId: asset.id,
+              durationSeconds: length,
+              duration: length,
+              trimStart: 0,
+              status: "completed",
+              excludedFromRender: false,
+              updatedAt: Date.now(),
+            },
+            updatedAt: Date.now(),
+          });
+        } else {
+          pushHistory({
+            ...project,
+            musicCues: (project.musicCues || []).map((cue) =>
+              cue.id === target
+                ? {
+                    ...cue,
+                    audioUrl: asset.filePath,
+                    assetId: asset.id,
+                    duration: length,
+                    trimStart: 0,
+                    source: "manual",
+                    status: "completed",
+                    error: undefined,
+                    updatedAt: Date.now(),
+                  }
+                : cue
+            ),
+            updatedAt: Date.now(),
+          });
+        }
+      } catch (err: any) {
+        alert("Gagal mengganti file BGM: " + (err?.message || err));
+      }
+    },
+    [project, tracks, pushHistory]
+  );
+
+  const togglePreviewFullscreen = () => {
+    const el = previewPaneRef.current;
+    if (!el) return;
+    if (document.fullscreenElement) {
+      void document.exitFullscreen?.();
+      return;
+    }
+    const request = (el as any).requestFullscreen;
+    if (typeof request === "function") {
+      const pending = request.call(el);
+      if (pending && typeof pending.catch === "function") pending.catch(() => {});
+    }
+  };
+
+  const handlePreviewSnapshot = useCallback(async (dataUrl: string) => {
+    if (!dataUrl) return;
+    try {
+      const blob = await (await fetch(dataUrl)).blob();
+      const ClipboardItemCtor = (window as any).ClipboardItem;
+      if (!navigator.clipboard || !ClipboardItemCtor) throw new Error("clipboard unavailable");
+      await navigator.clipboard.write([new ClipboardItemCtor({ "image/png": blob })]);
+      setSnapshotNotice("Snapshot disalin ke clipboard.");
+    } catch {
+      // Fallback: keep the snapshot as a PNG file so it is never lost.
+      const link = document.createElement("a");
+      link.href = dataUrl;
+      link.download = `snapshot-${Math.round(currentTime * 24)}.png`;
+      link.click();
+      setSnapshotNotice("Snapshot diunduh sebagai PNG.");
+    }
+  }, [currentTime]);
+
+  useEffect(() => {
+    if (!snapshotNotice) return;
+    const timer = setTimeout(() => setSnapshotNotice(null), 4000);
+    return () => clearTimeout(timer);
+  }, [snapshotNotice]);
   /** Audio lanes a strip can be moved to (base lanes + added audio tracks). */
   const audioLaneOptions = tracks
     .filter((track) => track.type === "audio")
@@ -3265,29 +3846,74 @@ export function StudioEditor({
 
   return (
     <div className="flex-1 flex flex-col min-h-0 bg-[#0B0D11] text-text-primary select-none font-sans">
-      {/* Top Header Toolbar */}
-      <div className="h-12 border-b border-[#202530] bg-[#12151D] px-6 flex items-center justify-between shrink-0 z-20">
-        <div className="flex items-center gap-3">
+      {/* Top Workspace Bar */}
+      <div className="h-12 border-b border-[#202530] bg-[#12151D] px-4 flex items-center justify-between shrink-0 z-20">
+        <div className="flex items-center gap-3 min-w-0">
           {onBackToCanvas && (
             <button
               onClick={onBackToCanvas}
-              className="px-2.5 py-1 rounded-lg bg-surface border border-border text-text-muted hover:text-[#D4AF37] text-xs flex items-center gap-1.5 transition-colors"
+              className="px-2.5 py-1 rounded-lg bg-surface border border-border text-text-muted hover:text-[#D4AF37] text-xs flex items-center gap-1.5 transition-colors shrink-0"
             >
               <span>← Ke Canvas Node</span>
             </button>
           )}
-          <div className="h-4 w-[1px] bg-[#2A3040]" />
-          <div className="font-semibold text-sm flex items-center gap-2">
-            <span className="text-text-muted">Proyek:</span>
-            <span className="text-text-primary font-bold">{project.title}</span>
-            <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-[#D4AF37]/10 border border-[#D4AF37]/30 text-[#D4AF37]">
+          <div className="h-4 w-[1px] bg-[#2A3040] shrink-0" />
+          <div className="font-semibold text-sm flex items-center gap-2 min-w-0">
+            <span className="text-text-muted shrink-0">Proyek:</span>
+            <span className="text-text-primary font-bold truncate max-w-[260px]" title={project.title}>
+              {project.title}
+            </span>
+            <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-[#D4AF37]/10 border border-[#D4AF37]/30 text-[#D4AF37] shrink-0">
               {project.aspectRatio}
+            </span>
+            <span
+              className="hidden xl:flex items-center gap-1 text-[10px] text-emerald-300/90 shrink-0"
+              title="Perubahan timeline disimpan otomatis ke proyek aktif"
+            >
+              <CheckCircle2 size={11} />
+              <span>
+                {project.updatedAt
+                  ? `Tersimpan ${new Date(project.updatedAt).toLocaleTimeString("id-ID", {
+                      hour: "2-digit",
+                      minute: "2-digit",
+                    })}`
+                  : "Tersimpan otomatis"}
+              </span>
             </span>
           </div>
         </div>
 
         {/* Global Action Toolbar */}
-        <div className="flex items-center gap-3">
+        <div className="flex items-center gap-2 shrink-0">
+          <label
+            className="hidden md:flex items-center gap-1.5 h-8 px-2 rounded-lg bg-[#181C26] border border-[#2A3040] text-[11px] text-text-muted"
+            title="Rasio video proyek"
+          >
+            <span className="shrink-0">Rasio</span>
+            <select
+              value={project.aspectRatio}
+              onChange={(e) =>
+                onUpdateProject({
+                  ...project,
+                  aspectRatio: e.target.value as StudioProject["aspectRatio"],
+                  updatedAt: Date.now(),
+                })
+              }
+              className="bg-transparent text-[#D4AF37] font-mono text-[11px] focus:outline-none cursor-pointer"
+            >
+              {["9:16", "16:9", "1:1"].map((ratio) => (
+                <option key={ratio} value={ratio} className="bg-[#12151D]">
+                  {ratio}
+                </option>
+              ))}
+              {!["9:16", "16:9", "1:1"].includes(project.aspectRatio) && (
+                <option value={project.aspectRatio} className="bg-[#12151D]">
+                  {project.aspectRatio}
+                </option>
+              )}
+            </select>
+          </label>
+
           <div className="flex items-center bg-[#181C26] rounded-lg border border-[#2A3040] p-0.5 text-xs">
             <button
               onClick={handleUndo}
@@ -3317,15 +3943,113 @@ export function StudioEditor({
         </div>
       </div>
 
-      {/* Main Workspace (Top: Monitor & Inspector, Bottom: Multitrack Timeline) */}
-      <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
+      {/* Main Workspace: Media Library | Monitor + Inspector / Multitrack Timeline */}
+      <div className="flex-1 flex min-h-0 overflow-hidden">
+        {libraryOpen ? (
+          <>
+            <MediaLibraryPanel
+              items={mediaLibraryItems}
+              activeId={activeMediaId}
+              onSelectItem={selectMediaItem}
+              onImportMedia={() => void handleAddManualShot()}
+              onAddText={() => addTextOverlay()}
+              onCollapse={() => setLibraryOpen(false)}
+              width={libraryWidth}
+            />
+            <div
+              onMouseDown={startLibraryResize}
+              onDoubleClick={() => setLibraryWidth(264)}
+              className="w-1 shrink-0 cursor-col-resize bg-[#202530] hover:bg-[#D4AF37]/60 transition-colors"
+              title="Tarik untuk mengubah lebar Media Library • Double-click untuk reset"
+            />
+          </>
+        ) : (
+          <div className="w-10 shrink-0 bg-[#12151D] border-r border-[#202530] flex flex-col items-center gap-1.5 py-2">
+            <button
+              onClick={() => setLibraryOpen(true)}
+              className="p-1.5 rounded-md text-text-muted hover:text-[#D4AF37] hover:bg-[#1B202A] transition-colors cursor-pointer"
+              title="Tampilkan Media Library"
+              aria-label="Tampilkan Media Library"
+            >
+              <PanelLeftOpen size={15} />
+            </button>
+            <div className="w-5 h-[1px] bg-[#2A3040]" />
+            <button
+              onClick={() => void handleAddManualShot()}
+              className="p-1.5 rounded-md text-text-muted hover:text-[#D4AF37] hover:bg-[#1B202A] transition-colors cursor-pointer"
+              title="Impor media"
+            >
+              <Plus size={15} />
+            </button>
+            <button
+              onClick={() => addTextOverlay()}
+              className="p-1.5 rounded-md text-text-muted hover:text-[#D4AF37] hover:bg-[#1B202A] transition-colors cursor-pointer"
+              title="Tambah teks"
+            >
+              <Type size={15} />
+            </button>
+          </div>
+        )}
+
+        <div className="flex-1 flex flex-col min-h-0 min-w-0">
         {/* TOP SECTION: Monitor & Inspector */}
-        <div className="flex-1 grid grid-cols-12 min-h-0 border-b border-[#202530]">
-          {/* Video Preview Monitor (Cols 1-8) — always fits the app window */}
+        <div className="flex-1 flex min-h-0 border-b border-[#202530]">
+          {/* Video Preview Monitor — always fits the app window */}
           <div
             ref={previewPaneRef}
-            className="col-span-8 min-w-0 min-h-0 bg-[#07090C] flex flex-col p-3 relative border-r border-[#202530]"
+            className="flex-1 min-w-0 min-h-0 bg-[#07090C] flex flex-col p-3 relative border-r border-[#202530]"
           >
+            {/* Monitor Panel Header */}
+            <div className="shrink-0 flex items-center justify-between gap-2 pb-2 mb-2 border-b border-[#1B202A]">
+              <div className="flex items-center gap-2 min-w-0 text-[11px] text-text-muted">
+                <Film size={12} className="text-[#D4AF37] shrink-0" />
+                <span className="font-semibold text-text-secondary shrink-0">Preview</span>
+                <span className="px-1.5 py-0.5 rounded bg-[#181C26] border border-[#252B38] font-mono text-[10px] shrink-0">
+                  Fit
+                </span>
+                <button
+                  onClick={() => setShowPreviewGrid((value) => !value)}
+                  className={`p-1 rounded border transition-colors cursor-pointer ${showPreviewGrid ? "text-[#D4AF37] border-[#D4AF37]/60 bg-[#D4AF37]/10" : "text-text-muted border-[#252B38] hover:text-text-primary"}`}
+                  title="Tampilkan/sembunyikan grid rule-of-thirds"
+                  aria-pressed={showPreviewGrid}
+                >
+                  <LayoutGrid size={11} />
+                </button>
+                <button
+                  onClick={() => setShowSafeArea((value) => !value)}
+                  className={`p-1 rounded border transition-colors cursor-pointer ${showSafeArea ? "text-[#D4AF37] border-[#D4AF37]/60 bg-[#D4AF37]/10" : "text-text-muted border-[#252B38] hover:text-text-primary"}`}
+                  title="Tampilkan/sembunyikan safe area"
+                  aria-pressed={showSafeArea}
+                >
+                  <Eye size={11} />
+                </button>
+                <button
+                  onClick={togglePreviewFullscreen}
+                  className={`p-1 rounded border transition-colors cursor-pointer ${previewFullscreen ? "text-[#D4AF37] border-[#D4AF37]/60 bg-[#D4AF37]/10" : "text-text-muted border-[#252B38] hover:text-text-primary"}`}
+                  title={previewFullscreen ? "Keluar fullscreen (Esc)" : "Fullscreen preview"}
+                  aria-pressed={previewFullscreen}
+                >
+                  <Maximize2 size={11} />
+                </button>
+                <button
+                  onClick={() => setSnapshotRequest((value) => value + 1)}
+                  className="p-1 rounded border border-[#252B38] text-text-muted hover:text-[#D4AF37] hover:border-[#D4AF37]/60 transition-colors cursor-pointer"
+                  title="Snapshot frame preview (salin ke clipboard)"
+                >
+                  <Camera size={11} />
+                </button>
+                {project.renderState?.status === "outdated" && (
+                  <span className="px-1.5 py-0.5 rounded text-[10px] bg-amber-500/15 border border-amber-500/40 text-amber-300 shrink-0">
+                    Render outdated
+                  </span>
+                )}
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0 text-[10px] text-text-muted">
+                <span className="font-mono">{project.aspectRatio}</span>
+                <span className="text-text-muted/60">•</span>
+                <span>{project.renderState?.masterVideoPath ? "Master siap" : "Timeline Live"}</span>
+              </div>
+            </div>
             {/* Stage sizes itself against the available height (container units)
                 so the frame keeps its aspect ratio at any window size. */}
             <div
@@ -3376,7 +4100,28 @@ export function StudioEditor({
                     setSelectedShotIds([]);
                   }}
                   onOverlayTransform={(id, patch) => updateOverlay(id, patch)}
+                  snapshotRequest={snapshotRequest}
+                  onSnapshot={(dataUrl) => void handlePreviewSnapshot(dataUrl)}
                 />
+              )}
+
+              {showPreviewGrid && (
+                <div className="absolute inset-0 pointer-events-none z-20" aria-hidden>
+                  <div className="absolute left-1/3 top-0 bottom-0 w-px bg-white/35" />
+                  <div className="absolute left-2/3 top-0 bottom-0 w-px bg-white/35" />
+                  <div className="absolute top-1/3 left-0 right-0 h-px bg-white/35" />
+                  <div className="absolute top-2/3 left-0 right-0 h-px bg-white/35" />
+                </div>
+              )}
+              {showSafeArea && (
+                <div className="absolute inset-[5%] border border-white/70 pointer-events-none z-20" aria-hidden>
+                  <div className="absolute inset-[7.4%] border border-dashed border-white/40" />
+                </div>
+              )}
+              {snapshotNotice && (
+                <div className="absolute bottom-3 left-3 px-2 py-1 rounded bg-black/85 text-[10px] text-emerald-300 border border-emerald-500/40 z-30">
+                  {snapshotNotice}
+                </div>
               )}
 
               {/* Timecode Top-Right Badge */}
@@ -3493,10 +4238,49 @@ export function StudioEditor({
             </div>
           </div>
 
-          {/* Right Inspector & Mixer Panel (Cols 9-12) */}
-          <div className="col-span-4 bg-[#12151D] p-4 flex flex-col justify-between overflow-y-auto">
+          {/* Right Panel — Contextual Inspector */}
+          {inspectorOpen ? (
+          <div
+            ref={inspectorScrollRef}
+            className="w-[340px] shrink-0 bg-[#12151D] p-3 flex flex-col justify-between overflow-y-auto"
+          >
             <div className="space-y-4">
-              <div className="flex items-center justify-between border-b border-[#202530] pb-2.5">
+              <div className="border-b border-[#202530] pb-2.5">
+                <div className="flex items-center justify-between gap-2 mb-1.5">
+                  <span className="text-[10px] uppercase tracking-widest text-text-muted font-semibold flex items-center gap-1.5">
+                    <Sliders size={12} className="text-[#D4AF37]" /> Inspector
+                  </span>
+                  <button
+                    onClick={() => setInspectorOpen(false)}
+                    className="p-1 rounded text-text-muted hover:text-[#D4AF37] hover:bg-[#1B202A] transition-colors cursor-pointer"
+                    title="Sembunyikan Inspector"
+                    aria-label="Sembunyikan Inspector"
+                  >
+                    <PanelLeftClose size={14} />
+                  </button>
+                </div>
+                <div className="flex items-center gap-0.5 overflow-x-auto pb-1">
+                  {INSPECTOR_TABS.map((tab) => (
+                    <button
+                      key={tab.id}
+                      onClick={() => focusInspectorTab(tab.id)}
+                      aria-selected={inspectorTab === tab.id}
+                      className={`px-2 py-1 rounded-md text-[11px] whitespace-nowrap border transition-colors cursor-pointer ${
+                        inspectorTab === tab.id
+                          ? "bg-[#D4AF37]/15 text-[#D4AF37] border-[#D4AF37]/45"
+                          : "text-text-muted border-transparent hover:text-text-primary hover:bg-[#1B202A]"
+                      }`}
+                    >
+                      {tab.label}
+                    </button>
+                  ))}
+                </div>
+                {!inspectorTabHasContent[inspectorTab] && (
+                  <div className="mt-2 p-2.5 rounded-lg bg-[#181C26] border border-[#252B38] text-[11px] text-text-muted">
+                    Tidak ada kontrol "{inspectorTabLabel}" untuk selection ini.
+                  </div>
+                )}
+                <div className="flex items-center justify-between mt-1.5">
                 <div className="font-semibold text-xs tracking-wider text-text-muted flex items-center gap-2">
                   <Sliders size={14} className="text-[#D4AF37]" />
                   <span>
@@ -3526,12 +4310,18 @@ export function StudioEditor({
                     ? "SFX A2"
                     : `Shot #${selectedShot?.shotNumber}`}
                 </span>
+                </div>
               </div>
 
               {clipInspectorVisible && (
                 <>
               {/* Shot Details Box */}
-              <div className="p-3 bg-[#181C26] rounded-xl border border-[#252B38] space-y-2.5 text-xs">
+              <div
+                className={`p-3 bg-[#181C26] rounded-xl border border-[#252B38] space-y-2.5 text-xs ${
+                  inspectorTab === "clip" || inspectorTab === "transition" ? "" : "hidden"
+                }`}
+              >
+                <div className={inspectorTabClass("clip") + " space-y-2.5"}>
                 <div>
                   <span className="text-text-muted text-[11px]">Visual Prompt:</span>
                   <div className="text-text-primary font-medium mt-0.5 leading-relaxed">{selectedShot?.visualPrompt}</div>
@@ -3565,7 +4355,12 @@ export function StudioEditor({
                     )}
                   </div>
                 </div>
+                </div>
 
+                <div className={inspectorTabClass("transition") + " space-y-2"}>
+                <div data-inspector-region="transition" className="text-[10px] uppercase tracking-wider text-text-muted">
+                  Transisi
+                </div>
                 {(["in", "out"] as const).map((edge) => {
                   const current = selectedShot ? transitionEdgeFor(selectedShot, edge) : normalizeTransition(null);
                   return (
@@ -3610,18 +4405,10 @@ export function StudioEditor({
                     </div>
                   );
                 })}
-
-                {selectedShot?.sfx && (
-                  <div>
-                    <span className="text-text-muted text-[11px]">SFX Tag:</span>
-                    <span className="ml-2 text-[10px] px-2 py-0.5 rounded bg-bg text-[#D4AF37] font-mono border border-border">
-                      {selectedShot?.sfx}
-                    </span>
-                  </div>
-                )}
+                </div>
 
                 {/* Media Replacement & File Status */}
-                <div className="pt-2 border-t border-[#252B38] flex items-center justify-between gap-2">
+                <div className={`pt-2 border-t border-[#252B38] flex items-center justify-between gap-2 ${inspectorTabClass("clip")}`}>
                   <div className="flex flex-col min-w-0">
                     <span className="text-[10px] text-text-muted">Berkas Media:</span>
                     <span
@@ -3646,7 +4433,7 @@ export function StudioEditor({
               )}
 
               {/* A1 narration inspector — independent from its V1 shot */}
-              {selectedNarrationShot && (() => {
+              {selectedNarrationShot && inspectorTab === "audio" && (() => {
                 const shot = selectedNarrationShot;
                 const patchShot = (patch: Partial<ShotItem>) =>
                   pushHistory({
@@ -3764,6 +4551,31 @@ export function StudioEditor({
                       </div>
                     </div>
 
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <div className="text-[11px] text-text-muted">Fade In (s)</div>
+                        <input
+                          type="number"
+                          step={0.05}
+                          min={0}
+                          value={num(shot.narrationFadeIn, num(project.voiceover?.fadeIn, 0))}
+                          onChange={(e) => patchShot({ narrationFadeIn: Math.max(0, Number(e.target.value)) })}
+                          className="w-full h-7 px-2 rounded bg-[#0E1015] border border-[#2A3040] font-mono text-[11px] text-emerald-300"
+                        />
+                      </div>
+                      <div>
+                        <div className="text-[11px] text-text-muted">Fade Out (s)</div>
+                        <input
+                          type="number"
+                          step={0.05}
+                          min={0}
+                          value={num(shot.narrationFadeOut, num(project.voiceover?.fadeOut, 0))}
+                          onChange={(e) => patchShot({ narrationFadeOut: Math.max(0, Number(e.target.value)) })}
+                          className="w-full h-7 px-2 rounded bg-[#0E1015] border border-[#2A3040] font-mono text-[11px] text-emerald-300"
+                        />
+                      </div>
+                    </div>
+
                     <button
                       onClick={() =>
                         patchShot({
@@ -3771,6 +4583,8 @@ export function StudioEditor({
                           narrationDuration: undefined,
                           narrationTrimStart: 0,
                           narrationGain: 1,
+                          narrationFadeIn: undefined,
+                          narrationFadeOut: undefined,
                         })
                       }
                       className="w-full h-7 rounded border border-emerald-500/40 bg-emerald-500/10 text-[11px] text-emerald-300 hover:bg-emerald-500/20"
@@ -3782,7 +4596,7 @@ export function StudioEditor({
               })()}
 
               {/* A3 BGM inspector */}
-              {bgmSelected && soundtrackIsActive && project.soundtrack?.audioUrl && (
+              {bgmSelected && inspectorTab === "audio" && soundtrackIsActive && project.soundtrack?.audioUrl && (
                 <div className="p-3 bg-[#181C26] rounded-xl border border-purple-500/30 space-y-2.5 text-xs">
                   <div className="flex items-center justify-between">
                     <span className="font-semibold text-purple-300 truncate">
@@ -3923,6 +4737,29 @@ export function StudioEditor({
                       />
                     </div>
                   </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <label className="flex items-center gap-1.5 h-7 px-2 rounded bg-[#0E1015] border border-[#2A3040] text-[11px] text-purple-300 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={project.soundtrack.duck !== false}
+                          onChange={(e) =>
+                            pushHistory({
+                              ...project,
+                              soundtrack: { ...project.soundtrack, duck: e.target.checked },
+                            })
+                          }
+                          className="accent-purple-400"
+                        />
+                        <span>Duck saat narasi</span>
+                      </label>
+                      <button
+                        onClick={() => void replaceBgmAudio("soundtrack")}
+                        className="h-7 rounded border border-purple-500/40 bg-purple-500/10 text-[11px] text-purple-300 hover:bg-purple-500/20"
+                        title="Ganti file audio BGM dengan berkas impor"
+                      >
+                        Ganti File…
+                      </button>
+                    </div>
                   <button
                     onClick={() =>
                       pushHistory({
@@ -3939,12 +4776,40 @@ export function StudioEditor({
                   >
                     Reset Penempatan BGM
                   </button>
+                  <div className="pt-2 border-t border-[#2A3040] space-y-2">
+                    <div>
+                      <div className="text-[11px] text-text-muted mb-1">Prompt Musik</div>
+                      <input
+                        value={project.soundtrack.prompt || ""}
+                        onChange={(e) =>
+                          pushHistory({
+                            ...project,
+                            soundtrack: { ...project.soundtrack, prompt: e.target.value },
+                          })
+                        }
+                        placeholder="mis. cinematic tension, slow strings"
+                        className="w-full h-7 px-2 rounded bg-[#0E1015] border border-[#2A3040] text-[11px] text-purple-300"
+                      />
+                    </div>
+                    <button
+                      onClick={() => regenerateBgmTrack("soundtrack")}
+                      disabled={bgmRegenerating}
+                      className="w-full h-8 px-3 rounded-lg bg-surface border border-[#D4AF37]/40 text-[#D4AF37] font-semibold text-xs flex items-center justify-center gap-2 hover:bg-[#D4AF37]/10 transition-colors disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+                      title="Buat ulang audio BGM lewat Google Flow Music"
+                    >
+                      <RefreshCw size={12} className={bgmRegenerating ? "animate-spin" : ""} />
+                      <span>{bgmRegenerating ? "Membuat ulang BGM..." : "Regenerate BGM"}</span>
+                    </button>
+                    {bgmRegenError && (
+                      <div className="text-[10px] text-danger leading-relaxed">{bgmRegenError}</div>
+                    )}
+                  </div>
                 </div>
               )}
 
               {/* Music cue inspector: lane, trim, fades and split for cues that
                   were auto-scored or produced by splitting the bed. */}
-              {bgmSelected && selectedCueId && (() => {
+              {bgmSelected && inspectorTab === "audio" && selectedCueId && (() => {
                 const cue = (project.musicCues || []).find((candidate) => candidate.id === selectedCueId);
                 if (!cue) return null;
                 const patchCue = (patch: Partial<MusicCue>) =>
@@ -4059,6 +4924,24 @@ export function StudioEditor({
                       onChange={(e) => patchCue({ volume: Number(e.target.value) })}
                       className="w-full accent-purple-400 cursor-pointer"
                     />
+                    <div className="grid grid-cols-2 gap-2">
+                      <label className="flex items-center gap-1.5 h-7 px-2 rounded bg-[#0E1015] border border-[#2A3040] text-[11px] text-purple-300 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={cue.duck !== false}
+                          onChange={(e) => patchCue({ duck: e.target.checked })}
+                          className="accent-purple-400"
+                        />
+                        <span>Duck saat narasi</span>
+                      </label>
+                      <button
+                        onClick={() => void replaceBgmAudio(cue.id)}
+                        className="h-7 rounded border border-purple-500/40 bg-purple-500/10 text-[11px] text-purple-300 hover:bg-purple-500/20"
+                        title="Ganti file audio cue ini dengan berkas impor"
+                      >
+                        Ganti File…
+                      </button>
+                    </div>
                     <button
                       onClick={handleSplitAtPlayhead}
                       className="w-full h-7 rounded border border-purple-500/40 bg-purple-500/10 text-[11px] text-purple-300 hover:bg-purple-500/20"
@@ -4066,12 +4949,38 @@ export function StudioEditor({
                     >
                       Split di Playhead
                     </button>
+                    <div className="pt-2 border-t border-[#2A3040] space-y-2">
+                      <div>
+                        <div className="text-[11px] text-text-muted mb-1">Mood / Genre</div>
+                        <input
+                          value={cue.mood || ""}
+                          onChange={(e) => patchCue({ mood: e.target.value })}
+                          placeholder="mis. tense, epic, calm"
+                          className="w-full h-7 px-2 rounded bg-[#0E1015] border border-[#2A3040] text-[11px] text-purple-300"
+                        />
+                      </div>
+                      <button
+                        onClick={() => regenerateBgmTrack(cue.id, cue.mood)}
+                        disabled={bgmRegenerating}
+                        className="w-full h-8 px-3 rounded-lg bg-surface border border-[#D4AF37]/40 text-[#D4AF37] font-semibold text-xs flex items-center justify-center gap-2 hover:bg-[#D4AF37]/10 transition-colors disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+                        title="Buat ulang audio BGM cue ini lewat Google Flow Music"
+                      >
+                        <RefreshCw size={12} className={bgmRegenerating ? "animate-spin" : ""} />
+                        <span>{bgmRegenerating ? "Membuat ulang BGM..." : "Regenerate BGM"}</span>
+                      </button>
+                      {bgmRegenError && (
+                        <div className="text-[10px] text-danger leading-relaxed">{bgmRegenError}</div>
+                      )}
+                      {cue.status === "failed" && cue.error && cue.error !== bgmRegenError && (
+                        <div className="text-[10px] text-danger leading-relaxed">{cue.error}</div>
+                      )}
+                    </div>
                   </div>
                 );
               })()}
 
               {/* V2 overlay inspector */}
-              {selectedOverlay && (
+              {selectedOverlay && (inspectorTab === "effects" || inspectorTab === "transform") && (
                 <div className="p-3 bg-[#181C26] rounded-xl border border-sky-500/30 space-y-2.5 text-xs">
                   <div className="flex items-center justify-between">
                     <span className="font-semibold text-sky-300">
@@ -4090,6 +4999,10 @@ export function StudioEditor({
                         Hapus
                       </button>
                     </div>
+                  </div>
+                  <div className={inspectorTabClass("effects") + " space-y-2.5"}>
+                  <div data-inspector-region="effects" className="text-[10px] uppercase tracking-wider text-text-muted">
+                    Teks & Efek
                   </div>
                   {selectedOverlay.kind === "text" && (() => {
                     const st = normalizeTextStyle(selectedOverlay.textStyle);
@@ -4210,6 +5123,11 @@ export function StudioEditor({
                       </>
                     );
                   })()}
+                  </div>
+                  <div className={inspectorTabClass("transform") + " space-y-2.5"}>
+                  <div data-inspector-region="transform" className="text-[10px] uppercase tracking-wider text-text-muted">
+                    Transform
+                  </div>
                   <div className="text-[11px] text-text-muted">Opasitas</div>
                   <input type="range" min={0} max={1} step={0.01} value={selectedOverlay.opacity}
                     onChange={(e) => updateOverlay(selectedOverlay.id, { opacity: Number(e.target.value) })}
@@ -4243,6 +5161,7 @@ export function StudioEditor({
                         onChange={(e) => updateOverlay(selectedOverlay.id, { startTime: Math.max(0, Number(e.target.value)) })}
                         className="w-full h-7 px-2 rounded bg-[#0E1015] border border-[#2A3040] font-mono text-[11px] text-sky-300" />
                     </div>
+                    {/* Timing is part of Transform so the tab owns every positional control. */}
                     <div>
                       <div className="text-[11px] text-text-muted">Durasi (s)</div>
                       <input type="number" step={0.1} min={0.5} value={selectedOverlay.duration}
@@ -4250,11 +5169,12 @@ export function StudioEditor({
                         className="w-full h-7 px-2 rounded bg-[#0E1015] border border-[#2A3040] font-mono text-[11px] text-sky-300" />
                     </div>
                   </div>
+                  </div>
                 </div>
               )}
 
               {/* A2 SFX inspector */}
-              {selectedSfx && (
+              {selectedSfx && inspectorTab === "audio" && (
                 <div className="p-3 bg-[#181C26] rounded-xl border border-amber-500/30 space-y-2.5 text-xs">
                   <div className="flex items-center justify-between">
                     <span className="font-semibold text-amber-300 truncate">{selectedSfx.title}</span>
@@ -4336,7 +5256,101 @@ export function StudioEditor({
               )}
 
               {/* Re-Roll / Regenerate Button via Google Flow */}
-              {clipInspectorVisible && (
+              <div data-inspector-region="ai" />
+              {clipInspectorVisible && inspectorTab === "ai" && (
+              <div className="p-3 bg-[#181C26] rounded-xl border border-[#8B5CF6]/40 space-y-2.5 text-xs">
+                <div className="text-[10px] uppercase tracking-wider text-[#C4B5FD]">AI Tools</div>
+                <div>
+                  <div className="text-[11px] text-text-muted mb-1">SFX Tag</div>
+                  <input
+                    value={selectedShot?.sfx || ""}
+                    onChange={(e) => {
+                      const value = e.target.value;
+                      const updated = project.shots.map((s) =>
+                        s.id === selectedShot?.id ? { ...s, sfx: value.trim() ? value : undefined } : s
+                      );
+                      pushHistory({ ...project, shots: updated });
+                    }}
+                    placeholder="mis. gebrakan meja, hujan deras..."
+                    className="w-full h-7 px-2 rounded bg-[#0E1015] border border-[#2A3040] text-[11px] text-text-primary"
+                  />
+                  <div className="text-[10px] text-text-muted mt-1">
+                    Dipakai sebagai penanda SFX shot di storyboard dan inspector.
+                  </div>
+                  <button
+                    onClick={() => selectedShot && generateShotSfx(selectedShot)}
+                    disabled={sfxGenerating || !(selectedShot?.sfx || "").trim()}
+                    className="mt-1.5 w-full h-7 rounded border border-[#8B5CF6]/40 bg-[#8B5CF6]/10 text-[11px] text-[#C4B5FD] hover:bg-[#8B5CF6]/20 flex items-center justify-center gap-1.5 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                    title="Buat efek suara dari SFX Tag lewat ElevenLabs, lalu letakkan di lane A2"
+                  >
+                    <RefreshCw size={11} className={sfxGenerating ? "animate-spin" : ""} />
+                    <span>{sfxGenerating ? "Membuat SFX..." : "Generate SFX (A2)"}</span>
+                  </button>
+                  {sfxGenError && (
+                    <div className="text-[10px] text-danger mt-1 leading-relaxed">{sfxGenError}</div>
+                  )}
+                </div>
+                <div className="grid grid-cols-2 gap-2 text-[11px]">
+                  <div>
+                    <div className="text-text-muted">Provider</div>
+                    <div className="font-mono text-text-secondary truncate" title={selectedAccountId || project.targetAccountId || ""}>
+                      {selectedAccountId || project.targetAccountId ? "Google Flow" : "—"}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-text-muted">Akun</div>
+                    <div className="font-mono text-text-secondary truncate" title={selectedAccountId || project.targetAccountId || ""}>
+                      {selectedAccountId || project.targetAccountId || "belum dipilih"}
+                    </div>
+                  </div>
+                </div>
+                {(() => {
+                  const stage = String(shotFlowJob?.stage || shotFlowJob?.status || "").toUpperCase();
+                  const activeIndex = shotFlowJob ? flowLifecycleIndex(shotFlowJob.stage, shotFlowJob.status) : -1;
+                  return (
+                    <div className="space-y-1.5">
+                      <div className="flex items-center gap-1">
+                        {FLOW_LIFECYCLE.map((step, index) => (
+                          <span
+                            key={step.id}
+                            className={`flex-1 text-center text-[9px] px-1 py-0.5 rounded border ${
+                              activeIndex === index
+                                ? "border-[#8B5CF6] bg-[#8B5CF6]/20 text-[#C4B5FD]"
+                                : activeIndex > index
+                                ? "border-emerald-500/40 text-emerald-300"
+                                : "border-[#2A3040] text-text-muted"
+                            }`}
+                          >
+                            {step.label}
+                          </span>
+                        ))}
+                      </div>
+                      <div className="text-[10px] text-text-muted font-mono">
+                        {shotFlowJob
+                          ? `${stage || "PENDING"}${
+                              Number.isFinite(Number(shotFlowJob.progressPercent))
+                                ? ` • ${Number(shotFlowJob.progressPercent)}%`
+                                : ""
+                            }`
+                          : "Belum ada job Flow untuk shot ini."}
+                      </div>
+                      {shotFlowJob?.errorMessage && (
+                        <div className="text-[10px] text-danger leading-relaxed">{shotFlowJob.errorMessage}</div>
+                      )}
+                    </div>
+                  );
+                })()}
+              </div>
+              )}
+
+              {/* Re-Roll / Regenerate Button via Google Flow. Kept outside the
+                  AI Tools tab so it stays reachable from every inspector tab. */}
+              {clipInspectorVisible && selectedShot && (
+              <div className="p-3 bg-[#181C26] rounded-xl border border-[#8B5CF6]/40 space-y-2.5 text-xs">
+                <div className="flex items-center justify-between">
+                  <div className="text-[10px] uppercase tracking-wider text-[#C4B5FD]">Regenerate Shot</div>
+                  <span className="text-[10px] font-mono text-text-muted">#{selectedShot.shotNumber}</span>
+                </div>
               <button
                 onClick={async () => {
                   if (!selectedShot) return;
@@ -4352,14 +5366,28 @@ export function StudioEditor({
                     onUpdateProject({ ...project, shots: updatedShots });
 
                     if ((window as any).api?.studioSubmitFlowGeneration) {
+                      // The editor regenerates through the same composition path as
+                      // Auto-Pilot: character cards, canvas references, style and
+                      // dialogue wired to the shot must reach Flow, not just the
+                      // raw visualPrompt.
+                      const composed = composeShotPrompt({
+                        shot: selectedShot,
+                        characters: project.characters,
+                        edges: project.canvasLayout?.edges,
+                        canvasNodes: project.canvasNodes,
+                        style: project.visualStyle,
+                      });
                       const res = await (window as any).api.studioSubmitFlowGeneration({
                         projectId: project.id,
                         shotId: selectedShot.id,
+                        nodeId: `shot-${selectedShot.id}`,
                         accountId: effectiveAccountId,
-                        prompt: selectedShot.visualPrompt,
+                        prompt: composed.prompt,
                         aspectRatio: project.aspectRatio === "9:16" ? "9:16" : "16:9",
                         durationSeconds: selectedShot.durationSeconds,
                         shotNumber: selectedShot.shotNumber,
+                        referenceImagePath: composed.referenceImage,
+                        referenceImagePaths: composed.referenceImages,
                       });
 
                       if (!res || !res.success) {
@@ -4381,10 +5409,11 @@ export function StudioEditor({
                   {selectedShot?.status === "rendering" ? "Sedang Render di Flow..." : "Regenerate Shot via Flow"}
                 </span>
               </button>
+              </div>
               )}
 
               {/* Audio Mixer Deck */}
-              <div className="space-y-2 pt-2 border-t border-[#202530]">
+              <div data-inspector-region="audio" className={`space-y-2 pt-2 border-t border-[#202530] ${inspectorTabClass("audio")}`}>
                 <div className="text-[11px] font-semibold text-text-muted uppercase tracking-wider">
                   Audio Ducking & BGM
                 </div>
@@ -4507,6 +5536,18 @@ export function StudioEditor({
               <span className="font-mono text-[#D4AF37]">Est: {formatTime(duration)}</span>
             </div>
           </div>
+          ) : (
+            <div className="w-9 shrink-0 bg-[#12151D] border-l border-[#202530] flex flex-col items-center gap-2 py-2">
+              <button
+                onClick={() => setInspectorOpen(true)}
+                className="p-1.5 rounded-md text-text-muted hover:text-[#D4AF37] hover:bg-[#1B202A] transition-colors cursor-pointer"
+                title="Tampilkan Inspector"
+                aria-label="Tampilkan Inspector"
+              >
+                <PanelLeftOpen size={15} />
+              </button>
+            </div>
+          )}
         </div>
 
         {/* Draggable splitter: give the timeline more/less room as needed */}
@@ -4909,6 +5950,16 @@ export function StudioEditor({
                           title={track.isMuted ? "Unmute Track" : "Mute Track"}
                         >
                           {track.isMuted ? <VolumeX size={12} /> : <Volume2 size={12} />}
+                        </button>
+                      )}
+
+                      {track.type !== "text" && (
+                        <button
+                          onClick={() => toggleTrackProperty(track.id, "isSolo")}
+                          className={`w-3.5 h-3.5 rounded text-[9px] font-bold flex items-center justify-center border ${track.isSolo ? "border-amber-400 text-amber-300 bg-amber-400/10" : "border-transparent text-text-muted hover:text-text-primary"}`}
+                          title={track.isSolo ? "Matikan Solo Track" : "Solo Track (dengarkan lane ini saja)"}
+                        >
+                          S
                         </button>
                       )}
 
@@ -5936,6 +6987,7 @@ export function StudioEditor({
               </div>
             </div>
           </div>
+        </div>
         </div>
       </div>
 

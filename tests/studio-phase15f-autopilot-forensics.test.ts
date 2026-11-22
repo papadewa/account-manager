@@ -22,6 +22,7 @@ import {
   validateDownloadContext,
   validateShotAssignmentTarget,
   validatePromptReadback,
+  shouldFailStalledGeneration,
 } from "../desktop/electron/services/flowAutomation/flowControlPolicy.js";
 import { FlowSessionManager } from "../desktop/electron/services/flowSessionManager.js";
 import { validateVideoFile } from "../desktop/electron/services/mediaValidator.js";
@@ -185,6 +186,14 @@ describe("Phase 15F — Auto-Pilot forensic regression (mock/fixture, not live)"
     });
     const disabledOnlyResult = await flowPageAgent.submitGenerationWithAcceptance(disabledOnly, "scene A", "16:9", 5);
     expect(disabledOnlyResult.success).toBe(false);
+  });
+
+  it("6a. A submission that never starts a render fails fast instead of waiting 10 minutes", () => {
+    // Shot #4 on 21 Nov 2026: the gate accepted the click but Flow never painted
+    // a pending tile, and the job burned the entire generation window.
+    expect(shouldFailStalledGeneration({ pollCount: 35, generationObserved: false })).toBe(false);
+    expect(shouldFailStalledGeneration({ pollCount: 36, generationObserved: false })).toBe(true);
+    expect(shouldFailStalledGeneration({ pollCount: 240, generationObserved: true })).toBe(false);
   });
 
   it("6b. Synthetic click falls back to a trusted Electron click", async () => {

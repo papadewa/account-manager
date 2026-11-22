@@ -139,10 +139,27 @@ export function resolveDirectorProvider(serviceUrl?: string): DirectorProvider |
 }
 
 /**
+ * A provider that dropped the auth session redirects to a logout/landing URL
+ * (Dola sends the tab to `/chat/?from_logout=1`). Sending a prompt there only
+ * creates a guest chat that never answers, so the caller must stop at once.
+ */
+export function isProviderLoggedOutUrl(url: string): boolean {
+  const value = String(url || "").trim();
+  if (!value) return false;
+  try {
+    const parsed = new URL(value);
+    if (/(^|[?&])(from_logout|logged_?out|logout)=/i.test(parsed.search)) return true;
+    return /(^|\/)(logout|log-out|signout|sign-out)(\/|$)/i.test(parsed.pathname);
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Pick the tab that belongs to the selected account/profile AND the selected
  * provider. The active tab wins when several candidates match.
  */
-export function selectDirectorTab(
+export function rankDirectorTabCandidates(
   candidates: DirectorTabCandidate[],
   options: {
     accountId?: string;
@@ -150,8 +167,8 @@ export function selectDirectorTab(
     provider: DirectorProvider;
     activeTabId?: string | null;
   }
-): DirectorTabCandidate | null {
-  const matches = candidates
+): DirectorTabCandidate[] {
+  return candidates
     .filter((candidate) => !candidate.destroyed)
     .filter((candidate) => {
       if (options.accountId && candidate.accountId === options.accountId) return true;
@@ -164,7 +181,24 @@ export function selectDirectorTab(
       const bActive = b.active || b.id === options.activeTabId ? 1 : 0;
       return bActive - aActive;
     });
-  return matches[0] || null;
+}
+
+/**
+ * Pick the tab that belongs to the selected account/profile AND the selected
+ * provider. The active tab is only a tie-breaker: callers must still verify
+ * that the candidate is actually authenticated before using it, because the
+ * active tab may already be a guest/logged-out surface.
+ */
+export function selectDirectorTab(
+  candidates: DirectorTabCandidate[],
+  options: {
+    accountId?: string;
+    profileId?: string;
+    provider: DirectorProvider;
+    activeTabId?: string | null;
+  }
+): DirectorTabCandidate | null {
+  return rankDirectorTabCandidates(candidates, options)[0] || null;
 }
 
 export function listKnownDirectorProviders(): DirectorProvider[] {

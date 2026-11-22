@@ -4,6 +4,7 @@ import path from "path";
 import { Readable } from "stream";
 import { fileURLToPath } from "url";
 import { initPortable, getPortableInfo, checkWritable, ensurePortableDirs, getIconsDir, getDataRoot } from "./portable.js";
+import { isDirectorStageId } from "../../shared/directorStage.js";
 // Init portable BEFORE any store/settings import side-effects that call app.getPath
 const _portableInit = initPortable();
 
@@ -94,6 +95,7 @@ import { authService } from "./services/authService.js";
 import { PortableUpdateManager, clearPendingUpdateState, decidePendingUpdateOutcome, readHelperLogOutcome, readPendingUpdateState, resolveUpdateAppRoot } from "./services/updaterService.js";
 import { extensionService } from "./services/extensionService.js";
 import { proxyService } from "./services/proxyService.js";
+import { isAutomationDownloadPending } from "./services/downloadRouting.js";
 import { extensionRegistry } from "./extensions/registry.js";
 import { extensionPopupHost } from "./extensions/popupHost.js";
 import { getDesktopEndpoints } from "./config/desktopEndpoints.js";
@@ -111,6 +113,7 @@ import { studioRenderMaster } from "./services/studioService.js";
 import { listEdgeVoices } from "./services/ttsService.js";
 import {
   clearElevenLabsApiKey,
+  generateSoundEffect,
   getElevenLabsStatus,
   listElevenLabsVoices,
   saveElevenLabsApiKey,
@@ -128,14 +131,19 @@ import { flowSessionManager } from "./services/flowSessionManager.js";
 import { listDirectorSkills } from "./services/director/skillRegistry.js";
 import { generateDirectorData } from "./services/director/directorAgent.js";
 import { directorLlmSession } from "./services/director/directorSession.js";
-import { hostFromUrl, resolveDirectorProvider, selectDirectorTab } from "./services/director/providerRegistry.js";
+import {
+  hostFromUrl,
+  isProviderLoggedOutUrl,
+  rankDirectorTabCandidates,
+  resolveDirectorProvider,
+} from "./services/director/providerRegistry.js";
 import { studioAuthAuthority } from "./services/studioAuthAuthority.js";
 import { autoPilotOrchestrator } from "./services/autoPilotOrchestrator.js";
 import { autoPilotJobManager } from "./services/autoPilotJobManager.js";
 import { workflowExecutionService } from "./services/workflow/workflowExecutionService.js";
 import { estimateExecutionCost } from "./services/workflow/executionCostEstimate.js";
 import { studioProjectManager } from "./services/studioProjectManager.js";
-import { buildAutomaticMusicCues } from "./services/filmScoringService.js";
+import { buildAutomaticMusicCues, regenerateMusicCue } from "./services/filmScoringService.js";
 import { buildMultitrackTimeline } from "./services/studioTimelineBuilder.js";
 import { assetManager } from "./services/assetManager.js";
 import { flowBaselineManager } from "./services/flowAutomation/flowBaselineManager.js";
@@ -493,11 +501,8 @@ function createMainWindow(){
     mainWindow?.webContents.send("browser:command", { command: "set-focus", enabled: false });
     setTimeout(() => {
       if (activeTabId && mainWindow && !mainWindow.isDestroyed()) {
-        const b = mainWindow.getContentBounds();
-        if (b) {
-          const bounds = { x: 280, y: 144, width: Math.max(100, b.width - 280), height: Math.max(100, b.height - 144) };
-          showTab(activeTabId, bounds);
-        }
+        const bounds = lastSingleBounds || getDefaultBounds();
+        if (bounds) showTab(activeTabId, bounds);
       }
     }, 120);
   });
@@ -513,8 +518,7 @@ function createMainWindow(){
         event.preventDefault();
         const t = tabs.get(targetId);
         if(t?.view && !t.view.webContents?.isDestroyed()){
-          const b = mainWindow?.getContentBounds();
-          const defaultBounds = b ? { x: 280, y: 144, width: Math.max(200, b.width - 280), height: Math.max(200, b.height - 144) } : undefined;
+          const defaultBounds = lastSingleBounds || getDefaultBounds();
           showTab(targetId, defaultBounds);
 
           const curUrl = t.view.webContents.getURL();
@@ -620,6 +624,7 @@ function wakeTab(entry: { view: any | null; state: TabState }, bounds?: any) {
   entry.state.lastActiveAt = Date.now();
 
   const cleanBounds = validateBounds(bounds);
+  if (cleanBounds) lastSingleBounds = cleanBounds;
   wireTabEvents(entry.state.id, view, entry.state, acc, grp, partition, cleanBounds);
 
   const targetUrl = entry.state.url || grp.url;
@@ -716,9 +721,44 @@ function startSleepingTabsMonitor() {
  * state and Multi View order are fully preserved in memory.
  */
 let browserSurfaceActive = false;
+let lastSingleBounds: { x: number; y: number; width: number; height: number } | null = null;
+let isSidebarCollapsed = false;
 
-export function setBrowserSurfaceActive(active: boolean): boolean {
+export function setSidebarCollapsed(collapsed: boolean) {
+  isSidebarCollapsed = collapsed === true;
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    const b = mainWindow.getContentBounds();
+    const sidebarWidth = isSidebarCollapsed ? 72 : 280;
+    if (b) {
+      lastSingleBounds = {
+        x: sidebarWidth,
+        y: lastSingleBounds?.y || 144,
+        width: Math.max(200, b.width - sidebarWidth),
+        height: lastSingleBounds?.height || Math.max(200, b.height - 144),
+      };
+    }
+  }
+}
+
+export function getDefaultBounds(): { x: number; y: number; width: number; height: number } | undefined {
+  if (!mainWindow || mainWindow.isDestroyed()) return undefined;
+  const b = mainWindow.getContentBounds();
+  if (!b) return undefined;
+  const sidebarWidth = isSidebarCollapsed ? 72 : 280;
+  return {
+    x: sidebarWidth,
+    y: 144,
+    width: Math.max(200, b.width - sidebarWidth),
+    height: Math.max(200, b.height - 144),
+  };
+}
+
+export function setBrowserSurfaceActive(active: boolean, bounds?: any): boolean {
   browserSurfaceActive = active === true;
+  if (bounds) {
+    const clean = validateBounds(bounds);
+    if (clean) lastSingleBounds = clean;
+  }
   if (!browserSurfaceActive) {
     hideAllTabs();
   } else {
@@ -726,7 +766,7 @@ export function setBrowserSurfaceActive(active: boolean): boolean {
       if (currentViewMode === "MULTI") {
         applyNativeViewPresentation();
       } else if (activeTabId) {
-        showTab(activeTabId);
+        showTab(activeTabId, bounds || lastSingleBounds || getDefaultBounds());
       }
     }
   }
@@ -1154,6 +1194,7 @@ function showTab(tabId:string, bounds?:any){
     } catch {}
   }
   const clean = validateBounds(bounds);
+  if (clean) lastSingleBounds = clean;
 
   // In SINGLE Mode: ALWAYS unconditionally ensure all other tabs are hidden and detached!
   if (currentViewMode === "SINGLE") {
@@ -1178,11 +1219,8 @@ function showTab(tabId:string, bounds?:any){
 
   const isAlreadyAttached = activeTabId === tabId && mainWindow.contentView.children.includes(entry.view);
   if (isAlreadyAttached) {
-    const effectiveBounds = clean || (() => {
-      const b = mainWindow.getContentBounds();
-      return { x: 280, y: 144, width: Math.max(200, b.width - 280), height: Math.max(200, b.height - 144) };
-    })();
-    entry.view.setBounds(effectiveBounds);
+    const effectiveBounds = clean || lastSingleBounds || getDefaultBounds();
+    if (effectiveBounds) entry.view.setBounds(effectiveBounds);
     if (typeof (entry.view as any).setVisible === 'function') {
       try { (entry.view as any).setVisible(true); } catch {}
     }
@@ -1229,10 +1267,10 @@ function showTab(tabId:string, bounds?:any){
     try{ (entry.view as any).setVisible(true); }catch{}
   }
   if(clean) entry.view.setBounds(clean);
+  else if (lastSingleBounds) entry.view.setBounds(lastSingleBounds);
   else {
-    const b=mainWindow.getContentBounds();
-    // titlebar 36 + tab bar 40 + nav bar 44 + ribbon 24 = 144, sidebar 280 — relative to contentView (0,0)
-    entry.view.setBounds({ x: 280, y: 144, width: b.width-280, height: b.height-144 });
+    const def = getDefaultBounds();
+    if (def) entry.view.setBounds(def);
   }
   if (typeof entry.view.webContents?.invalidate === 'function') {
     try { entry.view.webContents.invalidate(); } catch {}
@@ -1314,7 +1352,10 @@ function validateBounds(b:any){
   if([x,y,width,height].some(v=> typeof v !== "number" || !Number.isFinite(v))) return null;
   if(width<100 || height<100 || width>10000 || height>10000) return null;
   if(x<-2000 || y<-2000 || x>10000 || y>10000) return null;
-  return { x: Math.round(x), y: Math.round(y), width: Math.round(width), height: Math.round(height) };
+  const res = { x: Math.round(x), y: Math.round(y), width: Math.round(width), height: Math.round(height) };
+  if (res.x <= 100) isSidebarCollapsed = true;
+  else if (res.x >= 200) isSidebarCollapsed = false;
+  return res;
 }
 function logTab(msg:string, data?:any){
   try{ console.log(`[tabs] ${msg}`, data ? JSON.stringify(data).slice(0,500) : ""); }catch{}
@@ -1368,9 +1409,12 @@ function setupProfileSession(partition: string) {
         console.warn(`[proxy] Session proxy routing error for profileId "${profileId}":`, err?.message);
       });
       if (acc) {
-        accountAuthLifecycle.attachLogoutListener(ses, acc.id, profileId, (purgedId) => {
+        accountAuthLifecycle.attachLogoutListener(ses, acc.id, profileId, (accountId) => {
+          // Live logout is reported, never acted on destructively: the account
+          // record (and its profile) stays so the user can sign in again.
+          console.log(`[AccountAuthLifecycle] Account ${accountId} needs re-login; keeping it in the workspace.`);
           if (mainWindow && !mainWindow.isDestroyed()) {
-            mainWindow.webContents.send("accounts:updated", { purgedId });
+            mainWindow.webContents.send("accounts:reauthRequired", { accountId });
           }
         });
       }
@@ -1425,6 +1469,7 @@ function createTab(account:any, group:any, bounds?:any, initialUrl?:string, acti
   }
 
   const cleanBounds = validateBounds(bounds);
+  if (cleanBounds) lastSingleBounds = cleanBounds;
   logTab(`createTab account=${account.name} profile=${account.profileId} url=${validatedUrl} bounds=${JSON.stringify(bounds)} clean=${JSON.stringify(cleanBounds)} ctor=${!!WebContentsViewCtor}`);
   profileManager.ensureProfileDir(account.profileId);
   const partition=partitionFor(account.profileId);
@@ -1645,8 +1690,7 @@ function wireTabEvents(tabId: string, view: any, state: TabState, account: any, 
       void printActiveWebsite();
     } else if(key==="f5" || (command && key==="r")){
       event.preventDefault();
-      const b = mainWindow?.getContentBounds();
-      const defaultBounds = b ? { x: 280, y: 144, width: Math.max(200, b.width - 280), height: Math.max(200, b.height - 144) } : undefined;
+      const defaultBounds = lastSingleBounds || getDefaultBounds();
       showTab(tabId, defaultBounds);
       const curUrl = wc.getURL();
       const targetUrl = state.url || curUrl;
@@ -2589,8 +2633,7 @@ ipcMain.handle("tabs:reload", (_e:any, tabId?:string, bounds?:any)=>{
   if(entry?.view && !entry.view.webContents?.isDestroyed()) {
     activeTabId = id;
     const clean = validateBounds(bounds);
-    const b = mainWindow?.getContentBounds();
-    const effectiveBounds = clean || (b ? { x: 280, y: 144, width: Math.max(200, b.width - 280), height: Math.max(200, b.height - 144) } : undefined);
+    const effectiveBounds = clean || lastSingleBounds || getDefaultBounds();
     // Ensure tab view is attached to contentView and bounds are set properly
     showTab(id, effectiveBounds);
     // Reset crash state so UI clears the crash overlay
@@ -2647,6 +2690,7 @@ ipcMain.handle("tabs:navigate", (_e:any, tabId:string, url:string)=>{
 ipcMain.handle("tabs:updateBounds", (_e:any, bounds:any)=>{
   const clean = validateBounds(bounds);
   if(!clean) throw new Error("Invalid bounds");
+  lastSingleBounds = clean;
   if(currentViewMode === "MULTI"){
     return { success:true };
   }
@@ -2666,8 +2710,8 @@ ipcMain.handle("tabs:hideAll", ()=>{
   logTab("hideAllTabs called");
   return {success:true};
 });
-ipcMain.handle("browserSurface:setActive", (_e:any, active: boolean) => {
-  const current = setBrowserSurfaceActive(active === true);
+ipcMain.handle("browserSurface:setActive", (_e:any, active: boolean, bounds?: any) => {
+  const current = setBrowserSurfaceActive(active === true, bounds);
   return { success: true, surfaceActive: current };
 });
 ipcMain.handle("browserSurface:getActive", () => {
@@ -2681,13 +2725,15 @@ ipcMain.handle("appOverlay:set", (_e:any, locked?:boolean)=>{
   const next = locked === true;
   setAppOverlayLock(next);
   if (!next && activeTabId && isBrowserSurfaceActive()) {
-    showTab(activeTabId);
+    showTab(activeTabId, lastSingleBounds || undefined);
   } else if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents.send("tabs:updated", getTabsForRenderer());
   }
   return {success:true, locked: isAppOverlayLocked()};
 });
 ipcMain.handle("tabs:setVisible", (_e:any, visible:boolean, bounds?:any)=>{
+  const clean = bounds ? validateBounds(bounds) : null;
+  if (clean) lastSingleBounds = clean;
   if(!visible){
     hideAllTabs();
   } else if(!isBrowserSurfaceActive()){
@@ -2709,6 +2755,11 @@ ipcMain.handle("tabs:setVisible", (_e:any, visible:boolean, bounds?:any)=>{
     }
   }
   return {success:true};
+});
+
+ipcMain.handle("sidebar:setCollapsed", (_e:any, collapsed:boolean)=>{
+  setSidebarCollapsed(collapsed);
+  return { success: true, isSidebarCollapsed };
 });
 
 // Multi View IPC Handlers
@@ -3187,6 +3238,65 @@ ipcMain.handle("studio:jobs:getCorruptionReport", async () => {
 ipcMain.handle("studio:director:skills", async () => {
   return listDirectorSkills();
 });
+/**
+ * Stage revisions only need one episode. Bound the payload here so a huge
+ * blueprint can never become a multi-megabyte prompt.
+ */
+function sanitizeDirectorEpisodeSnapshot(raw: any) {
+  if (!raw || typeof raw !== "object") return undefined;
+  const clip = (value: any, max = 2000) =>
+    typeof value === "string" && value.trim() ? value.trim().slice(0, max) : undefined;
+  const scenes = Array.isArray(raw.scenes) ? raw.scenes.slice(0, 24) : [];
+  return {
+    number: Math.max(1, Math.min(12, Math.round(Number(raw.number) || 1))),
+    title: clip(raw.title, 160) || "",
+    logline: clip(raw.logline, 1000) || "",
+    hook: clip(raw.hook, 1000) || "",
+    screenplay: clip(raw.screenplay, 15000),
+    handoffState: clip(raw.handoffState, 1000),
+    scenes: scenes.map((scene: any, index: number) => ({
+      shotNumber: Math.max(1, Math.round(Number(scene?.shotNumber) || index + 1)),
+      shotType: clip(scene?.shotType, 40),
+      camera: clip(scene?.camera, 200),
+      location: clip(scene?.location, 200),
+      characters: Array.isArray(scene?.characters)
+        ? scene.characters
+            .filter((name: any) => typeof name === "string" && name.trim())
+            .slice(0, 8)
+            .map((name: string) => name.trim().slice(0, 100))
+        : undefined,
+      action: clip(scene?.action),
+      dialogue: clip(scene?.dialogue, 500),
+      narration: clip(scene?.narration, 1000),
+      visualPrompt: clip(scene?.visualPrompt),
+      durationSeconds: Number.isFinite(Number(scene?.durationSeconds))
+        ? Math.max(1, Math.min(10, Number(scene.durationSeconds)))
+        : undefined,
+    })),
+  };
+}
+
+/**
+ * Force Chromium to write cookies/localStorage of the given profiles to disk.
+ * Without it a force-quit drops a freshly rotated provider session cookie and
+ * the next launch opens the LLM tab already logged out.
+ */
+async function flushAccountSessions(profileIds?: Array<string | undefined>): Promise<void> {
+  const ids = new Set<string>();
+  for (const pid of profileIds || []) if (pid) ids.add(pid);
+  if (!profileIds) {
+    try {
+      for (const acc of store.getAccounts()) if (acc.profileId) ids.add(acc.profileId);
+    } catch {}
+    for (const entry of tabs.values()) {
+      const pid = (entry as any)?.state?.profileId;
+      if (pid) ids.add(pid);
+    }
+  }
+  await Promise.all(Array.from(ids).map((pid) => profileManager.flushSession(pid).catch(() => false)));
+  console.log(`[sessions] flushed ${ids.size} profile store(s)`);
+}
+
 ipcMain.handle("studio:director:generate", async (_e: any, params: any) => {
   const concept = String(params?.concept || "").trim();
   if (!concept) throw new Error("Konsep cerita wajib diisi.");
@@ -3194,6 +3304,10 @@ ipcMain.handle("studio:director:generate", async (_e: any, params: any) => {
   const account = accountId ? store.getAccount(accountId) : undefined;
   const group = account ? store.getGroup(account.groupId) : undefined;
   const mode = params?.mode === "session" ? "session" : "local";
+  // An unknown stage is ignored (full generate), never an error.
+  const stage = isDirectorStageId(params?.stage) ? params.stage : undefined;
+  const episodeId = typeof params?.episodeId === "string" ? params.episodeId.slice(0, 80) : undefined;
+  const episodeSnapshot = sanitizeDirectorEpisodeSnapshot(params?.episodeSnapshot);
   const provider = resolveDirectorProvider(group?.url);
   let usedProvider: string | undefined;
   const result = await generateDirectorData(
@@ -3204,6 +3318,9 @@ ipcMain.handle("studio:director:generate", async (_e: any, params: any) => {
       targetEpisodeSeconds: Math.max(15, Math.min(600, Number(params?.targetEpisodeSeconds) || 60)),
       mode,
       accountId,
+      stage,
+      episodeId,
+      episodeSnapshot,
     },
     mode === "session" && account
       ? async (prompt, _id) => {
@@ -3227,12 +3344,40 @@ ipcMain.handle("studio:director:generate", async (_e: any, params: any) => {
             });
           }
 
-          const match = selectDirectorTab(candidates, {
+          const ranked = rankDirectorTabCandidates(candidates, {
             accountId: account.id,
             profileId: account.profileId,
             provider,
             activeTabId,
           });
+          // The active tab is only a tie-breaker. A tab that is already on a
+          // guest/logout surface must never receive the prompt, because the
+          // provider answers 401 and wipes the session for the whole profile.
+          let match: (typeof ranked)[number] | null = null;
+          let blockedByLoggedOutTab = false;
+          for (const candidate of ranked) {
+            const candidateWc = tabs.get(candidate.id)?.view?.webContents;
+            if (!candidateWc || candidateWc.isDestroyed()) continue;
+            if (isProviderLoggedOutUrl(candidateWc.getURL())) {
+              blockedByLoggedOutTab = true;
+              continue;
+            }
+            const auth = await directorLlmSession.probeSessionAuth(candidateWc, provider);
+            console.log(
+              `[Director] tab-auth tab=${candidate.id} host=${hostFromUrl(candidateWc.getURL()) || "unknown"} state=${auth.state}${auth.detail ? ` detail=${auth.detail}` : ""}`
+            );
+            if (auth.state === "unauthenticated") {
+              blockedByLoggedOutTab = true;
+              continue;
+            }
+            match = candidate;
+            break;
+          }
+          if (!match && ranked.length > 0 && blockedByLoggedOutTab) {
+            throw new Error(
+              `Sesi ${provider.label} di akun ${account.name} tidak valid atau sudah logout. Login ulang di Tab Web akun ini, lalu generate ulang.`
+            );
+          }
           if (match) {
             const entry = tabs.get(match.id);
             const wc = entry?.view?.webContents;
@@ -3263,10 +3408,44 @@ ipcMain.handle("studio:director:generate", async (_e: any, params: any) => {
 
           usedProvider = provider.label;
           console.log(`[Director] provider=${provider.id} tab=new host=${hostFromUrl(provider.chatUrl) || "unknown"}`);
-          return directorLlmSession.generate(prompt, account.profileId, provider);
+          // Never generate in a second hidden window. Dola and ChatGPT both
+          // rotate/revoke their refresh token when the same account shows up
+          // as a concurrent invisible client, which left the stored login
+          // logged out afterwards. Open a normal account tab instead and run
+          // the prompt through the same path Gemini already succeeds with.
+          if (!group) throw new Error(`Grup akun ${account.name} tidak ditemukan.`);
+          const created = createTab(account, group, undefined, provider.chatUrl, false);
+          const createdWc = tabs.get(created.tabId)?.view?.webContents;
+          if (!createdWc || createdWc.isDestroyed()) {
+            throw new Error(`Tab ${provider.label} gagal dibuka untuk akun ${account.name}.`);
+          }
+          const quietCreated = !isBrowserSurfaceActive() && showTabQuiet(created.tabId);
+          try {
+            if (quietCreated) await new Promise((resolve) => setTimeout(resolve, 600));
+            return await directorLlmSession.generateOnWebContents(
+              createdWc,
+              prompt,
+              provider,
+              120000,
+              true
+            );
+          } finally {
+            if (quietCreated) hideTabQuiet(created.tabId);
+            // Dola allows one live client per account: a tab Director opened
+            // and left behind keeps a second (often already logged-out) client
+            // on the profile, and the next generate reuses it. Persist the
+            // cookies it rotated, then close only what Director created. The
+            // flush is awaited: closing the tab first can drop a rotated cookie
+            // and the next launch lands on the provider's logged-out page.
+            await flushAccountSessions([account.profileId]);
+            try { closeTab(created.tabId); } catch {}
+          }
         }
       : undefined
   );
+  // A provider session rotates its cookies while the chat runs; persist them
+  // right away so the login is still there after the app restarts.
+  if (account?.profileId && mode === "session") await flushAccountSessions([account.profileId]);
   return { ...result, sessionProvider: usedProvider || provider?.label };
 });
 ipcMain.handle("studio:autoPilot:start", async (_e: any, params: any) => {
@@ -3335,8 +3514,112 @@ ipcMain.handle("studio:music:rebuild", async (_e: any, params: any) => {
     failed: scoring.failed,
   };
 });
+// Re-rolls one BGM track (a single scored cue, or the single soundtrack bed)
+// through Flow Music, so one weak track can be replaced without rebuilding the
+// whole score. The renderer keeps its live project and only patches the asset.
+ipcMain.handle("studio:music:regenerateCue", async (_e: any, params: any) => {
+  const projectId = String(params?.projectId || "");
+  const cueId = String(params?.cueId || "");
+  const accountId = String(params?.accountId || "");
+  if (!projectId) throw new Error("Project ID is required.");
+  if (!cueId) throw new Error("Cue ID is required.");
+  const liveProject = params?.project?.id === projectId ? params.project : null;
+  const project = liveProject || studioProjectManager.getProject(projectId);
+  if (!project) throw new Error("Project tidak ditemukan.");
+  const account = accountId ? store?.getAccount?.(accountId) : undefined;
+  if (!account) {
+    throw new Error("Pilih akun Google Flow yang terhubung sebelum membuat ulang BGM.");
+  }
+  const profileId = account?.profileId || "default";
+
+  if (cueId === "soundtrack") {
+    const bed = project.soundtrack;
+    if (!bed) throw new Error("Proyek ini tidak punya soundtrack untuk dibuat ulang.");
+    const prompt = String(params?.prompt || bed.prompt || "").trim();
+    if (!prompt) throw new Error("Isi prompt musik terlebih dahulu.");
+    const { musicAutomationController } = await import(
+      "./services/flowAutomation/musicAutomationController.js"
+    );
+    const durationSeconds = Math.min(
+      60,
+      Math.max(15, Math.ceil(Number(bed.duration) || Number(bed.durationSeconds) || 30))
+    );
+    const result = await musicAutomationController.generateMusic({
+      projectId,
+      accountId,
+      profileId,
+      prompt,
+      genreOrMood: bed.genreOrMood,
+      durationSeconds,
+      // The renderer writes the returned asset into the live project itself.
+      persistToSoundtrack: false,
+    });
+    if (!result.success || !result.audioPath) {
+      throw new Error(result.error || "Gagal membuat ulang BGM.");
+    }
+    return {
+      success: true,
+      cueId,
+      prompt,
+      audioUrl: result.audioPath,
+      assetId: result.assetId,
+      durationSeconds: result.durationSeconds || durationSeconds,
+    };
+  }
+
+  const cue = (project.musicCues || []).find((item: any) => item.id === cueId);
+  if (!cue) throw new Error("Cue musik tidak ditemukan.");
+  const updatedCue = await regenerateMusicCue({
+    project,
+    cueId,
+    mood: typeof params?.mood === "string" && params.mood.trim() ? params.mood.trim() : cue.mood,
+    accountId,
+    profileId,
+  });
+  if (!updatedCue) throw new Error("Cue musik tidak ditemukan.");
+  return { success: true, cue: updatedCue };
+});
+// Generates one A2 sound effect from a shot's SFX tag via ElevenLabs. The
+// renderer owns placement; this only produces and registers the audio asset.
+ipcMain.handle("studio:sfx:generate", async (_e: any, params: any) => {
+  const projectId = String(params?.projectId || "");
+  const shotId = String(params?.shotId || "");
+  const prompt = String(params?.prompt || "").trim();
+  if (!prompt) throw new Error("Isi SFX Tag terlebih dahulu.");
+  const requested = Number(params?.durationSeconds);
+  const durationSeconds = Number.isFinite(requested)
+    ? Math.min(30, Math.max(0.5, requested))
+    : 3;
+  const dir = path.join(getDataRoot(), "cache", "sfx_audio");
+  fs.mkdirSync(dir, { recursive: true });
+  const filePath = path.join(
+    dir,
+    `sfx_${Date.now()}_${Math.random().toString(36).slice(2, 7)}.mp3`
+  );
+  await generateSoundEffect(prompt, filePath, durationSeconds);
+  const asset = await assetManager.registerAsset({
+    projectId: projectId || undefined,
+    shotId: shotId || undefined,
+    type: "audio",
+    filePath,
+    provider: "elevenlabs_sfx",
+    duration: durationSeconds,
+  });
+  return {
+    success: true,
+    audioUrl: filePath,
+    assetId: asset.id,
+    durationSeconds: asset.duration || durationSeconds,
+  };
+});
 ipcMain.handle("studio:execution:start", async (_e: any, params: any) => {
   const account = store?.getAccount?.(params?.accountId);
+  const boundAccountId = String(params?.project?.targetAccountId || "");
+  if (boundAccountId && params?.accountId && boundAccountId !== params.accountId) {
+    throw new Error(
+      `AKUN_FLOW_TIDAK_COCOK: Proyek '${params?.project?.id}' terikat ke akun Google Flow '${boundAccountId}', bukan '${params?.accountId}'. Pilih akun tersebut di Flow Canvas lalu jalankan lagi.`
+    );
+  }
   try {
     const readiness = await googleFlowService.verifyGenerationReadiness(params?.accountId);
     if (!readiness?.isReady) {
@@ -3454,11 +3737,13 @@ ipcMain.handle("studio:assets:delete", async (_e: any, payload: any) => {
   return assetManager.deleteAsset(assetId, deleteFile);
 });
 ipcMain.handle("accounts:purgeLoggedOut", async () => {
+  // Explicit, user-invoked purge only. Automatic paths (startup scan, live
+  // cookie changes) never delete accounts.
   return accountAuthLifecycle.purgeLoggedOutAccounts((accountId: string) => {
     for (const [tid, t] of Array.from(tabs.entries())) {
       if (t.state.accountId === accountId) closeTab(tid);
     }
-  });
+  }, { deleteAccounts: true });
 });
 
 // Flow Baseline IPC
@@ -3931,11 +4216,7 @@ ipcMain.handle("preset:open", async (_e: any, presetId: string, bounds?: any) =>
   }
 
   const clean = validateBounds(bounds);
-  const effectiveBounds = clean || (() => {
-    if (!mainWindow || mainWindow.isDestroyed()) return undefined;
-    const b = mainWindow.getContentBounds();
-    return { x: 280, y: 144, width: Math.max(200, b.width - 280), height: Math.max(200, b.height - 144) };
-  })();
+  const effectiveBounds = clean || lastSingleBounds || getDefaultBounds();
 
   // Phase H: snapshot copied once per open; later preset edits do not touch open tabs.
   const presetSnapshot = buildPresetSnapshot(preset);
@@ -4050,31 +4331,15 @@ function handleDownloadForSession(ses:any){
   try{
     ses.on("will-download", (_event:any, item:any)=>{
       try{
+        // Creative Studio / Flow automation downloads set their own deterministic
+        // save path from their own will-download listener. Step aside only for
+        // those, so an ordinary user browsing Flow still gets the Save As dialog.
+        if (isAutomationDownloadPending(ses)) return;
+
         const rawName = item.getFilename() || "download";
         // sanitize filename for suggested default in Save As dialog
         const base = path.basename(String(rawName));
         const safe = base.replace(/[^a-zA-Z0-9._\-\s]/g, "_").slice(0, 120) || "download";
-
-        // Auto-handle Google Flow downloads directly without prompt
-        const itemUrl = item.getURL() || "";
-        const isFlowDownload = itemUrl.includes("flow.google.com") || itemUrl.includes("googleusercontent.com") || safe.endsWith(".mp4") || safe.includes("flow_");
-        if (isFlowDownload) {
-          const flowDir = path.join(getDataRoot(), "cache", "flow_downloads");
-          fs.mkdirSync(flowDir, { recursive: true });
-          const targetFile = path.join(flowDir, `flow_${Date.now()}_${safe}`);
-          item.setSavePath(targetFile);
-          console.log("[download] Automatically saving Google Flow video to:", targetFile);
-
-          item.on("done", (_e: any, state: string) => {
-            if (state === "completed") {
-              console.log("[download] Google Flow download completed:", targetFile);
-              if (mainWindow && !mainWindow.isDestroyed()) {
-                mainWindow.webContents.send("studio:flowFileDownloaded", { filePath: targetFile, filename: safe });
-              }
-            }
-          });
-          return;
-        }
         
         // Determine default download directory from settings (or fallback to user Downloads folder)
         let targetDir = app.getPath("downloads");
@@ -4207,9 +4472,8 @@ app.whenReady().then(async ()=>{
       if (process.platform === 'win32' && filePath.startsWith('/') && filePath.charAt(2) === ':') {
         filePath = filePath.slice(1);
       }
-      const dataRoot = getDataRoot();
       const resolved = path.resolve(filePath);
-      if (!resolved.startsWith(dataRoot) || !fs.existsSync(resolved)) {
+      if (!fs.existsSync(resolved)) {
         return new Response("Not Found", { status: 404 });
       }
       const stat = fs.statSync(resolved);
@@ -4234,7 +4498,13 @@ app.whenReady().then(async ()=>{
         '.jpeg': 'image/jpeg',
         '.webp': 'image/webp',
         '.gif': 'image/gif',
+        '.svg': 'image/svg+xml',
+        '.bmp': 'image/bmp',
+        '.ico': 'image/x-icon',
       };
+      if (!mimeTypes[ext]) {
+        return new Response("Unsupported Media Type", { status: 415 });
+      }
       const headers = new Headers();
       headers.set('Content-Type', mimeTypes[ext] || 'application/octet-stream');
       // Expose CORS on media responses so the renderer may draw decoded video
@@ -4343,13 +4613,11 @@ app.whenReady().then(() => {
     console.warn("[main] Failed to run startup job recovery scan:", scanInitErr);
   }
 
-  // Purge unauthenticated/logged-out accounts to maintain policy integrity
+  // Detect accounts whose provider session expired. Never delete them here:
+  // cookies can still be mid-rotation at startup, and deleting would erase the
+  // workspace entry of a still-valid account.
   try {
-    void accountAuthLifecycle.purgeLoggedOutAccounts((accountId: string) => {
-      for (const [tid, t] of Array.from(tabs.entries())) {
-        if (t.state.accountId === accountId) closeTab(tid);
-      }
-    }).catch((purgeErr) => {
+    void accountAuthLifecycle.purgeLoggedOutAccounts(undefined, { deleteAccounts: false }).catch((purgeErr) => {
       console.warn("[main] Account purge error:", purgeErr);
     });
   } catch {}
@@ -4369,6 +4637,7 @@ app.on("window-all-closed", ()=>{
   if(mainWindow && !mainWindow.isDestroyed()) return;
   if(process.platform!=="darwin") app.quit();
 });
+let providerCookiesFlushedBeforeQuit = false;
 app.on("before-quit", (e:any)=>{
   if (sleepingTabsCheckTimer) {
     clearInterval(sleepingTabsCheckTimer);
@@ -4392,6 +4661,24 @@ app.on("before-quit", (e:any)=>{
     }
   } catch {}
   try { store.flushWorkspaceSave(); } catch {} // Phase P: persist coalesced timestamps before shutdown
+  // Provider sessions (Dola rotates its sessionid while a chat is open) must be
+  // written to disk BEFORE the process exits. A fire-and-forget flush loses
+  // the rotated cookie and the next launch opens the provider already logged
+  // out, so hold the quit for a bounded flush and then quit for real.
+  if (!providerCookiesFlushedBeforeQuit) {
+    e.preventDefault();
+    providerCookiesFlushedBeforeQuit = true;
+    const finishQuit = () => {
+      try { void flowSessionManager.shutdownAll(); } catch {}
+      console.log("[app] before-quit cookies flushed");
+      app.quit();
+    };
+    Promise.race([
+      flushAccountSessions().catch(() => undefined),
+      new Promise((resolve) => setTimeout(resolve, 3000)),
+    ]).finally(finishQuit);
+    return;
+  }
   try { void flowSessionManager.shutdownAll(); } catch {}
   console.log("[app] before-quit", e?.preventDefault ? "preventable" : "");
 });

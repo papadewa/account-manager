@@ -4,9 +4,17 @@ import {
   migrateDirectorData,
 } from "../desktop/src/studio/director/types";
 import { buildStudioProjectFromEpisode, sumEpisodeDuration } from "../desktop/src/studio/director/directorBridge";
-import { generateLocalDirectorData } from "../desktop/electron/services/director/directorAgent";
+import { composeShotPrompt } from "../shared/shotPrompt";
+import { propsForScene } from "../shared/directorProps";
+import {
+  buildDirectorPrompt,
+  buildStageInstruction,
+  generateLocalDirectorData,
+} from "../desktop/electron/services/director/directorAgent";
+import { parseDirectorJson } from "../desktop/electron/services/director/directorJson";
 import { auditSkillText, listDirectorSkills } from "../desktop/electron/services/director/skillRegistry";
 import {
+  isProviderLoggedOutUrl,
   providerMatchesUrl,
   resolveDirectorProvider,
   selectDirectorTab,
@@ -30,6 +38,14 @@ describe("Creative Director", () => {
     expect(data?.schemaVersion).toBe(1);
     expect(data?.episodes[0].scenes[0].durationSeconds).toBe(5);
     expect(data?.episodes[0].scenes[0].shotType).toBe("Medium");
+    // Legacy shots have no dialogue field; narration must never fill it in.
+    expect(data?.episodes[0].scenes[0].dialogue).toBe("");
+    const withDialogue = migrateDirectorData({
+      concept: "A",
+      episodes: [{ scenes: [{ action: "C", dialogue: 'MAYA: "Jangan."', narration: "Hujan turun." }] }],
+    });
+    expect(withDialogue?.episodes[0].scenes[0].dialogue).toBe('MAYA: "Jangan."');
+    expect(withDialogue?.episodes[0].scenes[0].narration).toBe("Hujan turun.");
   });
 
   it("generates a bounded multi-episode blueprint with complete shots", () => {
@@ -79,6 +95,25 @@ describe("Creative Director", () => {
     expect(sp).toContain("[SHOT 6: ");
     expect(sp).toMatch(/\[SHOT 1:[^\]]+\][\s\S]+?\n\n\[SHOT 2:[^\]]+\]/);
     expect(sp).toMatch(/\[SHOT 3:[^\]]+\][\s\S]+?\n\n\[SHOT 4:[^\]]+\]/);
+  });
+
+  it("moves each shot to the place its own beat happens in, not one generic location", () => {
+    const data = generateLocalDirectorData({
+      ...input,
+      concept:
+        "Pria berdiri di ruang gelap. Ia mengangkat tangan mencoba menghalangi. Lalu refleks bangun dari tidurnya di atas sofa dan langsung duduk dengan muka tegang.",
+      episodeCount: 1,
+      targetEpisodeSeconds: 30,
+      skills: [...input.skills],
+    });
+    const scenes = data.episodes[0].scenes;
+    const locations = scenes.map((scene) => scene.location);
+
+    expect(locations).not.toContain("Lokasi utama");
+    expect(new Set(locations).size).toBeGreaterThan(1);
+    expect(locations).toContain("Ruang gelap");
+    expect(locations).toContain("Ruang tamu");
+    expect(data.episodes[0].screenplay).toContain("[SHOT 1: RUANG GELAP - WIDE]");
   });
 
   it("bridges one episode onto the existing StudioProject graph model", () => {
@@ -152,6 +187,15 @@ describe("Creative Director", () => {
     expect(resolveDirectorProvider("not-a-url")).toBeNull();
   });
 
+  it("recognizes a provider tab that was redirected to its logout page", () => {
+    // Dola sends an expired session to /chat/?from_logout=1 mid-request.
+    expect(isProviderLoggedOutUrl("https://www.dola.com/chat/?from_logout=1")).toBe(true);
+    expect(isProviderLoggedOutUrl("https://chatgpt.com/auth/logout")).toBe(true);
+    expect(isProviderLoggedOutUrl("https://www.dola.com/chat/local_3619082452012218")).toBe(false);
+    expect(isProviderLoggedOutUrl("https://www.dola.com/chat/")).toBe(false);
+    expect(isProviderLoggedOutUrl("not-a-url")).toBe(false);
+  });
+
   it("never reuses a Gemini tab when Dola is the selected provider", () => {
     const dola = resolveDirectorProvider("https://www.dola.com/chat/")!;
     const candidates = [
@@ -190,5 +234,190 @@ describe("Creative Director", () => {
       expect.arrayContaining(["system-prompt override", "file or environment exfiltration"])
     );
     expect(auditSkillText("Tulis adegan dengan jujur.")).toEqual([]);
+  });
+
+  it("hands explicit dialogue to the Flow prompt and keeps the narration out of it", () => {
+    const data = generateLocalDirectorData({ ...input, skills: [...input.skills] });
+    const scene = data.episodes[0].scenes[0];
+    scene.narration = "Malam itu hujan turun tanpa henti di kota kecil.";
+    scene.dialogue = 'MAYA: "Aku tidak akan pergi."';
+
+    const project = buildStudioProjectFromEpisode(data, data.episodes[0]);
+    expect(project.shots[0].dialogue).toBe('MAYA: "Aku tidak akan pergi."');
+    expect(project.shots[0].narration).toBe("Malam itu hujan turun tanpa henti di kota kecil.");
+    expect(project.scriptPayload || "").toContain('DIALOG: MAYA: "Aku tidak akan pergi."');
+
+    const composed = composeShotPrompt({
+      shot: project.shots[0],
+      characters: project.characters,
+      edges: project.canvasLayout?.edges,
+      canvasNodes: project.canvasNodes,
+    });
+    expect(composed.prompt).toContain('MAYA: "Aku tidak akan pergi."');
+    expect(composed.prompt).not.toContain("Malam itu hujan");
+  });
+
+  it("asks the LLM for dialogue in its own field instead of the narration", () => {
+    const prompt = buildDirectorPrompt({
+      ...input,
+      skills: [...input.skills],
+      stage: "storyboard",
+      episodeSnapshot: { number: 1, title: "T", logline: "L", hook: "H", scenes: [{ shotNumber: 1 }] },
+    });
+    expect(prompt).toContain('"dialogue"');
+    expect(prompt).toContain("DILARANG menaruh dialog tokoh di 'narration'");
+
+    const storyboard = buildStageInstruction("storyboard", {
+      ...input,
+      skills: [...input.skills],
+      episodeSnapshot: { number: 1, title: "T", logline: "L", hook: "H", scenes: [{ shotNumber: 1 }] },
+    });
+    expect(storyboard).toContain('"dialogue":""');
+    expect(storyboard).toContain("dikosongkan bila shot bisu");
+  });
+
+  it("wires the Prop Bible into a Properti card, a shot edge, and the render prompt", () => {
+    const data = generateLocalDirectorData({ ...input, skills: [...input.skills] });
+    data.props = [
+      {
+        id: "prop-1",
+        name: "Cincin Batu Akik",
+        description: "Batu akik merah tua, cincin perak berukir",
+        referenceImage: "C:/media/refs/cincin.jpg",
+      },
+    ];
+    const scene = data.episodes[0].scenes[0];
+    scene.action = "Satrio menatap cincin batu akik di telapak tangannya.";
+    scene.visualPrompt = scene.action;
+    scene.props = ["Cincin Batu Akik"];
+
+    const project = buildStudioProjectFromEpisode(data, data.episodes[0]);
+    expect(project.shots[0].visualPrompt).toContain(
+      "[Properti: Cincin Batu Akik — Batu akik merah tua, cincin perak berukir]"
+    );
+
+    const propNode = (project.canvasNodes || []).find((node) => node.kind === "property");
+    expect(propNode?.label).toBe("Cincin Batu Akik");
+    expect(propNode?.mediaUrl).toBe("C:/media/refs/cincin.jpg");
+    expect(
+      (project.canvasLayout?.edges || []).some(
+        (edge) => edge.source === propNode!.id && edge.target === `shot-${project.shots[0].id}`
+      )
+    ).toBe(true);
+
+    // The graph the Director builds is the graph the renderer runs: the wired
+    // Properti card must reach both the prompt and the reference chips.
+    const composed = composeShotPrompt({
+      shot: project.shots[0],
+      characters: project.characters,
+      edges: project.canvasLayout?.edges,
+      canvasNodes: project.canvasNodes,
+    });
+    expect(composed.prompt).toContain("Cincin Batu Akik (properti)");
+    expect(composed.referenceImages).toContain("C:/media/refs/cincin.jpg");
+  });
+
+  it("detects props from shot text but honours an explicit empty removal", () => {
+    const bible = [{ name: "Cincin" }];
+    expect(propsForScene(bible, { action: "Satrio memegang cincin itu." })).toHaveLength(1);
+    expect(propsForScene(bible, { action: "Satrio memegang cincin itu.", props: [] })).toHaveLength(0);
+    expect(propsForScene(bible, { action: "Hanya hujan." })).toHaveLength(0);
+
+    const auto = migrateDirectorData({ concept: "A", episodes: [{ scenes: [{ action: "cincin" }] }] });
+    expect(auto?.episodes[0].scenes[0].props).toBeUndefined();
+    const curated = migrateDirectorData({
+      concept: "A",
+      episodes: [{ scenes: [{ action: "cincin", props: [] }] }],
+    });
+    expect(curated?.episodes[0].scenes[0].props).toEqual([]);
+  });
+
+  it("rejects duplicate prop bible entries during migration", () => {
+    const data = migrateDirectorData({
+      concept: "A",
+      props: [
+        { name: "Cincin", description: "akik" },
+        { name: " cincin ", description: "duplikat" },
+        { description: "tanpa nama" },
+      ],
+      episodes: [{ scenes: [{ action: "B" }] }],
+    });
+    expect(data?.props).toHaveLength(1);
+    expect(data?.props?.[0].name).toBe("Cincin");
+  });
+
+  it("carries the Character Sheet photo into the Flow Canvas character node", () => {
+    const data = generateLocalDirectorData({ ...input, skills: [...input.skills] });
+    const named = data.characters?.[0];
+    expect(named).toBeDefined();
+    named!.portraitUrl = "C:/media/refs/wajah-maya.jpg";
+
+    const project = buildStudioProjectFromEpisode(data, data.episodes[0]);
+    const item = project.characters.find((character) => character.name === named!.name);
+    expect(item?.imageRef).toBe("C:/media/refs/wajah-maya.jpg");
+  });
+
+  it("resolves the Environment Bible into the shot prompt and reference image", () => {
+    const data = generateLocalDirectorData({ ...input, skills: [...input.skills] });
+    const scene = data.episodes[0].scenes[0];
+    scene.location = "Ruang Kerja Satrio";
+    data.locations = [
+      {
+        id: "loc-1",
+        name: "ruang kerja satrio",
+        description: "Kantor direksi lantai 32, kaca panorama malam",
+        referenceImage: "C:/media/refs/ruang-kerja.jpg",
+      },
+    ];
+
+    const project = buildStudioProjectFromEpisode(data, data.episodes[0]);
+    expect(project.shots[0].visualPrompt).toContain("[Lokasi: ruang kerja satrio — Kantor direksi lantai 32");
+    expect(project.shots[0].referenceImage).toBe("C:/media/refs/ruang-kerja.jpg");
+  });
+
+  it("migrates location bible entries with unique names and keeps shot labels", () => {
+    const data = migrateDirectorData({
+      concept: "A",
+      locations: [
+        { name: "Ruang Kerja", description: "meja kayu" },
+        { name: " ruang   kerja ", description: "duplikat" },
+        { name: "", description: "tanpa nama" },
+      ],
+      episodes: [{ title: "B", scenes: [{ action: "C", location: "Ruang Kerja" }] }],
+    });
+    expect(data?.locations).toHaveLength(1);
+    expect(data?.locations?.[0].name).toBe("Ruang Kerja");
+    expect(data?.episodes[0].scenes[0].location).toBe("Ruang Kerja");
+  });
+});
+
+describe("Director session JSON parsing", () => {
+  it("reads a clean payload wrapped in chat text", () => {
+    const parsed = parseDirectorJson('{"title":"A"}\n\nToday 17:14');
+    expect(parsed.ok).toBe(true);
+    expect(parsed.value).toEqual({ title: "A" });
+    expect(parsed.repaired).toBe(false);
+  });
+
+  it("repairs unescaped quotes and raw newlines inside prose", () => {
+    const raw = '{\n  "action": "Maya berkata "jangan pergi" sambil menahan pintu.",\n  "note": "baris satu\nbaris dua"\n}';
+    const parsed = parseDirectorJson(raw);
+    expect(parsed.ok).toBe(true);
+    expect(parsed.repaired).toBe(true);
+    expect(parsed.value.action).toBe('Maya berkata "jangan pergi" sambil menahan pintu.');
+    expect(parsed.value.note).toBe("baris satu\nbaris dua");
+  });
+
+  it("closes a truncated payload instead of dropping the answer", () => {
+    const raw = '{"scenes":[{"location":"Ruang Makan","action":"Maya duduk';
+    const parsed = parseDirectorJson(raw);
+    expect(parsed.ok).toBe(true);
+    expect(parsed.value.scenes[0].location).toBe("Ruang Makan");
+  });
+
+  it("reports a rejection with an error and no object", () => {
+    const parsed = parseDirectorJson("Maaf, saya tidak bisa membantu permintaan itu.");
+    expect(parsed.ok).toBe(false);
+    expect(parsed.empty).toBe(true);
   });
 });

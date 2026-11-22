@@ -20,6 +20,9 @@ interface PreviewCompositorProps {
   selectedOverlayId?: string | null;
   onSelectOverlay?: (id: string | null) => void;
   onOverlayTransform?: (id: string, patch: { x?: number; y?: number; scale?: number }) => void;
+  /** Increment to request a snapshot of the currently visible frame. */
+  snapshotRequest?: number;
+  onSnapshot?: (dataUrl: string) => void;
 }
 
 function layerStyle(clip: CompositionVisualClip, composition: Composition): React.CSSProperties {
@@ -51,6 +54,8 @@ export function PreviewCompositor({
   selectedOverlayId,
   onSelectOverlay,
   onOverlayTransform,
+  snapshotRequest,
+  onSnapshot,
 }: PreviewCompositorProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const dragStateRef = useRef<{
@@ -331,6 +336,112 @@ export function PreviewCompositor({
     v1Muted,
     volume,
   ]);
+
+  // Snapshot: compose the same active layers the monitor shows into a PNG, so
+  // the file carries the real frame (including overlays and caption styling).
+  useEffect(() => {
+    if (!snapshotRequest || !onSnapshot) return;
+    let cancelled = false;
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(2, composition.width);
+    canvas.height = Math.max(2, composition.height);
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+    ctx.fillStyle = "#000";
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+    const run = async () => {
+      for (const clip of v1Active) {
+        const video = v1VideoRefs.current.get(clip.id);
+        if (!video || video.readyState < 2 || !video.videoWidth) continue;
+        const layer = v1Layers.get(clip.id);
+        const scale = Math.min(canvas.width / video.videoWidth, canvas.height / video.videoHeight);
+        const w = video.videoWidth * scale;
+        const h = video.videoHeight * scale;
+        ctx.globalAlpha = layer ? layer.opacity : 1;
+        ctx.drawImage(
+          video,
+          (canvas.width - w) / 2 + (((layer?.translateX ?? 0) / 100) * canvas.width),
+          (canvas.height - h) / 2 + (((layer?.translateY ?? 0) / 100) * canvas.height),
+          w,
+          h
+        );
+        ctx.globalAlpha = 1;
+      }
+      if (transitionVeil > 0) {
+        ctx.globalAlpha = transitionVeil;
+        ctx.fillStyle = "#000";
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.globalAlpha = 1;
+      }
+      for (const clip of overlays) {
+        const left = (0.5 + clip.transform.x) * canvas.width - (clip.transform.scale * canvas.width) / 2;
+        const centerY = (0.5 + clip.transform.y) * canvas.height;
+        ctx.save();
+        ctx.globalAlpha = clip.transform.opacity;
+        if (clip.kind === "text") {
+          const st = clip.textStyle;
+          const fontSize = Math.max(
+            8,
+            Math.round(canvas.height * (st?.fontScale ?? 0.055) * clip.transform.scale)
+          );
+          ctx.font = `${st?.bold === false ? 400 : 700} ${fontSize}px Inter, system-ui, sans-serif`;
+          ctx.textBaseline = "middle";
+          ctx.fillStyle = st?.color ?? "#FFFFFF";
+          ctx.strokeStyle = st?.outlineColor ?? "#000000";
+          ctx.lineWidth = (st?.outlineWidth ?? 2) * (canvas.height / Math.max(1, composition.height));
+          const words = String(clip.text || "").split(/\s+/).filter(Boolean);
+          const lines: string[] = [];
+          let line = "";
+          for (const word of words) {
+            const next = line ? `${line} ${word}` : word;
+            if (line && ctx.measureText(next).width > canvas.width * 0.9) {
+              lines.push(line);
+              line = word;
+            } else {
+              line = next;
+            }
+          }
+          if (line) lines.push(line);
+          const lineHeight = fontSize * 1.25;
+          const startY = centerY - ((lines.length - 1) * lineHeight) / 2;
+          lines.forEach((text, index) => {
+            const y = startY + index * lineHeight;
+            if (ctx.lineWidth > 0) ctx.strokeText(text, left, y);
+            ctx.fillText(text, left, y);
+          });
+        } else {
+          let media: CanvasImageSource | null = null;
+          if (clip.kind === "image" && clip.mediaPath) {
+            const image = await new Promise<HTMLImageElement | null>((resolve) => {
+              const el = new Image();
+              el.onload = () => resolve(el);
+              el.onerror = () => resolve(null);
+              el.src = toMediaUrl(clip.mediaPath) || "";
+            });
+            media = image;
+          } else if (clip.kind === "video") {
+            const el = overlayVideoRefs.current.get(clip.id);
+            if (el && el.readyState >= 2) media = el;
+          }
+          if (media) {
+            const w = canvas.width * clip.transform.scale;
+            const h = canvas.height * clip.transform.scale;
+            ctx.drawImage(media, left, centerY - h / 2, w, h);
+          }
+        }
+        ctx.restore();
+      }
+      if (!cancelled) onSnapshot(canvas.toDataURL("image/png"));
+    };
+    void run().catch(() => {
+      if (!cancelled) onSnapshot(canvas.toDataURL("image/png"));
+    });
+    return () => {
+      cancelled = true;
+    };
+    // Layers are read at request time; re-running per frame would be wasteful.
+  }, [snapshotRequest]);
 
   // Global drag handler for interactive preview transform.
   useEffect(() => {

@@ -155,5 +155,7 @@ export interface PageDetectionResult {
   projectCount?: number;
   /** True when the discovered prompt field is a project/search field, not a generation field. */
   searchFieldSelected?: boolean;
+  /** Flow replaced the Generate control with its "not enough credits" warning. */
+  insufficientCredits?: boolean;
   details: string;
 }

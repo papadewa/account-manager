@@ -62,8 +62,9 @@ contextBridge.exposeInMainWorld("api", {
   tabsSetVisible: (visible, bounds) => ipcRenderer.invoke("tabs:setVisible", visible, bounds),
   appOverlaySet: (locked) => ipcRenderer.invoke("appOverlay:set", locked),
   tabsSleep: (tabId) => ipcRenderer.invoke("tabs:sleep", tabId),
+  sidebarSetCollapsed: (collapsed) => ipcRenderer.invoke("sidebar:setCollapsed", collapsed),
   // Canonical Desktop Surface API
-  setBrowserSurfaceActive: (active) => ipcRenderer.invoke("browserSurface:setActive", active),
+  setBrowserSurfaceActive: (active, bounds) => ipcRenderer.invoke("browserSurface:setActive", active, bounds),
   getBrowserSurfaceActive: () => ipcRenderer.invoke("browserSurface:getActive"),
   // Multi View APIs
   multiViewSetMode: (mode, targetActiveTabId, singleBounds) => ipcRenderer.invoke("multiView:setMode", mode, targetActiveTabId, singleBounds),
@@ -183,6 +184,7 @@ contextBridge.exposeInMainWorld("api", {
   studioSaveCartesiaKey: (key) => ipcRenderer.invoke("studio:tts:cartesia:saveKey", key),
   studioClearCartesiaKey: () => ipcRenderer.invoke("studio:tts:cartesia:clearKey"),
   studioListCartesiaVoices: () => ipcRenderer.invoke("studio:tts:cartesia:listVoices"),
+  studioGenerateSfx: (payload) => ipcRenderer.invoke("studio:sfx:generate", payload),
   studioGetMusicSession: (accountId) => ipcRenderer.invoke("studio:music:session", accountId),
   studioAutoLoginMusic: (accountId) => ipcRenderer.invoke("studio:music:autoLogin", accountId),
   studioRegisterFlowWebview: (payload) => ipcRenderer.invoke("studio:flow:registerWebview", payload),
@@ -211,6 +213,7 @@ contextBridge.exposeInMainWorld("api", {
   studioGetAutoPilotSession: () => ipcRenderer.invoke("studio:autoPilot:getSession"),
   studioRebuildMusicCues: (projectId, accountId) =>
     ipcRenderer.invoke("studio:music:rebuild", { projectId, accountId }),
+  studioRegenerateMusicCue: (payload) => ipcRenderer.invoke("studio:music:regenerateCue", payload),
   studioStartExecution: (payload) => ipcRenderer.invoke("studio:execution:start", payload),
   studioPreflightExecution: (payload) => ipcRenderer.invoke("studio:execution:preflight", payload),
   studioCancelExecution: (executionId) => ipcRenderer.invoke("studio:execution:cancel", executionId),

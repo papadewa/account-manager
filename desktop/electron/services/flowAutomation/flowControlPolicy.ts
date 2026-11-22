@@ -178,6 +178,20 @@ export function evaluateSubmissionAcceptance(input: {
     : { accepted: false, error: "SUBMISSION_NOT_ACCEPTED: Tidak ada bukti penerimaan setelah klik. Prompt tidak boleh dianggap terkirim." };
 }
 
+/**
+ * The monitor polls every 2.5s. Flow paints a pending tile within seconds of an
+ * accepted submission, so ~90s of silence means the click never produced a
+ * render and waiting for the 10-minute generation window only hides the failure.
+ */
+export const STALLED_GENERATION_POLLS = 36;
+
+export function shouldFailStalledGeneration(input: {
+  pollCount: number;
+  generationObserved: boolean;
+}): boolean {
+  return !input.generationObserved && input.pollCount >= STALLED_GENERATION_POLLS;
+}
+
 export function validateDownloadContext(input: {
   expectedProfileId: string;
   actualProfileId: string;

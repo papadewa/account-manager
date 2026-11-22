@@ -84,35 +84,8 @@ import {
   flowBrowserNodeId,
   musicBrowserNodeId,
 } from "./canvasGraph";
-import { STYLE_THUMBNAILS } from "./assets/styles";
+import { VISUAL_STYLE_PRESETS } from "./visualStylePresets";
 
-interface VisualStylePreset {
-  value: string;
-  label: string;
-  category: string;
-  description: string;
-  gradient: string;
-  thumbnail?: string;
-}
-
-const VISUAL_STYLE_PRESETS: VisualStylePreset[] = [
-  { value: "", label: "Tanpa gaya", category: "Dasar", description: "Prompt asli tanpa modifikasi gaya.", gradient: "from-slate-700 to-slate-900", thumbnail: STYLE_THUMBNAILS.none },
-  { value: "Cinematic realistic, natural lighting, detailed textures, subtle film grain", label: "Cinematic Realistic", category: "Film", description: "Realistis sinematik, pencahayaan alami, tekstur detail.", gradient: "from-amber-700 to-stone-900", thumbnail: STYLE_THUMBNAILS.cinematic_realistic },
-  { value: "3D animated storybook, soft lighting, whimsical, consistent character design", label: "3D Storybook", category: "Animasi", description: "Cerita 3D lembut, whimsical, karakter konsisten.", gradient: "from-sky-500 to-indigo-700", thumbnail: STYLE_THUMBNAILS.storybook_3d },
-  { value: "Studio Ghibli inspired watercolor, hand-painted backgrounds, warm light", label: "Ghibli Watercolor", category: "Animasi", description: "Watercolor hand-painted, latar hangat ala Ghibli.", gradient: "from-emerald-400 to-teal-700", thumbnail: STYLE_THUMBNAILS.ghibli_watercolor },
-  { value: "Anime style, clean lines, vibrant colors, expressive characters", label: "Anime", category: "Animasi", description: "Garis bersih, warna vibrant, karakter ekspresif.", gradient: "from-pink-500 to-purple-700", thumbnail: STYLE_THUMBNAILS.anime },
-  { value: "Claymation, handmade clay textures, stop-motion look", label: "Claymation", category: "Animasi", description: "Tekstur tanah liat, stop-motion handmade.", gradient: "from-orange-500 to-red-700", thumbnail: STYLE_THUMBNAILS.claymation },
-  { value: "Documentary realism, natural light, handheld camera", label: "Documentary", category: "Film", description: "Realisme dokumenter, kamera genggam.", gradient: "from-stone-500 to-neutral-800", thumbnail: STYLE_THUMBNAILS.documentary },
-  { value: "Cyberpunk neon, rain-slick streets, high contrast, holographic UI", label: "Cyberpunk Neon", category: "Sci-Fi", description: "Neon, jalan basah, kontras tinggi, hologram.", gradient: "from-fuchsia-600 to-cyan-700", thumbnail: STYLE_THUMBNAILS.cyberpunk_neon },
-  { value: "Pixar 3D, bright saturated colors, expressive faces, soft global illumination", label: "Pixar 3D", category: "Animasi", description: "3D cerah, ekspresif, pencahayaan global lembut.", gradient: "from-yellow-400 to-orange-600", thumbnail: STYLE_THUMBNAILS.pixar_3d },
-  { value: "Film noir, black and white, dramatic shadows, 1940s aesthetic", label: "Film Noir", category: "Film", description: "Hitam-putih, bayangan dramatis, era 1940-an.", gradient: "from-gray-400 to-black", thumbnail: STYLE_THUMBNAILS.film_noir },
-  { value: "Epic fantasy, golden hour, sweeping landscapes, majestic", label: "Epic Fantasy", category: "Fantasi", description: "Fantasi epik, golden hour, lanskap megah.", gradient: "from-yellow-600 to-amber-900", thumbnail: STYLE_THUMBNAILS.epic_fantasy },
-  { value: "Minimalist modern, clean white space, soft pastel tones, elegant", label: "Minimalist Modern", category: "Modern", description: "Minimalis, ruang putih, pastel lembut.", gradient: "from-rose-200 to-slate-300", thumbnail: STYLE_THUMBNAILS.minimalist_modern },
-  { value: "Retro 80s VHS, synthwave colors, scanlines, nostalgic", label: "Retro VHS 80s", category: "Retro", description: "VHS 80-an, synthwave, scanlines nostalgia.", gradient: "from-violet-600 to-pink-500", thumbnail: STYLE_THUMBNAILS.retro_vhs_80s },
-  { value: "Watercolor illustration, soft edges, pastel palette, dreamy", label: "Watercolor Dream", category: "Ilustrasi", description: "Ilustrasi watercolor, tepi lembut, pastel.", gradient: "from-sky-300 to-pink-300", thumbnail: STYLE_THUMBNAILS.watercolor_dream },
-  { value: "Hyper-realistic product photography, studio lighting, ultra sharp", label: "Product Photo", category: "Komerial", description: "Foto produk hyper-realistis, studio lighting.", gradient: "from-gray-200 to-gray-600", thumbnail: STYLE_THUMBNAILS.product_photo },
-  { value: "Amateur phone camera footage, handheld with slight shake, imperfect framing, unedited straight-out-of-camera look, auto white balance, flat contrast, no color grading, no filters, no cinematic lighting, harsh or mixed practical lighting, visible sensor noise, slight overexposure, realistic skin texture, casual everyday smartphone video", label: "Amateur Phone Camera", category: "Amateur", description: "Kamera HP dipegang tangan, goyangan halus, framing tidak sempurna, warna dan cahaya apa adanya tanpa editing, grading, atau filter.", gradient: "from-lime-200 via-stone-400 to-slate-600" },
-];
 
 interface TtsVoiceOption {
   name: string;
@@ -393,6 +366,7 @@ interface FlowCanvasProps {
 // 1. Character Reference Node
 function CharacterNodeComponent({ data }: { data: any }) {
   const { character, onUpdate, onRemove } = data;
+  const preview = toMediaUrl(character.imageRef);
 
   const handleImageUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -419,8 +393,8 @@ function CharacterNodeComponent({ data }: { data: any }) {
       <div className="space-y-2.5">
         <div className="flex gap-2.5 items-center">
           <label className="w-16 h-16 rounded-xl border border-dashed border-[#3A404F] bg-[#0D0F12] hover:border-[#D4AF37] flex flex-col items-center justify-center cursor-pointer overflow-hidden shrink-0 group transition-colors">
-            {character.imageRef ? (
-              <img src={character.imageRef} alt={character.name} className="w-full h-full object-cover" />
+            {preview ? (
+              <img src={preview} alt={character.name} className="w-full h-full object-cover" />
             ) : (
               <>
                 <Upload size={14} className="text-text-muted group-hover:text-[#D4AF37]" />
@@ -1756,6 +1730,54 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
   const [isRefreshingAssets, setIsRefreshingAssets] = useState(false);
   const [isBulkAssetMode, setIsBulkAssetMode] = useState(false);
   const [selectedAssetIds, setSelectedAssetIds] = useState<Set<string>>(new Set());
+
+  // My Flows bulk selection
+  const [isBulkFlowMode, setIsBulkFlowMode] = useState(false);
+  const [selectedFlowIds, setSelectedFlowIds] = useState<Set<string>>(new Set());
+  const [showBulkFlowDeleteConfirm, setShowBulkFlowDeleteConfirm] = useState(false);
+  const selectedFlowCount = projects.filter((p) => selectedFlowIds.has(p.id)).length;
+
+  const toggleFlowSelection = (projectId: string) => {
+    setSelectedFlowIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(projectId)) next.delete(projectId);
+      else next.add(projectId);
+      return next;
+    });
+  };
+
+  const handleBulkDeleteFlows = (deleteFiles: boolean) => {
+    const ids = Array.from(selectedFlowIds).filter((id) => projects.some((p) => p.id === id));
+    if (ids.length === 0) return;
+    for (const id of ids) onDeleteProject(id, deleteFiles);
+    setSelectedFlowIds(new Set());
+    setIsBulkFlowMode(false);
+    setShowBulkFlowDeleteConfirm(false);
+    notify(
+      "success",
+      "Hapus Massal Flow",
+      `${ids.length} flow dihapus${deleteFiles ? " beserta file cache-nya" : ""}.`
+    );
+  };
+  const [assetTypeFilter, setAssetTypeFilter] = useState<"all" | "video" | "image" | "audio">("all");
+
+  // Asset type filter — lets bulk selection target videos, images or audio separately.
+  const filteredAssets = useMemo(
+    () =>
+      assetTypeFilter === "all"
+        ? canonicalAssets
+        : canonicalAssets.filter((asset) => asset.type === assetTypeFilter),
+    [canonicalAssets, assetTypeFilter]
+  );
+  const assetTypeCounts = useMemo(() => {
+    const counts: Record<string, number> = { all: canonicalAssets.length, video: 0, image: 0, audio: 0 };
+    for (const asset of canonicalAssets) {
+      if (asset.type in counts) counts[asset.type] += 1;
+    }
+    return counts;
+  }, [canonicalAssets]);
+  const allFilteredAssetsSelected =
+    filteredAssets.length > 0 && filteredAssets.every((asset) => selectedAssetIds.has(asset.id));
 
   // Non-blocking in-canvas notifications
   const [canvasNotification, setCanvasNotification] = useState<{
@@ -4055,7 +4077,53 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
 
           {/* TAB 1: MY FLOWS */}
           {hubTab === "flows" && (
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+            <div className="flex-1 flex flex-col space-y-4">
+              <div className="flex items-center justify-between gap-3 flex-wrap">
+                <span className="text-sm text-text-muted">
+                  Total {projects.length} flow tersimpan
+                  {isBulkFlowMode && selectedFlowCount > 0 && ` • ${selectedFlowCount} dipilih`}
+                </span>
+                <div className="flex items-center gap-2">
+                  <button
+                    onClick={() => {
+                      setIsBulkFlowMode((v) => !v);
+                      setSelectedFlowIds(new Set());
+                    }}
+                    className={`px-3 py-1.5 rounded-lg border text-xs flex items-center gap-1.5 transition-all cursor-pointer ${
+                      isBulkFlowMode
+                        ? "border-[#D4AF37] text-[#D4AF37] bg-[#D4AF37]/10"
+                        : "border-[#2B303C] text-text-muted hover:border-[#D4AF37] hover:text-text-primary"
+                    }`}
+                    title="Mode pilih massal flow"
+                  >
+                    <CheckSquare size={12} />
+                    <span>{isBulkFlowMode ? "Selesai Pilih" : "Pilih Massal"}</span>
+                  </button>
+                  {isBulkFlowMode && (
+                    <>
+                      <button
+                        onClick={() => {
+                          const allSelected = projects.length > 0 && projects.every((p) => selectedFlowIds.has(p.id));
+                          setSelectedFlowIds(allSelected ? new Set() : new Set(projects.map((p) => p.id)));
+                        }}
+                        className="px-3 py-1.5 rounded-lg border border-[#2B303C] hover:border-[#D4AF37] text-xs text-text-muted hover:text-text-primary flex items-center gap-1.5 transition-all cursor-pointer"
+                      >
+                        {projects.length > 0 && projects.every((p) => selectedFlowIds.has(p.id)) ? "Batal Semua" : "Pilih Semua"}
+                      </button>
+                      <button
+                        onClick={() => setShowBulkFlowDeleteConfirm(true)}
+                        disabled={selectedFlowCount === 0}
+                        className="px-3 py-1.5 rounded-lg border border-red-500/40 text-red-400 hover:bg-red-500/10 text-xs flex items-center gap-1.5 transition-all cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                      >
+                        <Trash2 size={12} />
+                        <span>Hapus ({selectedFlowCount})</span>
+                      </button>
+                    </>
+                  )}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
               {/* Dotted + New Flow card matching user reference image */}
               <button
                 onClick={handleCreateNewFlow}
@@ -4082,13 +4150,27 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
                 return (
                   <div
                     key={proj.id}
-                    className="h-56 rounded-2xl bg-[#14161C] border border-[#242934] hover:border-[#D4AF37]/60 hover:shadow-2xl p-5 flex flex-col justify-between transition-all duration-200 group relative"
+                    className={`h-56 rounded-2xl bg-[#14161C] border p-5 flex flex-col justify-between transition-all duration-200 group relative ${
+                      isBulkFlowMode && selectedFlowIds.has(proj.id)
+                        ? "border-[#D4AF37] ring-1 ring-[#D4AF37]/40 shadow-lg"
+                        : "border-[#242934] hover:border-[#D4AF37]/60"
+                    }`}
                   >
                     <div>
                       <div className="flex items-start justify-between gap-2">
-                        <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-[#D4AF37]/10 text-[#D4AF37] border border-[#D4AF37]/20 font-bold">
-                          {proj.aspectRatio}
-                        </span>
+                        <div className="flex items-center gap-2 min-w-0">
+                          {isBulkFlowMode && (
+                            <input
+                              type="checkbox"
+                              checked={selectedFlowIds.has(proj.id)}
+                              onChange={() => toggleFlowSelection(proj.id)}
+                              className="shrink-0 accent-[#D4AF37] cursor-pointer"
+                            />
+                          )}
+                          <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-[#D4AF37]/10 text-[#D4AF37] border border-[#D4AF37]/20 font-bold shrink-0">
+                            {proj.aspectRatio}
+                          </span>
+                        </div>
                         <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
                           <button
                             onClick={(e) => {
@@ -4114,7 +4196,7 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
                       </div>
 
                       <div
-                        onClick={() => onSelectProject(proj)}
+                        onClick={() => (isBulkFlowMode ? toggleFlowSelection(proj.id) : onSelectProject(proj))}
                         className="mt-3 cursor-pointer group-hover:text-[#D4AF37] transition-colors"
                       >
                         <h3 className="font-bold text-sm text-text-primary line-clamp-1">{proj.title}</h3>
@@ -4147,6 +4229,7 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
                   </div>
                 );
               })}
+              </div>
             </div>
           )}
 
@@ -4249,7 +4332,8 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
             <div className="flex-1 flex flex-col space-y-4">
               <div className="flex items-center justify-between gap-3 flex-wrap">
                 <span className="text-sm text-text-muted">
-                  Total {canonicalAssets.length} aset video tersimpan di canonical storage
+                  Total {canonicalAssets.length} aset media tersimpan di canonical storage
+                  {assetTypeFilter !== "all" && ` • ${filteredAssets.length} ${assetTypeFilter} ditampilkan`}
                 </span>
                 <div className="flex items-center gap-2">
                   <button
@@ -4271,15 +4355,21 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
                     <>
                       <button
                         onClick={() => {
-                          if (selectedAssetIds.size === canonicalAssets.length) {
-                            setSelectedAssetIds(new Set());
+                          const visibleIds = filteredAssets.map((a) => a.id);
+                          if (allFilteredAssetsSelected) {
+                            setSelectedAssetIds((prev) => {
+                              const next = new Set(prev);
+                              visibleIds.forEach((id) => next.delete(id));
+                              return next;
+                            });
                           } else {
-                            setSelectedAssetIds(new Set(canonicalAssets.map((a) => a.id)));
+                            setSelectedAssetIds((prev) => new Set([...prev, ...visibleIds]));
                           }
                         }}
                         className="px-3 py-1.5 rounded-lg border border-[#2B303C] hover:border-[#D4AF37] text-xs text-text-muted hover:text-text-primary flex items-center gap-1.5 transition-all cursor-pointer"
+                        title={assetTypeFilter === "all" ? "Pilih semua aset" : `Pilih semua aset ${assetTypeFilter}`}
                       >
-                        {selectedAssetIds.size === canonicalAssets.length ? "Batal Semua" : "Pilih Semua"}
+                        {allFilteredAssetsSelected ? "Batal Semua" : "Pilih Semua"}
                       </button>
                       <button
                         onClick={handleBulkDeleteAssets}
@@ -4303,14 +4393,50 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
                 </div>
               </div>
 
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <span className="text-[11px] text-text-muted mr-1">Filter:</span>
+                {(
+                  [
+                    { id: "all", label: "Semua", icon: <Layers size={12} /> },
+                    { id: "video", label: "Video", icon: <Film size={12} /> },
+                    { id: "image", label: "Gambar", icon: <ImageIcon size={12} /> },
+                    { id: "audio", label: "Audio", icon: <Music size={12} /> },
+                  ] as const
+                ).map((filter) => {
+                  const active = assetTypeFilter === filter.id;
+                  const count = assetTypeCounts[filter.id] ?? 0;
+                  return (
+                    <button
+                      key={filter.id}
+                      onClick={() => setAssetTypeFilter(filter.id)}
+                      className={`px-2.5 py-1 rounded-lg border text-[11px] flex items-center gap-1.5 transition-all cursor-pointer ${
+                        active
+                          ? "border-[#D4AF37] text-[#D4AF37] bg-[#D4AF37]/10"
+                          : "border-[#2B303C] text-text-muted hover:border-[#D4AF37] hover:text-text-primary"
+                      }`}
+                      title={`Tampilkan aset ${filter.label.toLowerCase()}`}
+                    >
+                      {filter.icon}
+                      <span>{filter.label}</span>
+                      <span className="font-mono text-[10px] opacity-70">{count}</span>
+                    </button>
+                  );
+                })}
+              </div>
+
               {canonicalAssets.length === 0 ? (
                 <div className="h-64 rounded-2xl border-2 border-dashed border-[#2B303C] bg-[#101217] flex flex-col items-center justify-center gap-2 text-text-muted">
                   <Film size={32} className="opacity-40" />
                   <p className="text-sm">Belum ada aset media terdaftar</p>
                 </div>
+              ) : filteredAssets.length === 0 ? (
+                <div className="h-64 rounded-2xl border-2 border-dashed border-[#2B303C] bg-[#101217] flex flex-col items-center justify-center gap-2 text-text-muted">
+                  {assetTypeFilter === "video" ? <Film size={32} className="opacity-40" /> : assetTypeFilter === "image" ? <ImageIcon size={32} className="opacity-40" /> : <Music size={32} className="opacity-40" />}
+                  <p className="text-sm">Tidak ada aset {assetTypeFilter} terdaftar</p>
+                </div>
               ) : (
                 <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-                  {canonicalAssets.map((asset) => (
+                  {filteredAssets.map((asset) => (
                     <div
                       key={asset.id}
                       className="rounded-2xl border border-[#262B37] bg-[#101217] p-5 flex flex-col justify-between gap-4 transition-all hover:border-[#D4AF37]/50"
@@ -4350,8 +4476,11 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
                         </div>
                       </div>
                       <div className="pt-3 border-t border-[#232733] flex items-center justify-between">
-                        <span className="text-[10px] text-text-muted">
-                          {asset.provider || "google_flow"}
+                        <span className="text-[10px] text-text-muted flex items-center gap-1.5">
+                          <span className="px-1.5 py-0.5 rounded bg-[#202530] border border-[#2B303C] text-text-secondary font-semibold uppercase">
+                            {asset.type === "image" ? "Gambar" : asset.type === "audio" ? "Audio" : asset.type === "subtitle" ? "Subtitle" : "Video"}
+                          </span>
+                          <span>{asset.provider || "google_flow"}</span>
                         </span>
                         <div className="flex items-center gap-2">
                           <button
@@ -4380,6 +4509,58 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
             </div>
           )}
         </div>
+
+        {/* BULK DELETE CONFIRMATION MODAL */}
+        {showBulkFlowDeleteConfirm && (
+          <div className="fixed inset-0 bg-black/80 backdrop-blur-sm z-50 flex items-center justify-center p-4 animate-fadeIn">
+            <div className="w-full max-w-md rounded-2xl bg-[#14161C] border border-[#2B303C] shadow-2xl p-6 text-text-primary space-y-4">
+              <div className="flex items-center gap-3 text-danger">
+                <div className="w-10 h-10 rounded-xl bg-danger/10 border border-danger/30 flex items-center justify-center">
+                  <AlertTriangle size={20} />
+                </div>
+                <div>
+                  <h3 className="font-bold text-base text-text-primary">Hapus {selectedFlowCount} Flow?</h3>
+                  <p className="text-xs text-text-muted mt-0.5">Tindakan ini tidak dapat dibatalkan.</p>
+                </div>
+              </div>
+
+              <div className="p-3 rounded-xl bg-[#0D0F12] border border-[#2B303C] text-xs max-h-32 overflow-y-auto space-y-1">
+                {projects
+                  .filter((p) => selectedFlowIds.has(p.id))
+                  .map((p) => (
+                    <div key={p.id} className="text-text-secondary truncate">
+                      • {p.title}
+                    </div>
+                  ))}
+              </div>
+
+              <label className="flex items-start gap-2.5 text-xs text-text-secondary cursor-pointer pt-1">
+                <input
+                  type="checkbox"
+                  checked={purgeCacheFiles}
+                  onChange={(e) => setPurgeCacheFiles(e.target.checked)}
+                  className="mt-0.5 rounded border-[#2B303C] text-[#D4AF37] focus:ring-0"
+                />
+                <span>Hapus juga file rekaman clip video dan audio cache dari disk</span>
+              </label>
+
+              <div className="flex items-center justify-end gap-3 pt-3">
+                <button
+                  onClick={() => setShowBulkFlowDeleteConfirm(false)}
+                  className="px-4 py-2 rounded-xl bg-surface border border-border text-xs font-semibold text-text-secondary hover:text-text-primary"
+                >
+                  Batal
+                </button>
+                <button
+                  onClick={() => handleBulkDeleteFlows(purgeCacheFiles)}
+                  className="px-4 py-2 rounded-xl bg-danger text-white text-xs font-bold hover:bg-danger/90 transition-colors"
+                >
+                  Ya, Hapus Semua
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
 
         {/* DELETE CONFIRMATION MODAL */}
         {deleteConfirmProj && (

@@ -185,3 +185,51 @@ export async function synthesizeElevenLabs(
   if (buffer.length <= 100) throw new Error("ElevenLabs mengembalikan audio kosong.");
   fs.writeFileSync(outputPath, buffer);
 }
+
+/**
+ * Turns a shot's SFX tag into a sound effect file. The renderer decides where
+ * the clip sits on A2; this only produces the audio.
+ */
+export async function generateSoundEffect(
+  text: string,
+  outputPath: string,
+  durationSeconds?: number,
+  apiKey?: string
+): Promise<void> {
+  const key = apiKey || getElevenLabsApiKey();
+  if (!key) throw new Error("API key ElevenLabs belum diatur. Atur di pengaturan voiceover.");
+  const trimmed = String(text || "").trim();
+  if (!trimmed) throw new Error("Prompt SFX kosong.");
+
+  const requested = Number(durationSeconds);
+  const duration = Number.isFinite(requested)
+    ? Math.min(30, Math.max(0.5, requested))
+    : undefined;
+
+  const response = await fetch(`${API_BASE}/v1/sound-generation?output_format=mp3_44100_128`, {
+    method: "POST",
+    headers: {
+      ...authHeaders(key),
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      text: trimmed,
+      ...(duration ? { duration_seconds: duration } : {}),
+    }),
+    signal: AbortSignal.timeout(120000),
+  });
+
+  if (!response.ok) {
+    const detail = await response.text().catch(() => "");
+    if (response.status === 401) {
+      throw new Error("API key ElevenLabs ditolak (401). Pastikan key punya izin Sound Effects.");
+    }
+    throw new Error(
+      `ElevenLabs SFX gagal: HTTP ${response.status}${detail ? ` — ${detail.slice(0, 200)}` : ""}`
+    );
+  }
+
+  const buffer = Buffer.from(await response.arrayBuffer());
+  if (buffer.length <= 100) throw new Error("ElevenLabs mengembalikan audio SFX kosong.");
+  fs.writeFileSync(outputPath, buffer);
+}

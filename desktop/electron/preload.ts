@@ -68,8 +68,9 @@ contextBridge.exposeInMainWorld("api", {
   tabsSetVisible: (visible:boolean, bounds?:any) => ipcRenderer.invoke("tabs:setVisible", visible, bounds),
   appOverlaySet: (locked:boolean) => ipcRenderer.invoke("appOverlay:set", locked),
   tabsSleep: (tabId:string) => ipcRenderer.invoke("tabs:sleep", tabId),
+  sidebarSetCollapsed: (collapsed: boolean) => ipcRenderer.invoke("sidebar:setCollapsed", collapsed),
   // Canonical Desktop Surface API
-  setBrowserSurfaceActive: (active: boolean) => ipcRenderer.invoke("browserSurface:setActive", active),
+  setBrowserSurfaceActive: (active: boolean, bounds?: any) => ipcRenderer.invoke("browserSurface:setActive", active, bounds),
   getBrowserSurfaceActive: () => ipcRenderer.invoke("browserSurface:getActive"),
   // Multi View APIs
   multiViewSetMode: (mode: "SINGLE" | "MULTI", targetActiveTabId?: string, singleBounds?: any) => ipcRenderer.invoke("multiView:setMode", mode, targetActiveTabId, singleBounds),
@@ -189,6 +190,12 @@ contextBridge.exposeInMainWorld("api", {
   studioSaveCartesiaKey: (key: string) => ipcRenderer.invoke("studio:tts:cartesia:saveKey", key),
   studioClearCartesiaKey: () => ipcRenderer.invoke("studio:tts:cartesia:clearKey"),
   studioListCartesiaVoices: () => ipcRenderer.invoke("studio:tts:cartesia:listVoices"),
+  studioGenerateSfx: (payload: {
+    projectId?: string;
+    shotId?: string;
+    prompt: string;
+    durationSeconds?: number;
+  }) => ipcRenderer.invoke("studio:sfx:generate", payload),
   studioGetMusicSession: (accountId: string) => ipcRenderer.invoke("studio:music:session", accountId),
   studioAutoLoginMusic: (accountId: string) => ipcRenderer.invoke("studio:music:autoLogin", accountId),
   studioRegisterFlowWebview: (payload: { accountId: string; webContentsId: number; provider?: string }) => ipcRenderer.invoke("studio:flow:registerWebview", payload),
@@ -217,6 +224,14 @@ contextBridge.exposeInMainWorld("api", {
   studioGetAutoPilotSession: () => ipcRenderer.invoke("studio:autoPilot:getSession"),
   studioRebuildMusicCues: (projectId: string, accountId: string) =>
     ipcRenderer.invoke("studio:music:rebuild", { projectId, accountId }),
+  studioRegenerateMusicCue: (payload: {
+    projectId: string;
+    cueId: string;
+    accountId: string;
+    mood?: string;
+    prompt?: string;
+    project?: any;
+  }) => ipcRenderer.invoke("studio:music:regenerateCue", payload),
   // Canonical workflow execution API
   studioStartExecution: (payload: { project: any; accountId: string; expectedProjectRevision?: number }) =>
     ipcRenderer.invoke("studio:execution:start", payload),

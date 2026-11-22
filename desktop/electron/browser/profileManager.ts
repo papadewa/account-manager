@@ -34,6 +34,24 @@ export class ProfileManager {
     const part=partitionFor(profileId);
     return session.fromPartition(part);
   }
+  /**
+   * Chromium keeps the cookie/localStorage store in memory and only writes it
+   * on a flush. A force-quit therefore loses a freshly rotated login cookie
+   * (Dola rotates its session cookie while a chat is open), and the next start
+   * lands on the provider's logged-out page. Flush explicitly after use and
+   * before quitting so a saved login really survives the restart.
+   */
+  async flushSession(profileId:string){
+    validateProfileId(profileId);
+    try{
+      const ses = session.fromPartition(partitionFor(profileId));
+      await ses.cookies.flushStore();
+      ses.flushStorageData?.();
+      return true;
+    }catch{
+      return false;
+    }
+  }
   async clearProfile(profileId:string){
     validateProfileId(profileId);
     const part=partitionFor(profileId);

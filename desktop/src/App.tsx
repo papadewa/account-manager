@@ -188,7 +188,18 @@ export default function App(){
   const [presets, setPresets] = useState<Preset[]>([]);
   const [sel,setSel] = useState<string|null>(null);
   const [search,setSearch] = useState("");
-  const [collapsedSidebar,setCollapsedSidebar] = useState(false);
+  const [collapsedSidebar,setCollapsedSidebar] = useState(() => {
+    try {
+      return localStorage.getItem("collapsedSidebar") === "1";
+    } catch {
+      return false;
+    }
+  });
+
+  useEffect(() => {
+    if (!isElectron()) return;
+    (window as any).api?.sidebarSetCollapsed?.(collapsedSidebar).catch(() => {});
+  }, [collapsedSidebar]);
   const [collapsedGroups,setCollapsedGroups] = useState<Record<string,boolean>>({});
   const [view,setView] = useState<"dashboard"|"browser"|"storage"|"presets"|"studio">("dashboard");
   // Creative Studio owns the live Google Flow webview. Leaving the studio for
@@ -1008,13 +1019,22 @@ export default function App(){
   useEffect(() => {
     if (!isElectron()) return;
     const isBrowserSurface = view === "browser";
-    (window as any).api?.setBrowserSurfaceActive?.(isBrowserSurface).catch(() => {});
+    const rect = browserRef.current?.getBoundingClientRect();
+    const bounds = (rect && rect.width > 100 && rect.height > 100)
+      ? { x: Math.round(rect.left), y: Math.round(rect.top), width: Math.round(rect.width), height: Math.round(rect.height) }
+      : {
+          x: collapsedSidebar ? 72 : 280,
+          y: 144,
+          width: Math.max(400, window.innerWidth - (collapsedSidebar ? 72 : 280)),
+          height: Math.max(300, window.innerHeight - 144)
+        };
+    (window as any).api?.setBrowserSurfaceActive?.(isBrowserSurface, bounds).catch(() => {});
     if (!isBrowserSurface) {
       (window as any).api?.tabsSetVisible?.(false).catch(() => {});
     } else if (viewMode === "MULTI") {
       (window as any).api?.tabsSetVisible?.(true).catch(() => {});
     }
-  }, [view, viewMode]);
+  }, [view, viewMode, collapsedSidebar]);
 
   // Keep WebContentsView bounds in sync with browserRef in Single mode, auto-hide when modal is active or view != browser
   useEffect(()=>{
@@ -1040,6 +1060,7 @@ export default function App(){
         const rect = browserRef.current.getBoundingClientRect();
         if(!rect || rect.width<100 || rect.height<100) return;
         const bounds = { x:Math.round(rect.left), y:Math.round(rect.top), width:Math.round(rect.width), height:Math.round(rect.height) };
+        (window as any).api?.tabsUpdateBounds?.(bounds).catch(()=>{});
         (window as any).api?.tabsSetVisible?.(true, bounds).catch(()=>{});
       });
     };
@@ -1047,8 +1068,9 @@ export default function App(){
     const t0 = setTimeout(syncBounds, 0);
     const t1 = setTimeout(syncBounds, 60);
     const t2 = setTimeout(syncBounds, 140);
-    const t3 = setTimeout(syncBounds, 260);
-    const t4 = setTimeout(syncBounds, 400);
+    const t3 = setTimeout(syncBounds, 220);
+    const t4 = setTimeout(syncBounds, 320);
+    const t5 = setTimeout(syncBounds, 500);
     window.addEventListener('resize', syncBounds);
     window.addEventListener('focus', syncBounds);
     const ro = (window as any).ResizeObserver ? new (window as any).ResizeObserver(syncBounds) : null;
@@ -1060,6 +1082,7 @@ export default function App(){
       clearTimeout(t2); 
       clearTimeout(t3); 
       clearTimeout(t4); 
+      clearTimeout(t5); 
       window.removeEventListener('resize', syncBounds); 
       window.removeEventListener('focus', syncBounds); 
       if(ro) try{ro.disconnect();}catch{} 
@@ -1306,11 +1329,20 @@ export default function App(){
     autoRefreshedTabsRef.current.add(activeTabId);
     const timer = setTimeout(()=>{
       if(isElectron() && activeTabId){
-        (window as any).api?.tabsReload?.(activeTabId).catch(()=>{});
+        const rect = browserRef.current?.getBoundingClientRect();
+        const bounds = (rect && rect.width > 100 && rect.height > 100)
+          ? { x: Math.round(rect.left), y: Math.round(rect.top), width: Math.round(rect.width), height: Math.round(rect.height) }
+          : {
+              x: collapsedSidebar ? 72 : 280,
+              y: 144,
+              width: Math.max(400, window.innerWidth - (collapsedSidebar ? 72 : 280)),
+              height: Math.max(300, window.innerHeight - 144)
+            };
+        (window as any).api?.tabsReload?.(activeTabId, bounds).catch(()=>{});
       }
     }, 1300);
     return ()=> clearTimeout(timer);
-  },[activeTabId, view]);
+  },[activeTabId, view, collapsedSidebar]);
 
   // Auto-scan storage metrics when opening storage view
   useEffect(()=>{
@@ -1652,6 +1684,10 @@ export default function App(){
         ? { x: Math.round(rect.left), y: Math.round(rect.top), width: Math.round(rect.width), height: Math.round(rect.height) }
         : defaultBounds;
 
+      if (isElectron()) {
+        await (window as any).api?.setBrowserSurfaceActive?.(true, bounds).catch(()=>{});
+      }
+
       isOpeningTabRef.current = true;
       const res = await store.openPreset(preset.id, bounds);
       if (res?.activeTabId) {
@@ -1896,6 +1932,10 @@ export default function App(){
       ? { x: Math.round(rect.left), y: Math.round(rect.top), width: Math.round(rect.width), height: Math.round(rect.height) }
       : defaultBounds;
 
+    if (isElectron()) {
+      await (window as any).api?.setBrowserSurfaceActive?.(true, bounds).catch(()=>{});
+    }
+
     const existing = tabs.find(t=>t.accountId===a.id);
     if(existing && isElectron()){
       setActive(a); 
@@ -1903,6 +1943,7 @@ export default function App(){
       setView("browser"); 
       setAddr(existing.url || g.url);
       await (window as any).api.tabsSwitch(existing.id, bounds);
+      await (window as any).api.tabsUpdateBounds?.(bounds).catch(()=>{});
       await (window as any).api.tabsSetVisible?.(true, bounds).catch(()=>{});
       return;
     }
@@ -1923,6 +1964,7 @@ export default function App(){
             if(prev.some(t=>t.id===res.tabId)) return prev;
             return [...prev, { id: res.tabId, accountId: a.id, groupId: g.id, profileId: a.profileId, url: g.url, title: a.name, favicon: faviconFor(g.url), isLoading: true, canGoBack: false, canGoForward: false }];
           });
+          await (window as any).api.tabsUpdateBounds?.(bounds).catch(()=>{});
           await (window as any).api.tabsSetVisible?.(true, bounds).catch(()=>{});
         }
       } else {
@@ -1949,7 +1991,12 @@ export default function App(){
     const rect = browserRef.current?.getBoundingClientRect();
     let bounds = { x: collapsedSidebar?72:280, y: 144, width: window.innerWidth - (collapsedSidebar?72:280), height: Math.max(300, window.innerHeight - 144) };
     if(rect) bounds = { x: Math.round(rect.left), y: Math.round(rect.top), width: Math.round(rect.width), height: Math.round(rect.height) };
-    if(isElectron()) await (window as any).api.tabsSwitch(tabId, bounds);
+    if(isElectron()) {
+      await (window as any).api?.setBrowserSurfaceActive?.(true, bounds).catch(()=>{});
+      await (window as any).api.tabsSwitch(tabId, bounds);
+      await (window as any).api.tabsUpdateBounds?.(bounds).catch(()=>{});
+      await (window as any).api.tabsSetVisible?.(true, bounds).catch(()=>{});
+    }
     const t = tabs.find(x=>x.id===tabId);
     if(t) setAddr(t.url);
   }
@@ -2647,7 +2694,14 @@ export default function App(){
           {/* Pinned Workspace Header (Always stays in place when scrolling) */}
           <div className="px-3 pt-3 pb-2 border-b border-border/60 shrink-0 bg-chrome z-10">
             <button
-              onClick={()=>setCollapsedSidebar(!collapsedSidebar)}
+              onClick={()=>{
+                const next = !collapsedSidebar;
+                setCollapsedSidebar(next);
+                try { localStorage.setItem("collapsedSidebar", next ? "1" : "0"); } catch {}
+                if (isElectron()) {
+                  (window as any).api?.sidebarSetCollapsed?.(next).catch(() => {});
+                }
+              }}
               title={collapsedSidebar ? "Expand sidebar" : "Collapse sidebar"}
               className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl border border-transparent hover:bg-surface text-text-secondary hover:text-text-primary transition-all duration-200"
             >
@@ -3579,7 +3633,17 @@ export default function App(){
               onClick={()=>setContextMenu(null)}
             >
               <button 
-                onClick={()=>{ const id=contextMenu.tabId; setContextMenu(null); if(isElectron()) (window as any).api.tabsReload(id); }} 
+                onClick={()=>{
+                  const id=contextMenu.tabId;
+                  setContextMenu(null);
+                  if(isElectron()) {
+                    const rect = browserRef.current?.getBoundingClientRect();
+                    const bounds = (rect && rect.width > 100 && rect.height > 100)
+                      ? { x: Math.round(rect.left), y: Math.round(rect.top), width: Math.round(rect.width), height: Math.round(rect.height) }
+                      : undefined;
+                    (window as any).api.tabsReload(id, bounds);
+                  }
+                }} 
                 className="w-full text-left px-3 py-1.5 text-xs hover:bg-bg text-text-primary flex items-center gap-2"
               >
                 <RotateCw size={13} /> Reload Tab
@@ -3825,7 +3889,13 @@ export default function App(){
                           className="w-full sm:w-auto px-6 py-2.5 rounded-xl bg-accent text-sidebar text-xs font-bold hover:bg-accent-hover shadow-gold-glow flex items-center justify-center gap-2 transition-all active:scale-95 cursor-pointer"
                           onClick={()=>{
                             setCrashedTabId(null);
-                            if(isElectron()) void (window as any).api.tabsReload(activeTabId).catch(()=>{});
+                            if(isElectron()) {
+                              const rect = browserRef.current?.getBoundingClientRect();
+                              const bounds = (rect && rect.width > 100 && rect.height > 100)
+                                ? { x: Math.round(rect.left), y: Math.round(rect.top), width: Math.round(rect.width), height: Math.round(rect.height) }
+                                : undefined;
+                              void (window as any).api.tabsReload(activeTabId, bounds).catch(()=>{});
+                            }
                           }}
                         >
                           <RefreshCw size={14} /> Muat Ulang Sekarang

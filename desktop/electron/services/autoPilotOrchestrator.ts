@@ -19,6 +19,7 @@ import { buildAutomaticMusicCues } from "./filmScoringService.js";
 import type { MusicCue } from "../../src/studio/types.js";
 import { synthesizeVoiceover } from "./ttsService.js";
 import { analyzeCanvasExecution } from "../../../shared/canvasExecution.js";
+import { narrationOnly } from "../../../shared/narration.js";
 import { composeShotPrompt } from "../../../shared/shotPrompt.js";
 import { normalizeFlowAspectRatio } from "./flowAutomation/flowConfig.js";
 import { buildCanvasOverlayClips } from "../../../shared/canvasOverlays.js";
@@ -66,6 +67,18 @@ class AutoPilotOrchestrator {
     const { project, accountId } = params;
     const account = this.store?.getAccount(accountId);
     const profileId = account?.profileId || "default";
+
+    // A project remembers the Flow account it was rendered with. Dispatching to
+    // a different account would open that account's hidden worker and generate
+    // outside the canvas the user is looking at.
+    const boundAccountId = String(project?.targetAccountId || "");
+    if (boundAccountId && accountId && boundAccountId !== accountId) {
+      return {
+        success: false,
+        session: null as any,
+        error: `AKUN_FLOW_TIDAK_COCOK: Proyek '${project.id}' terikat ke akun Google Flow '${boundAccountId}', bukan '${accountId}'. Pilih akun tersebut di Flow Canvas lalu jalankan Auto-Pilot lagi.`,
+      };
+    }
 
     // Mutual exclusion check with Workflow Engine V1
     try {
@@ -475,10 +488,12 @@ class AutoPilotOrchestrator {
         const s = updatedShots[i];
         // Disconnected shots are not rendered, so they get no narration either.
         if (!queuedShotIds.has(s.id)) continue;
-        if (s.narration && s.narration.trim()) {
+        // Dialogue is voiced by the video generator, so A1 stays narrator-only.
+        const narratorText = narrationOnly(s.narration);
+        if (narratorText) {
           const ttsFile = path.join(tempAudioDir, `tts_${s.id}_${Date.now()}.mp3`);
           try {
-            await synthesizeVoiceover(voiceModel, s.narration.trim(), ttsFile);
+            await synthesizeVoiceover(voiceModel, narratorText, ttsFile);
             if (fs.existsSync(ttsFile) && fs.statSync(ttsFile).size > 100) {
               s.ttsAudioPath = ttsFile;
               // Register TTS asset centrally

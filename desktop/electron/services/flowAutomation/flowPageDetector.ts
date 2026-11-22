@@ -129,12 +129,23 @@ export class FlowPageDetector {
       const isInputEditable = promptInput ? !promptInput.disabled && !promptInput.readOnly && promptInput.getClientRects().length > 0 : false;
       const isGenBtnEnabled = genBtn ? !genBtn.disabled && genBtn.getAttribute('aria-disabled') !== 'true' && genBtn.getAttribute('aria-hidden') !== 'true' : false;
 
+      // When the account runs out of Flow credits, the SPA swaps the Generate
+      // control for a "not enough points" warning button. That is not a loading
+      // state: without credits the render can never start, so report it instead
+      // of waiting for a button that will not come back.
+      const insufficientCredits = querySelectorAllDeep('[aria-label*="poin tidak cukup" i], [aria-label*="not enough credit" i], [aria-label*="insufficient credit" i], [aria-label*="not enough points" i]')
+        .some((el) => {
+          const r = el.getBoundingClientRect();
+          return r.width > 0 && r.height > 0;
+        });
+
       return {
         isProjectPage,
         hasPromptInput: !!promptInput,
         hasGenerateButton: !!genBtn,
         isInputEditable,
         isGenerateButtonEnabled: isGenBtnEnabled,
+        insufficientCredits,
         projectCount,
         searchFieldSelected,
       };
@@ -154,7 +165,7 @@ export class FlowPageDetector {
       };
     }
 
-    const { isProjectPage, hasPromptInput, hasGenerateButton, isInputEditable, isGenerateButtonEnabled, projectCount, searchFieldSelected } = res.data;
+    const { isProjectPage, hasPromptInput, hasGenerateButton, isInputEditable, isGenerateButtonEnabled, insufficientCredits, projectCount, searchFieldSelected } = res.data;
     const classified = classifyPageInspection(url, title, {
       isProjectPage,
       hasPromptInput,
@@ -173,6 +184,7 @@ export class FlowPageDetector {
       hasGenerateButton,
       isInputEditable,
       isGenerateButtonEnabled,
+      insufficientCredits: !!insufficientCredits,
       projectCount,
       searchFieldSelected,
       details: classified.details,

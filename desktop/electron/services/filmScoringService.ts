@@ -282,12 +282,19 @@ export async function regenerateMusicCue(params: {
     shotPrompts,
   });
 
-  const reusable = findReusableCue({
+  const candidate = findReusableCue({
     mood,
     durationSeconds: duration,
     prompt,
     excludeProjectId: project.id,
   });
+  // A manual "Regenerate" must never hand back the audio the cue already
+  // points at: that reports success while the file stays identical. Only a
+  // *different* library track may replace the current one.
+  const reusable =
+    candidate && candidate.id !== cue.assetId && candidate.filePath !== cue.audioUrl
+      ? candidate
+      : null;
   if (reusable) {
     markLibraryCueUsed(reusable.id, project.id);
     return {
