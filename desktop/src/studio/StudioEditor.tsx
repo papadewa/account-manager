@@ -59,8 +59,11 @@ import {
 } from "./transitions";
 import { PreviewCompositor } from "./PreviewCompositor";
 import { toMediaUrl } from "./previewAudio";
-import { composeShotPrompt } from "../../../shared/shotPrompt";
+import { composeShotPrompt, SHOT_PROMPT_VERSION } from "../../../shared/shotPrompt";
 import { duplicateShotForVideoOnly, splitShotTiming, trimShotTiming } from "./editMath";
+import { layoutMusicCueRows, findMusicOverlaps } from "./musicLanes";
+import { collectProjectMedia, summarizeMediaHealth, type MediaHealthReport } from "./mediaHealth";
+import { buildRenderContract, isRenderContractCurrent } from "./renderContract";
 import { ExportModal } from "./ExportModal";
 import { ClipThumbnailStrip, ClipWaveform } from "./TimelineVisuals";
 import { MediaLibraryPanel, MediaLibraryItem } from "./editor/MediaLibraryPanel";
@@ -69,7 +72,7 @@ import {
   canRedo,
   canUndo,
   createHistory,
-  pushHistoryEntry,
+  pushCoalescedHistoryEntry,
   redoHistory,
   undoHistory,
 } from "./historyState";
@@ -356,14 +359,23 @@ export function StudioEditor({
     };
   }, []);
 
+  /**
+   * `coalesceKey` turns a stream of continuous input events (slider drag,
+   * on-canvas drag) into one undo step. Discrete edits pass no key and always
+   * push a new entry.
+   */
   const pushHistory = useCallback(
-    (newProject: StudioProject): boolean => {
+    (newProject: StudioProject, coalesceKey?: string): boolean => {
       if (!newProject || typeof newProject.id !== "string" || !newProject.id) {
         console.error("[StudioEditor] Refused invalid project snapshot");
         return false;
       }
       const syncdProject = syncProject(newProject);
-      const next = pushHistoryEntry(historyRef.current, syncdProject);
+      const next = pushCoalescedHistoryEntry(
+        historyRef.current,
+        syncdProject,
+        coalesceKey || ""
+      );
       setAtomicHistory(next);
       onUpdateProject(syncdProject);
       return true;
@@ -374,14 +386,14 @@ export function StudioEditor({
   const handleUndo = useCallback(() => {
     const result = undoHistory(historyRef.current);
     if (!result) return;
-    setAtomicHistory(result.state);
+    setAtomicHistory({ ...result.state, lastKey: undefined, lastAt: undefined });
     onUpdateProject(result.project);
   }, [onUpdateProject, setAtomicHistory]);
 
   const handleRedo = useCallback(() => {
     const result = redoHistory(historyRef.current);
     if (!result) return;
-    setAtomicHistory(result.state);
+    setAtomicHistory({ ...result.state, lastKey: undefined, lastAt: undefined });
     onUpdateProject(result.project);
   }, [onUpdateProject, setAtomicHistory]);
 
@@ -695,6 +707,26 @@ export function StudioEditor({
 
   const selectedShot = project.shots.find((s) => s.id === selectedShotId) || project.shots[0];
   const selectedNarrationShot = project.shots.find((s) => s.id === selectedNarrationShotId) || null;
+
+  // The exact text the next submission will send. Showing the composed prompt
+  // (not the raw visual prompt) makes character/style/anti-BGM additions
+  // reviewable before they reach Flow.
+  const selectedShotPrompt = useMemo(() => {
+    if (!selectedShot) return null;
+    return composeShotPrompt({
+      shot: selectedShot,
+      characters: project.characters,
+      edges: project.canvasLayout?.edges,
+      canvasNodes: project.canvasNodes,
+      style: project.visualStyle,
+    });
+  }, [
+    selectedShot,
+    project.characters,
+    project.canvasLayout?.edges,
+    project.canvasNodes,
+    project.visualStyle,
+  ]);
 
   // Undo/redo can remove the shot that was selected (for example the clone
   // created by Duplicate). Reconcile the raw selection id so Move/Delete do not
@@ -1166,16 +1198,26 @@ export function StudioEditor({
     const duration =
       durationSeconds ?? (current.type !== "cut" ? current.durationSeconds : TRANSITION_DEFAULT_SECONDS);
     const next = type === "cut" ? undefined : normalizeTransition({ type, durationSeconds: duration });
+    const shotIndex = project.shots.findIndex((s) => s.id === shotId);
     setTransitionPreview(null);
     pushHistory({
       ...project,
-      shots: project.shots.map((s) =>
-        s.id === shotId
+      shots: project.shots.map((s, index) => {
+        // A boundary has one owner. Setting an entering transition clears the
+        // previous clip's outgoing one (and vice versa) so the inspector value
+        // is the value that actually renders.
+        if (edge === "in" && type !== "cut" && index === shotIndex - 1) {
+          return { ...s, transitionOut: undefined };
+        }
+        if (edge === "out" && type !== "cut" && index === shotIndex + 1) {
+          return { ...s, transitionIn: undefined };
+        }
+        return s.id === shotId
           ? edge === "in"
             ? { ...s, transitionIn: next }
             : { ...s, transitionOut: next }
-          : s
-      ),
+          : s;
+      }),
       updatedAt: Date.now(),
     });
     setSelectedShotId(shotId);
@@ -1230,14 +1272,14 @@ export function StudioEditor({
         data-transition-band={`${shot.id}:${edge}`}
         className={`absolute inset-y-0 z-0 pointer-events-none ${
           edge === "in" ? "left-0 border-r" : "right-0 border-l"
-        } border-[#D4AF37]/50`}
+        } border-accent/50`}
         style={{ width }}
       >
         <div
           className={`absolute inset-0 ${
             edge === "in"
-              ? "bg-gradient-to-r from-[#D4AF37]/45 via-[#D4AF37]/12 to-transparent"
-              : "bg-gradient-to-l from-[#D4AF37]/45 via-[#D4AF37]/12 to-transparent"
+              ? "bg-gradient-to-r from-accent/45 via-accent/12 to-transparent"
+              : "bg-gradient-to-l from-accent/45 via-accent/12 to-transparent"
           }`}
         />
       </div>
@@ -1271,7 +1313,7 @@ export function StudioEditor({
         title={`Transisi ${edge === "in" ? "masuk" : "keluar"}: ${
           option.label
         } ${current.durationSeconds.toFixed(1)}s — klik untuk atur jenis/durasi, tarik kiri/kanan untuk ubah durasi`}
-        className="relative z-30 shrink-0 flex items-center gap-0.5 px-1 py-0.5 rounded bg-black/60 border border-[#D4AF37]/60 text-[9px] font-mono text-[#D4AF37] cursor-ew-resize hover:bg-[#D4AF37]/20"
+        className="relative z-30 shrink-0 flex items-center gap-0.5 px-1 py-0.5 rounded bg-black/60 border border-accent/60 text-[9px] font-mono text-accent cursor-ew-resize hover:bg-accent/20"
       >
         <span className="opacity-60">{edge === "in" ? "IN" : "OUT"}</span>
         <span className="leading-none">{option.glyph}</span>
@@ -1426,6 +1468,89 @@ export function StudioEditor({
   /** ElevenLabs SFX generation for the selected shot's SFX tag. */
   const [sfxGenerating, setSfxGenerating] = useState(false);
   const [sfxGenError, setSfxGenError] = useState<string | null>(null);
+  /** Clipboard for V1 transforms (Copy on one shot, Paste on another). */
+  const [transformClipboard, setTransformClipboard] = useState<NonNullable<ShotItem["transform"]> | null>(null);
+  const [mediaReport, setMediaReport] = useState<MediaHealthReport | null>(null);
+  const [mediaChecking, setMediaChecking] = useState(false);
+  const [mediaNotice, setMediaNotice] = useState<string | null>(null);
+  const [proxyMode, setProxyMode] = useState(false);
+  const [proxyPaths, setProxyPaths] = useState<Record<string, string>>({});
+  const [proxyBusy, setProxyBusy] = useState(false);
+  const [previewPerf, setPreviewPerf] = useState<{ avgMs: number; dropped: number } | null>(null);
+  const [bgmProbe, setBgmProbe] = useState<{
+    state: "idle" | "running" | "done" | "error";
+    meanDb?: number | null;
+    likelyBgm?: boolean;
+    note?: string;
+  }>({ state: "idle" });
+  const [jobPruneNotice, setJobPruneNotice] = useState<string | null>(null);
+  const [promptCopied, setPromptCopied] = useState(false);
+
+  const musicOverlapWarnings = useMemo(() => {
+    const activeCues = soundtrackIsActive
+      ? []
+      : (project.musicCues || []).filter(
+          (cue) => Boolean(cue.audioUrl) && cue.status !== "failed" && !cue.excludedFromRender
+        );
+    return findMusicOverlaps(
+      activeCues.map((cue) => ({ id: cue.id, startTime: cue.startTime, duration: cue.duration }))
+    );
+  }, [project.musicCues, soundtrackIsActive]);
+
+  /** Reusable SFX already imported into this project, one entry per file. */
+  const sfxLibrary = useMemo(() => {
+    const byPath = new Map<string, SfxClip>();
+    for (const clip of project.sfxClips || []) {
+      if (!clip.mediaUrl || byPath.has(clip.mediaUrl)) continue;
+      byPath.set(clip.mediaUrl, clip);
+    }
+    return [...byPath.values()];
+  }, [project.sfxClips]);
+
+  const audioMixSummary = useMemo(() => {
+    const frame = Math.round(currentTime * composition.fps);
+    const active = composition.audios.filter(
+      (clip) => clip.enabled && frame >= clip.startFrame && frame < clip.startFrame + clip.durationFrames
+    );
+    const byTrack = new Map<string, { gain: number; count: number }>();
+    for (const clip of active) {
+      const trackVolume = composition.tracks[clip.trackId]?.volume ?? 1;
+      const entry = byTrack.get(clip.trackId) || { gain: 0, count: 0 };
+      entry.gain += Math.max(0, clip.gain) * Math.max(0, trackVolume);
+      entry.count += 1;
+      byTrack.set(clip.trackId, entry);
+    }
+    const estimatedPeak = [...byTrack.values()].reduce((sum, entry) => sum + entry.gain, 0);
+    return {
+      activeCount: active.length,
+      tracks: [...byTrack.entries()].map(([id, entry]) => ({ id, ...entry })),
+      estimatedPeak,
+      clippingRisk: estimatedPeak > 1.05,
+    };
+  }, [composition, currentTime]);
+
+  // Proxy mode swaps only the preview sources; composition timing, transforms,
+  // audio and the master render still use the original files.
+  const renderContractCurrent = useMemo(
+    () =>
+      project.renderState?.contract
+        ? isRenderContractCurrent(project.renderState.contract, project)
+        : null,
+    [project.renderState?.contract, project]
+  );
+
+  const previewComposition = useMemo(() => {
+    if (!proxyMode) return composition;
+    return buildComposition({
+      ...project,
+      shots: project.shots.map((shot) =>
+        shot.videoUrl && proxyPaths[shot.videoUrl]
+          ? { ...shot, videoUrl: proxyPaths[shot.videoUrl] }
+          : shot
+      ),
+    });
+  }, [proxyMode, proxyPaths, project, composition]);
+
   const clipInspectorVisible =
     !selectedOverlayId && !selectedSfxId && !bgmSelected && !selectedNarrationShotId;
 
@@ -2421,7 +2546,7 @@ export function StudioEditor({
   // an empty panel.
   const inspectorTabHasContent: Record<typeof inspectorTab, boolean> = {
     clip: clipInspectorVisible,
-    transform: Boolean(selectedOverlay),
+    transform: Boolean(selectedOverlay || selectedShot),
     effects: Boolean(selectedOverlay && selectedOverlay.kind === "text"),
     audio: true,
     transition: clipInspectorVisible && Boolean(selectedShot),
@@ -2561,41 +2686,35 @@ export function StudioEditor({
     [project, selectedAccountId, pushHistory]
   );
 
-  // Generates one A2 sound effect from the shot's SFX tag and places it at the
-  // shot start, so the tag becomes a real clip instead of only a label.
-  const generateShotSfx = useCallback(
+  // ElevenLabs is used for narration/TTS only. A shot's SFX tag is a label; the
+  // sound file itself is imported from disk and placed at the shot start on A2.
+  const importShotSfx = useCallback(
     async (shot: ShotItem) => {
       const api = (window as any).api;
-      const prompt = (shot.sfx || "").trim();
-      if (!api?.studioGenerateSfx) {
-        setSfxGenError("API SFX belum tersedia. Jalankan ulang aplikasi.");
-        return;
-      }
-      if (!prompt) {
-        setSfxGenError("Isi SFX Tag terlebih dahulu.");
+      if (!api?.studioImportMedia) {
+        setSfxGenError("Fitur impor media tidak tersedia. Jalankan ulang aplikasi.");
         return;
       }
       setSfxGenerating(true);
       setSfxGenError(null);
       try {
-        const res = await api.studioGenerateSfx({
-          projectId: project.id,
-          shotId: shot.id,
-          prompt,
-          durationSeconds: Math.max(0.5, Math.min(30, num(shot.durationSeconds, 3))),
-        });
-        if (!res?.success || !res.audioUrl) {
-          throw new Error(res?.error || "Gagal membuat SFX.");
+        const res = await api.studioImportMedia("audio");
+        if (!res) throw new Error("Fitur impor media tidak tersedia.");
+        if (res.canceled) return;
+        const asset = res.asset;
+        if (!asset?.filePath || asset.isValid === false) {
+          throw new Error("Berkas audio tidak valid: " + (asset?.validationError || "file tidak dapat dibaca."));
         }
         const shotStart = clipRanges.find((range) => range.shot.id === shot.id)?.start ?? 0;
-        const length = Math.max(0.3, num(res.durationSeconds, num(shot.durationSeconds, 3)));
+        const sourceDuration = Math.max(0.3, num(asset.duration, num(shot.durationSeconds, 3)));
+        const length = Math.min(sourceDuration, Math.max(0.3, num(shot.durationSeconds, 3)));
         const clip: SfxClip = {
           id: `sfx_${Date.now()}`,
-          title: prompt.slice(0, 40),
-          mediaUrl: res.audioUrl,
+          title: (shot.sfx || asset.filename || "SFX").slice(0, 40),
+          mediaUrl: asset.filePath,
           startTime: Number(shotStart.toFixed(2)),
           duration: length,
-          sourceDuration: length,
+          sourceDuration,
           trimStart: 0,
           gain: 0.8,
           fadeIn: 0.05,
@@ -2731,8 +2850,195 @@ export function StudioEditor({
     .filter((track) => track.type === "audio")
     .map((track) => ({ id: track.id, name: track.name }));
 
-  const updateOverlay = (id: string, patch: Partial<OverlayClip>) => {
-    pushHistory({ ...project, overlays: overlays.map((o) => (o.id === id ? { ...o, ...patch } : o)) });
+  const checkMediaHealth = useCallback(async () => {
+    const api = (window as any).api;
+    const refs = collectProjectMedia(project);
+    if (!api?.studioCheckMedia || refs.length === 0) {
+      setMediaReport(summarizeMediaHealth(refs, {}));
+      return;
+    }
+    setMediaChecking(true);
+    setMediaNotice(null);
+    try {
+      const stats = await api.studioCheckMedia(refs.map((ref) => ref.path));
+      const report = summarizeMediaHealth(refs, stats || {});
+      setMediaReport(report);
+      setMediaNotice(
+        report.missing.length === 0
+          ? `Semua ${report.total} berkas media ditemukan.`
+          : `${report.missing.length} dari ${report.total} berkas media hilang.`
+      );
+    } catch (err: any) {
+      setMediaNotice(`Gagal memeriksa media: ${err?.message || err}`);
+    } finally {
+      setMediaChecking(false);
+    }
+  }, [project]);
+
+  const relinkMedia = useCallback(
+    async (entry: MediaHealthReport["missing"][number]) => {
+      const api = (window as any).api;
+      if (!api?.studioImportMedia) return;
+      const kind: "video" | "audio" | "image" =
+        entry.entity === "shot" || entry.entity === "overlay"
+          ? /\\.(png|jpe?g|webp)$/i.test(entry.path)
+            ? "image"
+            : "video"
+          : entry.entity === "reference"
+          ? "image"
+          : "audio";
+      try {
+        const res = await api.studioImportMedia(kind, entry.path);
+        const replacement = res?.asset?.filePath;
+        if (res?.canceled || !replacement) return;
+        let next: StudioProject = project;
+        if (entry.entity === "shot") {
+          next = {
+            ...project,
+            shots: project.shots.map((shot) =>
+              shot.id === entry.entityId ? { ...shot, videoUrl: replacement } : shot
+            ),
+          };
+        } else if (entry.entity === "narration") {
+          next = {
+            ...project,
+            shots: project.shots.map((shot) =>
+              shot.id === entry.entityId ? { ...shot, ttsAudioPath: replacement } : shot
+            ),
+          };
+        } else if (entry.entity === "reference") {
+          next = {
+            ...project,
+            shots: project.shots.map((shot) =>
+              shot.id === entry.entityId ? { ...shot, referenceImage: replacement } : shot
+            ),
+          };
+        } else if (entry.entity === "soundtrack") {
+          next = { ...project, soundtrack: { ...project.soundtrack, audioUrl: replacement } };
+        } else if (entry.entity === "cue") {
+          next = {
+            ...project,
+            musicCues: (project.musicCues || []).map((cue) =>
+              cue.id === entry.entityId ? { ...cue, audioUrl: replacement } : cue
+            ),
+          };
+        } else if (entry.entity === "sfx") {
+          next = {
+            ...project,
+            sfxClips: (project.sfxClips || []).map((clip) =>
+              clip.id === entry.entityId ? { ...clip, mediaUrl: replacement } : clip
+            ),
+          };
+        } else if (entry.entity === "overlay") {
+          next = {
+            ...project,
+            overlays: (project.overlays || []).map((overlay) =>
+              overlay.id === entry.entityId ? { ...overlay, mediaUrl: replacement } : overlay
+            ),
+          };
+        }
+        pushHistory(next);
+        setMediaNotice(`Relink berhasil: ${replacement.split(/[\\/]/).pop()}`);
+        setMediaReport(null);
+      } catch (err: any) {
+        setMediaNotice(`Relink gagal: ${err?.message || err}`);
+      }
+    },
+    [project, pushHistory]
+  );
+
+  // Preview proxies are generated on demand and cached by path+size+mtime.
+  useEffect(() => {
+    if (!proxyMode) return;
+    const api = (window as any).api;
+    if (!api?.studioBuildProxy) return;
+    let cancelled = false;
+    const paths = [...new Set(project.shots.map((shot) => shot.videoUrl).filter(Boolean) as string[])];
+    if (paths.length === 0) return;
+    setProxyBusy(true);
+    void Promise.all(
+      paths.map(async (source) => {
+        try {
+          const result = await api.studioBuildProxy(source);
+          return [source, result?.success ? result.path : ""] as const;
+        } catch {
+          return [source, ""] as const;
+        }
+      })
+    ).then((results) => {
+      if (cancelled) return;
+      const patch: Record<string, string> = {};
+      for (const [source, proxy] of results) if (proxy) patch[source] = proxy;
+      if (Object.keys(patch).length > 0) setProxyPaths((prev) => ({ ...prev, ...patch }));
+      setProxyBusy(false);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [proxyMode, project.shots]);
+
+  // Preview performance evidence: average callback interval and dropped frames.
+  useEffect(() => {
+    if (!isPlaying) return;
+    const timer = setInterval(() => {
+      const perf = (window as any).__studioPreviewPerf;
+      if (perf) setPreviewPerf({ avgMs: Number(perf.avgMs) || 0, dropped: Number(perf.dropped) || 0 });
+    }, 500);
+    return () => clearInterval(timer);
+  }, [isPlaying]);
+
+  const pruneOldJobs = useCallback(async () => {
+    const api = (window as any).api;
+    if (!api?.studioPruneJobs) return;
+    try {
+      const result = await api.studioPruneJobs(7);
+      setJobPruneNotice(
+        result?.deleted > 0
+          ? `${result.deleted} job lama dibersihkan; ${result.keptActive} job aktif dipertahankan.`
+          : `Tidak ada job terminal lebih dari 7 hari. ${result?.keptActive ?? 0} job aktif.`
+      );
+    } catch (err: any) {
+      setJobPruneNotice(`Gagal membersihkan job: ${err?.message || err}`);
+    }
+  }, []);
+
+  useEffect(() => {
+    setBgmProbe({ state: "idle" });
+  }, [selectedShot?.id]);
+
+  const updateOverlay = (id: string, patch: Partial<OverlayClip>, coalesceKey?: string) => {
+    pushHistory(
+      { ...project, overlays: overlays.map((o) => (o.id === id ? { ...o, ...patch } : o)) },
+      coalesceKey ? `overlay:${id}:${coalesceKey}` : undefined
+    );
+  };
+  const updateShotTransform = (
+    shotId: string,
+    patch: Partial<NonNullable<ShotItem["transform"]>>,
+    coalesceKey?: string
+  ) => {
+    if (!requireV1Unlocked("Track V1 terkunci. Buka kunci track untuk mengubah transform.")) return;
+    pushHistory({
+
+      ...project,
+      shots: project.shots.map((shot) =>
+        shot.id === shotId
+          ? {
+              ...shot,
+              transform: {
+                x: 0,
+                y: 0,
+                scale: 1,
+                rotation: 0,
+                opacity: 1,
+                ...shot.transform,
+                ...patch,
+              },
+            }
+          : shot
+      ),
+      updatedAt: Date.now(),
+    }, coalesceKey ? `v1-transform:${shotId}:${coalesceKey}` : undefined);
   };
   const deleteOverlay = (id: string) => {
     const target = overlays.find((o) => o.id === id);
@@ -3845,25 +4151,25 @@ export function StudioEditor({
   };
 
   return (
-    <div className="flex-1 flex flex-col min-h-0 bg-[#0B0D11] text-text-primary select-none font-sans">
+    <div className="flex-1 flex flex-col min-h-0 bg-bg text-text-primary select-none font-sans">
       {/* Top Workspace Bar */}
-      <div className="h-12 border-b border-[#202530] bg-[#12151D] px-4 flex items-center justify-between shrink-0 z-20">
+      <div className="h-12 border-b border-border bg-surface px-4 flex items-center justify-between shrink-0 z-20">
         <div className="flex items-center gap-3 min-w-0">
           {onBackToCanvas && (
             <button
               onClick={onBackToCanvas}
-              className="px-2.5 py-1 rounded-lg bg-surface border border-border text-text-muted hover:text-[#D4AF37] text-xs flex items-center gap-1.5 transition-colors shrink-0"
+              className="px-2.5 py-1 rounded-lg bg-surface border border-border text-text-muted hover:text-accent text-xs flex items-center gap-1.5 transition-colors shrink-0"
             >
               <span>← Ke Canvas Node</span>
             </button>
           )}
-          <div className="h-4 w-[1px] bg-[#2A3040] shrink-0" />
+          <div className="h-4 w-[1px] bg-border shrink-0" />
           <div className="font-semibold text-sm flex items-center gap-2 min-w-0">
             <span className="text-text-muted shrink-0">Proyek:</span>
             <span className="text-text-primary font-bold truncate max-w-[260px]" title={project.title}>
               {project.title}
             </span>
-            <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-[#D4AF37]/10 border border-[#D4AF37]/30 text-[#D4AF37] shrink-0">
+            <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-accent/10 border border-accent/30 text-accent shrink-0">
               {project.aspectRatio}
             </span>
             <span
@@ -3886,7 +4192,7 @@ export function StudioEditor({
         {/* Global Action Toolbar */}
         <div className="flex items-center gap-2 shrink-0">
           <label
-            className="hidden md:flex items-center gap-1.5 h-8 px-2 rounded-lg bg-[#181C26] border border-[#2A3040] text-[11px] text-text-muted"
+            className="hidden md:flex items-center gap-1.5 h-8 px-2 rounded-lg bg-surface border border-border text-[11px] text-text-muted"
             title="Rasio video proyek"
           >
             <span className="shrink-0">Rasio</span>
@@ -3899,22 +4205,22 @@ export function StudioEditor({
                   updatedAt: Date.now(),
                 })
               }
-              className="bg-transparent text-[#D4AF37] font-mono text-[11px] focus:outline-none cursor-pointer"
+              className="bg-transparent text-accent font-mono text-[11px] focus:outline-none cursor-pointer"
             >
               {["9:16", "16:9", "1:1"].map((ratio) => (
-                <option key={ratio} value={ratio} className="bg-[#12151D]">
+                <option key={ratio} value={ratio} className="bg-surface">
                   {ratio}
                 </option>
               ))}
               {!["9:16", "16:9", "1:1"].includes(project.aspectRatio) && (
-                <option value={project.aspectRatio} className="bg-[#12151D]">
+                <option value={project.aspectRatio} className="bg-surface">
                   {project.aspectRatio}
                 </option>
               )}
             </select>
           </label>
 
-          <div className="flex items-center bg-[#181C26] rounded-lg border border-[#2A3040] p-0.5 text-xs">
+          <div className="flex items-center bg-surface rounded-lg border border-border p-0.5 text-xs">
             <button
               onClick={handleUndo}
               disabled={!canUndo(historyState)}
@@ -3935,7 +4241,7 @@ export function StudioEditor({
 
           <button
             onClick={() => setIsExportOpen(true)}
-            className="h-8 px-4 rounded-lg bg-[#D4AF37] text-slate-950 font-bold text-xs flex items-center gap-1.5 hover:brightness-110 shadow-[0_0_15px_rgba(212,175,55,0.3)] cursor-pointer transition-all"
+            className="h-8 px-4 rounded-lg bg-accent text-accent-ink font-bold text-xs flex items-center gap-1.5 hover:brightness-110 shadow-[0_0_15px_rgba(212,175,55,0.3)] cursor-pointer transition-all"
           >
             <Download size={14} />
             <span>Export Master Video</span>
@@ -3959,31 +4265,31 @@ export function StudioEditor({
             <div
               onMouseDown={startLibraryResize}
               onDoubleClick={() => setLibraryWidth(264)}
-              className="w-1 shrink-0 cursor-col-resize bg-[#202530] hover:bg-[#D4AF37]/60 transition-colors"
+              className="w-1 shrink-0 cursor-col-resize bg-border hover:bg-accent/60 transition-colors"
               title="Tarik untuk mengubah lebar Media Library • Double-click untuk reset"
             />
           </>
         ) : (
-          <div className="w-10 shrink-0 bg-[#12151D] border-r border-[#202530] flex flex-col items-center gap-1.5 py-2">
+          <div className="w-10 shrink-0 bg-surface border-r border-border flex flex-col items-center gap-1.5 py-2">
             <button
               onClick={() => setLibraryOpen(true)}
-              className="p-1.5 rounded-md text-text-muted hover:text-[#D4AF37] hover:bg-[#1B202A] transition-colors cursor-pointer"
+              className="p-1.5 rounded-md text-text-muted hover:text-accent hover:bg-surface transition-colors cursor-pointer"
               title="Tampilkan Media Library"
               aria-label="Tampilkan Media Library"
             >
               <PanelLeftOpen size={15} />
             </button>
-            <div className="w-5 h-[1px] bg-[#2A3040]" />
+            <div className="w-5 h-[1px] bg-border" />
             <button
               onClick={() => void handleAddManualShot()}
-              className="p-1.5 rounded-md text-text-muted hover:text-[#D4AF37] hover:bg-[#1B202A] transition-colors cursor-pointer"
+              className="p-1.5 rounded-md text-text-muted hover:text-accent hover:bg-surface transition-colors cursor-pointer"
               title="Impor media"
             >
               <Plus size={15} />
             </button>
             <button
               onClick={() => addTextOverlay()}
-              className="p-1.5 rounded-md text-text-muted hover:text-[#D4AF37] hover:bg-[#1B202A] transition-colors cursor-pointer"
+              className="p-1.5 rounded-md text-text-muted hover:text-accent hover:bg-surface transition-colors cursor-pointer"
               title="Tambah teks"
             >
               <Type size={15} />
@@ -3993,23 +4299,23 @@ export function StudioEditor({
 
         <div className="flex-1 flex flex-col min-h-0 min-w-0">
         {/* TOP SECTION: Monitor & Inspector */}
-        <div className="flex-1 flex min-h-0 border-b border-[#202530]">
+        <div className="flex-1 flex min-h-0 border-b border-border">
           {/* Video Preview Monitor — always fits the app window */}
           <div
             ref={previewPaneRef}
-            className="flex-1 min-w-0 min-h-0 bg-[#07090C] flex flex-col p-3 relative border-r border-[#202530]"
+            className="flex-1 min-w-0 min-h-0 bg-bg flex flex-col p-3 relative border-r border-border"
           >
             {/* Monitor Panel Header */}
-            <div className="shrink-0 flex items-center justify-between gap-2 pb-2 mb-2 border-b border-[#1B202A]">
+            <div className="shrink-0 flex items-center justify-between gap-2 pb-2 mb-2 border-b border-surface">
               <div className="flex items-center gap-2 min-w-0 text-[11px] text-text-muted">
-                <Film size={12} className="text-[#D4AF37] shrink-0" />
+                <Film size={12} className="text-accent shrink-0" />
                 <span className="font-semibold text-text-secondary shrink-0">Preview</span>
-                <span className="px-1.5 py-0.5 rounded bg-[#181C26] border border-[#252B38] font-mono text-[10px] shrink-0">
+                <span className="px-1.5 py-0.5 rounded bg-surface border border-border font-mono text-[10px] shrink-0">
                   Fit
                 </span>
                 <button
                   onClick={() => setShowPreviewGrid((value) => !value)}
-                  className={`p-1 rounded border transition-colors cursor-pointer ${showPreviewGrid ? "text-[#D4AF37] border-[#D4AF37]/60 bg-[#D4AF37]/10" : "text-text-muted border-[#252B38] hover:text-text-primary"}`}
+                  className={`p-1 rounded border transition-colors cursor-pointer ${showPreviewGrid ? "text-accent border-accent/60 bg-accent/10" : "text-text-muted border-border hover:text-text-primary"}`}
                   title="Tampilkan/sembunyikan grid rule-of-thirds"
                   aria-pressed={showPreviewGrid}
                 >
@@ -4017,7 +4323,7 @@ export function StudioEditor({
                 </button>
                 <button
                   onClick={() => setShowSafeArea((value) => !value)}
-                  className={`p-1 rounded border transition-colors cursor-pointer ${showSafeArea ? "text-[#D4AF37] border-[#D4AF37]/60 bg-[#D4AF37]/10" : "text-text-muted border-[#252B38] hover:text-text-primary"}`}
+                  className={`p-1 rounded border transition-colors cursor-pointer ${showSafeArea ? "text-accent border-accent/60 bg-accent/10" : "text-text-muted border-border hover:text-text-primary"}`}
                   title="Tampilkan/sembunyikan safe area"
                   aria-pressed={showSafeArea}
                 >
@@ -4025,7 +4331,7 @@ export function StudioEditor({
                 </button>
                 <button
                   onClick={togglePreviewFullscreen}
-                  className={`p-1 rounded border transition-colors cursor-pointer ${previewFullscreen ? "text-[#D4AF37] border-[#D4AF37]/60 bg-[#D4AF37]/10" : "text-text-muted border-[#252B38] hover:text-text-primary"}`}
+                  className={`p-1 rounded border transition-colors cursor-pointer ${previewFullscreen ? "text-accent border-accent/60 bg-accent/10" : "text-text-muted border-border hover:text-text-primary"}`}
                   title={previewFullscreen ? "Keluar fullscreen (Esc)" : "Fullscreen preview"}
                   aria-pressed={previewFullscreen}
                 >
@@ -4033,18 +4339,74 @@ export function StudioEditor({
                 </button>
                 <button
                   onClick={() => setSnapshotRequest((value) => value + 1)}
-                  className="p-1 rounded border border-[#252B38] text-text-muted hover:text-[#D4AF37] hover:border-[#D4AF37]/60 transition-colors cursor-pointer"
+                  className="p-1 rounded border border-border text-text-muted hover:text-accent hover:border-accent/60 transition-colors cursor-pointer"
                   title="Snapshot frame preview (salin ke clipboard)"
                 >
                   <Camera size={11} />
                 </button>
+                <button
+                  onClick={() => setProxyMode((value) => !value)}
+                  className={`px-1.5 py-0.5 rounded border text-[10px] transition-colors cursor-pointer ${
+                    proxyMode
+                      ? "bg-sky-500/15 border-sky-400/50 text-sky-300"
+                      : "border-border text-text-muted hover:text-text-primary"
+                  }`}
+                  title="Mode Proxy: preview memakai salinan 540p; render master tetap memakai berkas asli"
+                  aria-pressed={proxyMode}
+                >
+                  {proxyBusy ? "Proxy…" : "Proxy"}
+                </button>
+                {previewPerf && isPlaying && (
+                  <span
+                    className="px-1.5 py-0.5 rounded border border-border font-mono text-[10px] text-text-muted"
+                    title="Rata-rata interval frame preview dan jumlah frame >34ms"
+                  >
+                    {previewPerf.avgMs.toFixed(0)}ms • {previewPerf.dropped} drop
+                  </span>
+                )}
+                <button
+                  onClick={() => void checkMediaHealth()}
+                  disabled={mediaChecking}
+                  className={`px-1.5 py-0.5 rounded border text-[10px] transition-colors cursor-pointer disabled:opacity-50 ${
+                    mediaReport && mediaReport.missing.length > 0
+                      ? "bg-red-500/15 border-red-400/50 text-red-300"
+                      : "border-border text-text-muted hover:text-text-primary"
+                  }`}
+                  title={mediaNotice || "Periksa semua berkas media proyek"}
+                >
+                  {mediaChecking
+                    ? "Media…"
+                    : mediaReport
+                    ? `Media ${mediaReport.present.length}/${mediaReport.total}`
+                    : "Media"}
+                </button>
                 {project.renderState?.status === "outdated" && (
-                  <span className="px-1.5 py-0.5 rounded text-[10px] bg-amber-500/15 border border-amber-500/40 text-amber-300 shrink-0">
+                  <span
+                    className="px-1.5 py-0.5 rounded text-[10px] bg-amber-500/15 border border-amber-500/40 text-amber-300 shrink-0"
+                    title={
+                      renderContractCurrent === false
+                        ? "Kontrak render (revisi timeline / prompt / media) berubah sejak master dibuat"
+                        : "Timeline berubah sejak master dibuat"
+                    }
+                  >
                     Render outdated
                   </span>
                 )}
               </div>
               <div className="flex items-center gap-1.5 shrink-0 text-[10px] text-text-muted">
+                {project.renderState?.masterVideoPath && (
+                  <button
+                    onClick={() => setShowMasterPreview((value) => !value)}
+                    className={`px-2 py-0.5 rounded text-[10px] font-bold border transition-colors cursor-pointer ${
+                      showMasterPreview
+                        ? "bg-accent text-accent-ink border-accent"
+                        : "bg-surface text-accent border-accent/40 hover:bg-accent/10"
+                    }`}
+                    title="Beralih antara preview timeline live dan master video hasil render"
+                  >
+                    {showMasterPreview ? "Timeline Preview" : "Master Video"}
+                  </button>
+                )}
                 <span className="font-mono">{project.aspectRatio}</span>
                 <span className="text-text-muted/60">•</span>
                 <span>{project.renderState?.masterVideoPath ? "Master siap" : "Timeline Live"}</span>
@@ -4061,7 +4423,7 @@ export function StudioEditor({
               onMouseDown={startPreviewPan}
               onDoubleClick={resetPreviewView}
               title="Tarik untuk menggeser tampilan • Scroll untuk zoom • Double-click untuk reset"
-              className="relative bg-black rounded-xl overflow-hidden shadow-2xl border border-[#232732] flex items-center justify-center shrink-0 cursor-grab active:cursor-grabbing"
+              className="relative bg-black rounded-xl overflow-hidden shadow-2xl border border-border flex items-center justify-center shrink-0 cursor-grab active:cursor-grabbing"
               style={{
                 width: `min(100%, calc(100cqh * ${aspectValue(project.aspectRatio)}))`,
                 aspectRatio: String(aspectValue(project.aspectRatio)),
@@ -4080,7 +4442,7 @@ export function StudioEditor({
                 />
               ) : (
                 <PreviewCompositor
-                  composition={composition}
+                  composition={previewComposition}
                   currentTime={currentTime}
                   isPlaying={isPlaying}
                   muted={isMuted}
@@ -4099,7 +4461,10 @@ export function StudioEditor({
                     setSelectedNarrationShotId(null);
                     setSelectedShotIds([]);
                   }}
-                  onOverlayTransform={(id, patch) => updateOverlay(id, patch)}
+                  onOverlayTransform={(id, patch) => updateOverlay(id, patch, "canvas")}
+                  v1TransformEnabled={inspectorTab === "transform" && !selectedOverlayId}
+                  v1TransformShotId={selectedShot?.id || null}
+                  onV1Transform={(id, patch) => updateShotTransform(id, patch, "canvas")}
                   snapshotRequest={snapshotRequest}
                   onSnapshot={(dataUrl) => void handlePreviewSnapshot(dataUrl)}
                 />
@@ -4125,29 +4490,10 @@ export function StudioEditor({
               )}
 
               {/* Timecode Top-Right Badge */}
-              <div className="absolute top-3 right-3 px-2 py-1 rounded bg-black/80 backdrop-blur-sm text-[11px] font-mono text-[#D4AF37] border border-[#D4AF37]/30 shadow">
+              <div className="absolute top-3 right-3 px-2 py-1 rounded bg-black/80 backdrop-blur-sm text-[11px] font-mono text-accent border border-accent/30 shadow">
                 {formatTime(currentTime)} / {formatTime(duration)}
               </div>
 
-              {project.renderState?.masterVideoPath && (
-                <div className="absolute top-3 left-3 flex items-center gap-2 z-20">
-                  <button
-                    onClick={() => setShowMasterPreview((value) => !value)}
-                    className={`px-2 py-1 rounded text-[10px] font-bold border ${
-                      showMasterPreview
-                        ? "bg-[#D4AF37] text-slate-950 border-[#D4AF37]"
-                        : "bg-black/80 text-[#D4AF37] border-[#D4AF37]/40"
-                    }`}
-                  >
-                    {showMasterPreview ? "Timeline Preview" : "Master Video"}
-                  </button>
-                  {project.renderState.status === "outdated" && (
-                    <span className="px-2 py-1 rounded text-[10px] bg-amber-500/15 border border-amber-500/40 text-amber-300">
-                      Render outdated
-                    </span>
-                  )}
-                </div>
-              )}
             </div>
             </div>
 
@@ -4156,7 +4502,7 @@ export function StudioEditor({
               <div className="flex items-center gap-2">
                 <button
                   onClick={() => setIsPlaying(!isPlaying)}
-                  className="w-8 h-8 rounded-full bg-[#D4AF37] text-slate-950 flex items-center justify-center font-bold hover:brightness-110 shadow-[0_0_12px_rgba(212,175,55,0.4)] transition-all cursor-pointer"
+                  className="w-8 h-8 rounded-full bg-accent text-accent-ink flex items-center justify-center font-bold hover:brightness-110 shadow-[0_0_12px_rgba(212,175,55,0.4)] transition-all cursor-pointer"
                   title="Play / Pause (Space)"
                 >
                   {isPlaying ? <Pause size={14} className="fill-current" /> : <Play size={14} className="fill-current ml-0.5" />}
@@ -4199,7 +4545,7 @@ export function StudioEditor({
                 </button>
                 <button
                   onClick={resetPreviewView}
-                  className="px-2 h-7 rounded-lg bg-surface border border-border text-[10px] font-mono text-text-primary hover:text-[#D4AF37] cursor-pointer"
+                  className="px-2 h-7 rounded-lg bg-surface border border-border text-[10px] font-mono text-text-primary hover:text-accent cursor-pointer"
                   title="Reset zoom & posisi preview (double-click preview)"
                 >
                   {Math.round(previewView.scale * 100)}%
@@ -4232,7 +4578,7 @@ export function StudioEditor({
                     setVolume(Number(e.target.value));
                     setIsMuted(false);
                   }}
-                  className="w-20 accent-[#D4AF37] cursor-pointer"
+                  className="w-20 accent-accent cursor-pointer"
                 />
               </div>
             </div>
@@ -4242,17 +4588,17 @@ export function StudioEditor({
           {inspectorOpen ? (
           <div
             ref={inspectorScrollRef}
-            className="w-[340px] shrink-0 bg-[#12151D] p-3 flex flex-col justify-between overflow-y-auto"
+            className="w-[340px] shrink-0 bg-surface p-3 flex flex-col justify-between overflow-y-auto"
           >
             <div className="space-y-4">
-              <div className="border-b border-[#202530] pb-2.5">
+              <div className="border-b border-border pb-2.5">
                 <div className="flex items-center justify-between gap-2 mb-1.5">
                   <span className="text-[10px] uppercase tracking-widest text-text-muted font-semibold flex items-center gap-1.5">
-                    <Sliders size={12} className="text-[#D4AF37]" /> Inspector
+                    <Sliders size={12} className="text-accent" /> Inspector
                   </span>
                   <button
                     onClick={() => setInspectorOpen(false)}
-                    className="p-1 rounded text-text-muted hover:text-[#D4AF37] hover:bg-[#1B202A] transition-colors cursor-pointer"
+                    className="p-1 rounded text-text-muted hover:text-accent hover:bg-surface transition-colors cursor-pointer"
                     title="Sembunyikan Inspector"
                     aria-label="Sembunyikan Inspector"
                   >
@@ -4267,8 +4613,8 @@ export function StudioEditor({
                       aria-selected={inspectorTab === tab.id}
                       className={`px-2 py-1 rounded-md text-[11px] whitespace-nowrap border transition-colors cursor-pointer ${
                         inspectorTab === tab.id
-                          ? "bg-[#D4AF37]/15 text-[#D4AF37] border-[#D4AF37]/45"
-                          : "text-text-muted border-transparent hover:text-text-primary hover:bg-[#1B202A]"
+                          ? "bg-accent/15 text-accent border-accent/45"
+                          : "text-text-muted border-transparent hover:text-text-primary hover:bg-surface"
                       }`}
                     >
                       {tab.label}
@@ -4276,13 +4622,13 @@ export function StudioEditor({
                   ))}
                 </div>
                 {!inspectorTabHasContent[inspectorTab] && (
-                  <div className="mt-2 p-2.5 rounded-lg bg-[#181C26] border border-[#252B38] text-[11px] text-text-muted">
+                  <div className="mt-2 p-2.5 rounded-lg bg-surface border border-border text-[11px] text-text-muted">
                     Tidak ada kontrol "{inspectorTabLabel}" untuk selection ini.
                   </div>
                 )}
                 <div className="flex items-center justify-between mt-1.5">
                 <div className="font-semibold text-xs tracking-wider text-text-muted flex items-center gap-2">
-                  <Sliders size={14} className="text-[#D4AF37]" />
+                  <Sliders size={14} className="text-accent" />
                   <span>
                     {selectedNarrationShot
                       ? "VOICE INSPECTOR"
@@ -4297,7 +4643,7 @@ export function StudioEditor({
                       : "CLIP INSPECTOR"}
                   </span>
                 </div>
-                                  <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-surface border border-border text-[#D4AF37]">
+                                  <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-surface border border-border text-accent">
                   {selectedNarrationShot
                     ? "Voice A1"
                     : bgmSelected
@@ -4317,7 +4663,7 @@ export function StudioEditor({
                 <>
               {/* Shot Details Box */}
               <div
-                className={`p-3 bg-[#181C26] rounded-xl border border-[#252B38] space-y-2.5 text-xs ${
+                className={`p-3 bg-surface rounded-xl border border-border space-y-2.5 text-xs ${
                   inspectorTab === "clip" || inspectorTab === "transition" ? "" : "hidden"
                 }`}
               >
@@ -4345,7 +4691,7 @@ export function StudioEditor({
                         );
                         pushHistory({ ...project, shots: updated });
                       }}
-                      className="w-20 px-2 py-1 rounded bg-[#0E1015] border border-[#2A3040] text-xs font-mono text-[#D4AF37] disabled:opacity-40 disabled:cursor-not-allowed"
+                      className="w-20 px-2 py-1 rounded bg-bg border border-border text-xs font-mono text-accent disabled:opacity-40 disabled:cursor-not-allowed"
                     />
                     <span className="text-text-muted text-xs">detik</span>
                     {v1Locked && (
@@ -4377,7 +4723,7 @@ export function StudioEditor({
                             selectedShot &&
                             applyTransitionToShot(selectedShot.id, edge, e.target.value as ClipTransitionType)
                           }
-                          className="w-full h-7 px-2 rounded bg-[#0E1015] border border-[#2A3040] text-[11px] text-[#D4AF37] disabled:opacity-40"
+                          className="w-full h-7 px-2 rounded bg-bg border border-border text-[11px] text-accent disabled:opacity-40"
                         >
                           {TRANSITION_OPTIONS.map((option) => (
                             <option key={option.type} value={option.type}>
@@ -4399,7 +4745,7 @@ export function StudioEditor({
                             selectedShot &&
                             applyTransitionToShot(selectedShot.id, edge, current.type, Number(e.target.value))
                           }
-                          className="w-full h-7 px-2 rounded bg-[#0E1015] border border-[#2A3040] font-mono text-[11px] text-[#D4AF37] disabled:opacity-40"
+                          className="w-full h-7 px-2 rounded bg-bg border border-border font-mono text-[11px] text-accent disabled:opacity-40"
                         />
                       </div>
                     </div>
@@ -4408,7 +4754,7 @@ export function StudioEditor({
                 </div>
 
                 {/* Media Replacement & File Status */}
-                <div className={`pt-2 border-t border-[#252B38] flex items-center justify-between gap-2 ${inspectorTabClass("clip")}`}>
+                <div className={`pt-2 border-t border-border flex items-center justify-between gap-2 ${inspectorTabClass("clip")}`}>
                   <div className="flex flex-col min-w-0">
                     <span className="text-[10px] text-text-muted">Berkas Media:</span>
                     <span
@@ -4421,12 +4767,50 @@ export function StudioEditor({
                   <button
                     onClick={() => selectedShot?.id && handleReplaceFootage(selectedShot.id)}
                     disabled={v1Locked}
-                    className="px-2.5 py-1 rounded bg-[#D4AF37]/15 hover:bg-[#D4AF37]/25 text-[#D4AF37] border border-[#D4AF37]/40 text-xs font-semibold flex items-center gap-1 transition-all disabled:opacity-40 shrink-0"
+                    className="px-2.5 py-1 rounded bg-accent/15 hover:bg-accent/25 text-accent border border-accent/40 text-xs font-semibold flex items-center gap-1 transition-all disabled:opacity-40 shrink-0"
                     title="Pilih berkas video baru untuk menggantikan footage shot ini"
                   >
                     <RefreshCw size={12} />
                     <span>Ganti Media</span>
                   </button>
+                </div>
+
+                {/* Media health: every project file, not just this shot, so a
+                    missing BGM/SFX is visible before a render fails. */}
+                <div className={`pt-2 border-t border-border space-y-1.5 ${inspectorTabClass("clip")}`}>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[10px] uppercase tracking-wider text-text-muted">Kesehatan Media</span>
+                    <button
+                      onClick={() => void checkMediaHealth()}
+                      disabled={mediaChecking}
+                      className="text-[10px] text-accent hover:underline disabled:opacity-40"
+                    >
+                      {mediaChecking ? "Memeriksa..." : "Periksa"}
+                    </button>
+                  </div>
+                  {mediaNotice && <div className="text-[10px] text-text-muted leading-relaxed">{mediaNotice}</div>}
+                  {mediaReport && mediaReport.missing.length > 0 && (
+                    <div className="space-y-1 max-h-32 overflow-y-auto">
+                      {mediaReport.missing.map((entry) => (
+                        <div key={entry.id} className="flex items-center gap-1.5 text-[10px]">
+                          <span className="flex-1 truncate text-red-300" title={entry.path}>
+                            {entry.label}
+                          </span>
+                          <button
+                            onClick={() => void relinkMedia(entry)}
+                            className="shrink-0 px-1.5 py-0.5 rounded border border-accent/40 text-accent hover:bg-accent/10"
+                          >
+                            Relink
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  {mediaReport && mediaReport.missing.length === 0 && (
+                    <div className="text-[10px] text-emerald-300">
+                      {mediaReport.present.length} berkas ditemukan.
+                    </div>
+                  )}
                 </div>
               </div>
                 </>
@@ -4445,7 +4829,7 @@ export function StudioEditor({
                 const trimStart = num(shot.narrationTrimStart, num(shot.ttsTrimStart, 0));
                 const durationValue = num(shot.narrationDuration, num(shot.ttsDuration, num(shot.durationSeconds, 1)));
                 return (
-                  <div className="p-3 bg-[#181C26] rounded-xl border border-emerald-500/30 space-y-2.5 text-xs">
+                  <div className="p-3 bg-surface rounded-xl border border-emerald-500/30 space-y-2.5 text-xs">
                     <div className="flex items-center justify-between gap-2">
                       <span className="font-semibold text-emerald-300 truncate">
                         Voice A1 • Shot #{shot.shotNumber}
@@ -4468,7 +4852,7 @@ export function StudioEditor({
                         onChange={(e) => {
                           if (e.target.value !== "a1") handleUngroupVoiceover(shot.id, e.target.value);
                         }}
-                        className="w-full h-7 px-1.5 rounded bg-[#0E1015] border border-[#2A3040] text-[11px] text-emerald-300"
+                        className="w-full h-7 px-1.5 rounded bg-bg border border-border text-[11px] text-emerald-300"
                         title="Pilih lane lain untuk memindahkan narasi menjadi klip voice bebas di lane itu"
                       >
                         <option value="a1">A1 • Voiceover (default)</option>
@@ -4487,7 +4871,7 @@ export function StudioEditor({
                       value={shot.narration || ""}
                       onChange={(e) => patchShot({ narration: e.target.value })}
                       rows={3}
-                      className="w-full px-2 py-1.5 rounded bg-[#0E1015] border border-[#2A3040] text-text-primary text-xs resize-y"
+                      className="w-full px-2 py-1.5 rounded bg-bg border border-border text-text-primary text-xs resize-y"
                       placeholder="Teks voiceover…"
                     />
 
@@ -4519,7 +4903,7 @@ export function StudioEditor({
                           step={0.1}
                           value={num(shot.narrationStartOffset, 0)}
                           onChange={(e) => patchShot({ narrationStartOffset: Number(e.target.value) })}
-                          className="w-full h-7 px-2 rounded bg-[#0E1015] border border-[#2A3040] font-mono text-[11px] text-emerald-300"
+                          className="w-full h-7 px-2 rounded bg-bg border border-border font-mono text-[11px] text-emerald-300"
                         />
                       </div>
                       <div>
@@ -4530,7 +4914,7 @@ export function StudioEditor({
                           min={0.3}
                           value={durationValue}
                           onChange={(e) => patchShot({ narrationDuration: Math.max(0.3, Number(e.target.value)) })}
-                          className="w-full h-7 px-2 rounded bg-[#0E1015] border border-[#2A3040] font-mono text-[11px] text-emerald-300"
+                          className="w-full h-7 px-2 rounded bg-bg border border-border font-mono text-[11px] text-emerald-300"
                         />
                       </div>
                       <div>
@@ -4546,7 +4930,7 @@ export function StudioEditor({
                               narrationTrimStart: Math.max(0, Math.min(sourceDuration - 0.3, Number(e.target.value))),
                             })
                           }
-                          className="w-full h-7 px-2 rounded bg-[#0E1015] border border-[#2A3040] font-mono text-[11px] text-emerald-300"
+                          className="w-full h-7 px-2 rounded bg-bg border border-border font-mono text-[11px] text-emerald-300"
                         />
                       </div>
                     </div>
@@ -4560,7 +4944,7 @@ export function StudioEditor({
                           min={0}
                           value={num(shot.narrationFadeIn, num(project.voiceover?.fadeIn, 0))}
                           onChange={(e) => patchShot({ narrationFadeIn: Math.max(0, Number(e.target.value)) })}
-                          className="w-full h-7 px-2 rounded bg-[#0E1015] border border-[#2A3040] font-mono text-[11px] text-emerald-300"
+                          className="w-full h-7 px-2 rounded bg-bg border border-border font-mono text-[11px] text-emerald-300"
                         />
                       </div>
                       <div>
@@ -4571,7 +4955,7 @@ export function StudioEditor({
                           min={0}
                           value={num(shot.narrationFadeOut, num(project.voiceover?.fadeOut, 0))}
                           onChange={(e) => patchShot({ narrationFadeOut: Math.max(0, Number(e.target.value)) })}
-                          className="w-full h-7 px-2 rounded bg-[#0E1015] border border-[#2A3040] font-mono text-[11px] text-emerald-300"
+                          className="w-full h-7 px-2 rounded bg-bg border border-border font-mono text-[11px] text-emerald-300"
                         />
                       </div>
                     </div>
@@ -4597,7 +4981,7 @@ export function StudioEditor({
 
               {/* A3 BGM inspector */}
               {bgmSelected && inspectorTab === "audio" && soundtrackIsActive && project.soundtrack?.audioUrl && (
-                <div className="p-3 bg-[#181C26] rounded-xl border border-purple-500/30 space-y-2.5 text-xs">
+                <div className="p-3 bg-surface rounded-xl border border-purple-500/30 space-y-2.5 text-xs">
                   <div className="flex items-center justify-between">
                     <span className="font-semibold text-purple-300 truncate">
                       BGM • {project.soundtrack.genreOrMood || "Musik"}
@@ -4632,7 +5016,7 @@ export function StudioEditor({
                           },
                         })
                       }
-                      className="w-full h-7 px-1.5 rounded bg-[#0E1015] border border-[#2A3040] text-[11px] text-purple-300"
+                      className="w-full h-7 px-1.5 rounded bg-bg border border-border text-[11px] text-purple-300"
                     >
                       {audioLaneOptions.map((lane) => (
                         <option key={lane.id} value={lane.id}>
@@ -4667,7 +5051,7 @@ export function StudioEditor({
                             soundtrack: { ...project.soundtrack, startTime: Math.max(0, Number(e.target.value)) },
                           })
                         }
-                        className="w-full h-7 px-2 rounded bg-[#0E1015] border border-[#2A3040] font-mono text-[11px] text-purple-300"
+                        className="w-full h-7 px-2 rounded bg-bg border border-border font-mono text-[11px] text-purple-300"
                       />
                     </div>
                     <div>
@@ -4683,7 +5067,7 @@ export function StudioEditor({
                             soundtrack: { ...project.soundtrack, duration: Math.max(0.3, Number(e.target.value)) },
                           })
                         }
-                        className="w-full h-7 px-2 rounded bg-[#0E1015] border border-[#2A3040] font-mono text-[11px] text-purple-300"
+                        className="w-full h-7 px-2 rounded bg-bg border border-border font-mono text-[11px] text-purple-300"
                       />
                     </div>
                     <div>
@@ -4699,7 +5083,7 @@ export function StudioEditor({
                             soundtrack: { ...project.soundtrack, trimStart: Math.max(0, Number(e.target.value)) },
                           })
                         }
-                        className="w-full h-7 px-2 rounded bg-[#0E1015] border border-[#2A3040] font-mono text-[11px] text-purple-300"
+                        className="w-full h-7 px-2 rounded bg-bg border border-border font-mono text-[11px] text-purple-300"
                       />
                     </div>
                   </div>
@@ -4717,7 +5101,7 @@ export function StudioEditor({
                             soundtrack: { ...project.soundtrack, fadeIn: Math.max(0, Number(e.target.value)) },
                           })
                         }
-                        className="w-full h-7 px-2 rounded bg-[#0E1015] border border-[#2A3040] font-mono text-[11px] text-purple-300"
+                        className="w-full h-7 px-2 rounded bg-bg border border-border font-mono text-[11px] text-purple-300"
                       />
                     </div>
                     <div>
@@ -4733,12 +5117,12 @@ export function StudioEditor({
                             soundtrack: { ...project.soundtrack, fadeOut: Math.max(0, Number(e.target.value)) },
                           })
                         }
-                        className="w-full h-7 px-2 rounded bg-[#0E1015] border border-[#2A3040] font-mono text-[11px] text-purple-300"
+                        className="w-full h-7 px-2 rounded bg-bg border border-border font-mono text-[11px] text-purple-300"
                       />
                     </div>
                   </div>
                     <div className="grid grid-cols-2 gap-2">
-                      <label className="flex items-center gap-1.5 h-7 px-2 rounded bg-[#0E1015] border border-[#2A3040] text-[11px] text-purple-300 cursor-pointer">
+                      <label className="flex items-center gap-1.5 h-7 px-2 rounded bg-bg border border-border text-[11px] text-purple-300 cursor-pointer">
                         <input
                           type="checkbox"
                           checked={project.soundtrack.duck !== false}
@@ -4776,7 +5160,7 @@ export function StudioEditor({
                   >
                     Reset Penempatan BGM
                   </button>
-                  <div className="pt-2 border-t border-[#2A3040] space-y-2">
+                  <div className="pt-2 border-t border-border space-y-2">
                     <div>
                       <div className="text-[11px] text-text-muted mb-1">Prompt Musik</div>
                       <input
@@ -4788,13 +5172,13 @@ export function StudioEditor({
                           })
                         }
                         placeholder="mis. cinematic tension, slow strings"
-                        className="w-full h-7 px-2 rounded bg-[#0E1015] border border-[#2A3040] text-[11px] text-purple-300"
+                        className="w-full h-7 px-2 rounded bg-bg border border-border text-[11px] text-purple-300"
                       />
                     </div>
                     <button
                       onClick={() => regenerateBgmTrack("soundtrack")}
                       disabled={bgmRegenerating}
-                      className="w-full h-8 px-3 rounded-lg bg-surface border border-[#D4AF37]/40 text-[#D4AF37] font-semibold text-xs flex items-center justify-center gap-2 hover:bg-[#D4AF37]/10 transition-colors disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+                      className="w-full h-8 px-3 rounded-lg bg-surface border border-accent/40 text-accent font-semibold text-xs flex items-center justify-center gap-2 hover:bg-accent/10 transition-colors disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
                       title="Buat ulang audio BGM lewat Google Flow Music"
                     >
                       <RefreshCw size={12} className={bgmRegenerating ? "animate-spin" : ""} />
@@ -4830,7 +5214,7 @@ export function StudioEditor({
                   setBgmSelected(false);
                 };
                 return (
-                  <div className="p-3 bg-[#181C26] rounded-xl border border-purple-500/30 space-y-2.5 text-xs">
+                  <div className="p-3 bg-surface rounded-xl border border-purple-500/30 space-y-2.5 text-xs">
                     <div className="flex items-center justify-between gap-2">
                       <span className="font-semibold text-purple-300 truncate">Musik • {cue.mood}</span>
                       <button onClick={deleteCue} className="text-danger text-[11px] hover:underline">
@@ -4844,7 +5228,7 @@ export function StudioEditor({
                         onChange={(e) =>
                           patchCue({ trackId: e.target.value === "a3" ? undefined : e.target.value })
                         }
-                        className="w-full h-7 px-1.5 rounded bg-[#0E1015] border border-[#2A3040] text-[11px] text-purple-300"
+                        className="w-full h-7 px-1.5 rounded bg-bg border border-border text-[11px] text-purple-300"
                       >
                         {audioLaneOptions.map((lane) => (
                           <option key={lane.id} value={lane.id}>
@@ -4862,7 +5246,7 @@ export function StudioEditor({
                           min={0}
                           value={num(cue.startTime, 0)}
                           onChange={(e) => patchCue({ startTime: Math.max(0, Number(e.target.value)) })}
-                          className="w-full h-7 px-2 rounded bg-[#0E1015] border border-[#2A3040] font-mono text-[11px] text-purple-300"
+                          className="w-full h-7 px-2 rounded bg-bg border border-border font-mono text-[11px] text-purple-300"
                         />
                       </div>
                       <div>
@@ -4873,7 +5257,7 @@ export function StudioEditor({
                           min={0.3}
                           value={num(cue.duration, duration)}
                           onChange={(e) => patchCue({ duration: Math.max(0.3, Number(e.target.value)) })}
-                          className="w-full h-7 px-2 rounded bg-[#0E1015] border border-[#2A3040] font-mono text-[11px] text-purple-300"
+                          className="w-full h-7 px-2 rounded bg-bg border border-border font-mono text-[11px] text-purple-300"
                         />
                       </div>
                     </div>
@@ -4886,7 +5270,7 @@ export function StudioEditor({
                           min={0}
                           value={num(cue.trimStart, 0)}
                           onChange={(e) => patchCue({ trimStart: Math.max(0, Number(e.target.value)) })}
-                          className="w-full h-7 px-2 rounded bg-[#0E1015] border border-[#2A3040] font-mono text-[11px] text-purple-300"
+                          className="w-full h-7 px-2 rounded bg-bg border border-border font-mono text-[11px] text-purple-300"
                         />
                       </div>
                       <div>
@@ -4897,7 +5281,7 @@ export function StudioEditor({
                           min={0}
                           value={num(cue.fadeIn, 0)}
                           onChange={(e) => patchCue({ fadeIn: Math.max(0, Number(e.target.value)) })}
-                          className="w-full h-7 px-2 rounded bg-[#0E1015] border border-[#2A3040] font-mono text-[11px] text-purple-300"
+                          className="w-full h-7 px-2 rounded bg-bg border border-border font-mono text-[11px] text-purple-300"
                         />
                       </div>
                       <div>
@@ -4908,7 +5292,7 @@ export function StudioEditor({
                           min={0}
                           value={num(cue.fadeOut, 0)}
                           onChange={(e) => patchCue({ fadeOut: Math.max(0, Number(e.target.value)) })}
-                          className="w-full h-7 px-2 rounded bg-[#0E1015] border border-[#2A3040] font-mono text-[11px] text-purple-300"
+                          className="w-full h-7 px-2 rounded bg-bg border border-border font-mono text-[11px] text-purple-300"
                         />
                       </div>
                     </div>
@@ -4925,7 +5309,7 @@ export function StudioEditor({
                       className="w-full accent-purple-400 cursor-pointer"
                     />
                     <div className="grid grid-cols-2 gap-2">
-                      <label className="flex items-center gap-1.5 h-7 px-2 rounded bg-[#0E1015] border border-[#2A3040] text-[11px] text-purple-300 cursor-pointer">
+                      <label className="flex items-center gap-1.5 h-7 px-2 rounded bg-bg border border-border text-[11px] text-purple-300 cursor-pointer">
                         <input
                           type="checkbox"
                           checked={cue.duck !== false}
@@ -4949,20 +5333,20 @@ export function StudioEditor({
                     >
                       Split di Playhead
                     </button>
-                    <div className="pt-2 border-t border-[#2A3040] space-y-2">
+                    <div className="pt-2 border-t border-border space-y-2">
                       <div>
                         <div className="text-[11px] text-text-muted mb-1">Mood / Genre</div>
                         <input
                           value={cue.mood || ""}
                           onChange={(e) => patchCue({ mood: e.target.value })}
                           placeholder="mis. tense, epic, calm"
-                          className="w-full h-7 px-2 rounded bg-[#0E1015] border border-[#2A3040] text-[11px] text-purple-300"
+                          className="w-full h-7 px-2 rounded bg-bg border border-border text-[11px] text-purple-300"
                         />
                       </div>
                       <button
                         onClick={() => regenerateBgmTrack(cue.id, cue.mood)}
                         disabled={bgmRegenerating}
-                        className="w-full h-8 px-3 rounded-lg bg-surface border border-[#D4AF37]/40 text-[#D4AF37] font-semibold text-xs flex items-center justify-center gap-2 hover:bg-[#D4AF37]/10 transition-colors disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+                        className="w-full h-8 px-3 rounded-lg bg-surface border border-accent/40 text-accent font-semibold text-xs flex items-center justify-center gap-2 hover:bg-accent/10 transition-colors disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
                         title="Buat ulang audio BGM cue ini lewat Google Flow Music"
                       >
                         <RefreshCw size={12} className={bgmRegenerating ? "animate-spin" : ""} />
@@ -4981,7 +5365,7 @@ export function StudioEditor({
 
               {/* V2 overlay inspector */}
               {selectedOverlay && (inspectorTab === "effects" || inspectorTab === "transform") && (
-                <div className="p-3 bg-[#181C26] rounded-xl border border-sky-500/30 space-y-2.5 text-xs">
+                <div className="p-3 bg-surface rounded-xl border border-sky-500/30 space-y-2.5 text-xs">
                   <div className="flex items-center justify-between">
                     <span className="font-semibold text-sky-300">
                       {selectedOverlay.kind === "text" ? "Teks (T1)" : "Overlay V2"}
@@ -5014,7 +5398,7 @@ export function StudioEditor({
                           ref={textInputRef}
                           value={selectedOverlay.text || ""}
                           onChange={(e) => updateOverlay(selectedOverlay.id, { text: e.target.value })}
-                          className="w-full h-8 px-2 rounded bg-[#0E1015] border border-[#2A3040] text-text-primary text-xs"
+                          className="w-full h-8 px-2 rounded bg-bg border border-border text-text-primary text-xs"
                           placeholder="Teks overlay"
                         />
 
@@ -5038,7 +5422,7 @@ export function StudioEditor({
                               type="color"
                               value={st.color}
                               onChange={(e) => patchStyle({ color: e.target.value })}
-                              className="w-full h-7 rounded bg-[#0E1015] border border-[#2A3040] cursor-pointer"
+                              className="w-full h-7 rounded bg-bg border border-border cursor-pointer"
                             />
                           </div>
                           <div>
@@ -5047,7 +5431,7 @@ export function StudioEditor({
                               type="color"
                               value={st.outlineColor}
                               onChange={(e) => patchStyle({ outlineColor: e.target.value })}
-                              className="w-full h-7 rounded bg-[#0E1015] border border-[#2A3040] cursor-pointer"
+                              className="w-full h-7 rounded bg-bg border border-border cursor-pointer"
                             />
                           </div>
                         </div>
@@ -5074,7 +5458,7 @@ export function StudioEditor({
                               className={`h-6 rounded border text-[10px] capitalize ${
                                 st.align === align
                                   ? "bg-sky-500/25 border-sky-400 text-sky-200"
-                                  : "bg-[#0E1015] border-[#2A3040] text-text-muted hover:text-text-primary"
+                                  : "bg-bg border-border text-text-muted hover:text-text-primary"
                               }`}
                             >
                               {align === "left" ? "Kiri" : align === "center" ? "Tengah" : "Kanan"}
@@ -5094,7 +5478,7 @@ export function StudioEditor({
                               className={`h-6 rounded border text-[10px] ${
                                 (st.bold !== false) === option.value
                                   ? "bg-sky-500/25 border-sky-400 text-sky-200"
-                                  : "bg-[#0E1015] border-[#2A3040] text-text-muted hover:text-text-primary"
+                                  : "bg-bg border-border text-text-muted hover:text-text-primary"
                               }`}
                             >
                               {option.label}
@@ -5108,7 +5492,7 @@ export function StudioEditor({
                             type="color"
                             value={st.background}
                             onChange={(e) => patchStyle({ background: e.target.value })}
-                            className="w-10 h-6 rounded bg-[#0E1015] border border-[#2A3040] cursor-pointer"
+                            className="w-10 h-6 rounded bg-bg border border-border cursor-pointer"
                           />
                         </div>
                         <input
@@ -5130,52 +5514,202 @@ export function StudioEditor({
                   </div>
                   <div className="text-[11px] text-text-muted">Opasitas</div>
                   <input type="range" min={0} max={1} step={0.01} value={selectedOverlay.opacity}
-                    onChange={(e) => updateOverlay(selectedOverlay.id, { opacity: Number(e.target.value) })}
+                    onChange={(e) => updateOverlay(selectedOverlay.id, { opacity: Number(e.target.value) }, "opacity")}
                     className="w-full accent-sky-400 cursor-pointer" />
                   <div className="text-[11px] text-text-muted">Skala</div>
                   <input type="range" min={0.05} max={2} step={0.01} value={selectedOverlay.scale}
-                    onChange={(e) => updateOverlay(selectedOverlay.id, { scale: Number(e.target.value) })}
+                    onChange={(e) => updateOverlay(selectedOverlay.id, { scale: Number(e.target.value) }, "scale")}
                     className="w-full accent-sky-400 cursor-pointer" />
                   <div className="grid grid-cols-2 gap-2">
                     <div>
                       <div className="text-[11px] text-text-muted">Posisi X</div>
                       <input type="range" min={-0.45} max={0.45} step={0.01} value={selectedOverlay.x}
-                        onChange={(e) => updateOverlay(selectedOverlay.id, { x: Number(e.target.value) })}
+                        onChange={(e) => updateOverlay(selectedOverlay.id, { x: Number(e.target.value) }, "x")}
                         className="w-full accent-sky-400 cursor-pointer" />
                     </div>
                     <div>
                       <div className="text-[11px] text-text-muted">Posisi Y</div>
                       <input type="range" min={-0.45} max={0.45} step={0.01} value={selectedOverlay.y}
-                        onChange={(e) => updateOverlay(selectedOverlay.id, { y: Number(e.target.value) })}
+                        onChange={(e) => updateOverlay(selectedOverlay.id, { y: Number(e.target.value) }, "y")}
                         className="w-full accent-sky-400 cursor-pointer" />
                     </div>
                   </div>
                   <div className="text-[11px] text-text-muted">Rotasi ({selectedOverlay.rotation}°)</div>
                   <input type="range" min={-180} max={180} step={1} value={selectedOverlay.rotation}
-                    onChange={(e) => updateOverlay(selectedOverlay.id, { rotation: Number(e.target.value) })}
+                    onChange={(e) => updateOverlay(selectedOverlay.id, { rotation: Number(e.target.value) }, "rotation")}
                     className="w-full accent-sky-400 cursor-pointer" />
                   <div className="grid grid-cols-2 gap-2">
                     <div>
                       <div className="text-[11px] text-text-muted">Mulai (s)</div>
                       <input type="number" step={0.1} min={0} max={Math.max(0, duration - 0.5)} value={selectedOverlay.startTime}
                         onChange={(e) => updateOverlay(selectedOverlay.id, { startTime: Math.max(0, Number(e.target.value)) })}
-                        className="w-full h-7 px-2 rounded bg-[#0E1015] border border-[#2A3040] font-mono text-[11px] text-sky-300" />
+                        className="w-full h-7 px-2 rounded bg-bg border border-border font-mono text-[11px] text-sky-300" />
                     </div>
                     {/* Timing is part of Transform so the tab owns every positional control. */}
                     <div>
                       <div className="text-[11px] text-text-muted">Durasi (s)</div>
                       <input type="number" step={0.1} min={0.5} value={selectedOverlay.duration}
                         onChange={(e) => updateOverlay(selectedOverlay.id, { duration: Math.max(0.5, Number(e.target.value)) })}
-                        className="w-full h-7 px-2 rounded bg-[#0E1015] border border-[#2A3040] font-mono text-[11px] text-sky-300" />
+                        className="w-full h-7 px-2 rounded bg-bg border border-border font-mono text-[11px] text-sky-300" />
                     </div>
                   </div>
                   </div>
                 </div>
               )}
 
+              {/* V1 picture transform. Kept in the same inspector tab as V2 so a
+                  video strip no longer opens an empty Transform section. */}
+              {!selectedOverlay && selectedShot && inspectorTab === "transform" && (() => {
+                const tf = {
+                  x: 0,
+                  y: 0,
+                  scale: 1,
+                  rotation: 0,
+                  opacity: 1,
+                  ...selectedShot.transform,
+                };
+                return (
+                  <div className="p-3 bg-surface rounded-xl border border-accent/30 space-y-2.5 text-xs">
+                    <div className="flex items-center justify-between">
+                      <span className="font-semibold text-accent">
+                        Transform V1 • Shot #{selectedShot.shotNumber}
+                      </span>
+                      <button
+                        onClick={() =>
+                          updateShotTransform(selectedShot.id, {
+                            x: 0,
+                            y: 0,
+                            scale: 1,
+                            rotation: 0,
+                            opacity: 1,
+                          })
+                        }
+                        disabled={v1Locked}
+                        className="text-[10px] text-text-muted hover:text-text-primary disabled:opacity-40"
+                        title="Kembalikan transform shot ini ke nilai awal"
+                      >
+                        Reset
+                      </button>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        onClick={() => setTransformClipboard(tf)}
+                        className="flex-1 h-6 rounded border border-border text-[10px] text-text-secondary hover:text-accent hover:border-accent/50"
+                        title="Salin transform shot ini"
+                      >
+                        Copy
+                      </button>
+                      <button
+                        onClick={() => transformClipboard && updateShotTransform(selectedShot.id, transformClipboard)}
+                        disabled={!transformClipboard || v1Locked}
+                        className="flex-1 h-6 rounded border border-border text-[10px] text-text-secondary hover:text-accent hover:border-accent/50 disabled:opacity-35"
+                        title="Tempel transform yang disalin ke shot ini"
+                      >
+                        Paste
+                      </button>
+                    </div>
+                    <div className="text-[11px] text-text-muted">Opasitas ({(tf.opacity * 100).toFixed(0)}%)</div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={1}
+                      step={0.01}
+                      value={tf.opacity}
+                      disabled={v1Locked}
+                      onChange={(e) => updateShotTransform(selectedShot.id, { opacity: Number(e.target.value) }, "opacity")}
+                      className="w-full accent-accent cursor-pointer disabled:opacity-40"
+                    />
+                    <div className="text-[11px] text-text-muted">Skala ({tf.scale.toFixed(2)}×)</div>
+                    <input
+                      type="range"
+                      min={0.05}
+                      max={2}
+                      step={0.01}
+                      value={tf.scale}
+                      disabled={v1Locked}
+                      onChange={(e) => updateShotTransform(selectedShot.id, { scale: Number(e.target.value) }, "scale")}
+                      className="w-full accent-accent cursor-pointer disabled:opacity-40"
+                    />
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <div className="text-[11px] text-text-muted">Posisi X ({(tf.x * 100).toFixed(0)}%)</div>
+                        <input
+                          type="range"
+                          min={-0.45}
+                          max={0.45}
+                          step={0.01}
+                          value={tf.x}
+                          disabled={v1Locked}
+                          onChange={(e) => updateShotTransform(selectedShot.id, { x: Number(e.target.value) }, "x")}
+                          className="w-full accent-accent cursor-pointer disabled:opacity-40"
+                        />
+                      </div>
+                      <div>
+                        <div className="text-[11px] text-text-muted">Posisi Y ({(tf.y * 100).toFixed(0)}%)</div>
+                        <input
+                          type="range"
+                          min={-0.45}
+                          max={0.45}
+                          step={0.01}
+                          value={tf.y}
+                          disabled={v1Locked}
+                          onChange={(e) => updateShotTransform(selectedShot.id, { y: Number(e.target.value) }, "y")}
+                          className="w-full accent-accent cursor-pointer disabled:opacity-40"
+                        />
+                      </div>
+                    </div>
+                    <div className="text-[11px] text-text-muted">Rotasi ({Math.round(tf.rotation)}°)</div>
+                    <input
+                      type="range"
+                      min={-180}
+                      max={180}
+                      step={1}
+                      value={tf.rotation}
+                      disabled={v1Locked}
+                      onChange={(e) => updateShotTransform(selectedShot.id, { rotation: Number(e.target.value) }, "rotation")}
+                      className="w-full accent-accent cursor-pointer disabled:opacity-40"
+                    />
+                    <div className="grid grid-cols-3 gap-1.5">
+                      {([
+                        ["X", "x", -1, 1, 0.01],
+                        ["Y", "y", -1, 1, 0.01],
+                        ["Skala", "scale", 0.02, 2, 0.01],
+                        ["Rotasi", "rotation", -180, 180, 1],
+                        ["Opasitas", "opacity", 0, 1, 0.01],
+                      ] as const).map(([label, key, min, max, step]) => (
+                        <label key={key} className="block">
+                          <span className="text-[9px] text-text-muted">{label}</span>
+                          <input
+                            type="number"
+                            min={min}
+                            max={max}
+                            step={step}
+                            value={Number(tf[key].toFixed(3))}
+                            disabled={v1Locked}
+                            onChange={(e) => {
+                              const value = Number(e.target.value);
+                              if (!Number.isFinite(value)) return;
+                              updateShotTransform(selectedShot.id, {
+                                [key]: Math.max(min, Math.min(max, value)),
+                              });
+                            }}
+                            className="w-full h-6 px-1.5 rounded bg-bg border border-border font-mono text-[10px] text-accent disabled:opacity-40"
+                          />
+                        </label>
+                      ))}
+                    </div>
+                    <div className="text-[10px] text-text-muted leading-relaxed">
+                      Transform ini dipakai oleh preview, snapshot, dan render master. Saat tab
+                      Transform aktif, tarik langsung di monitor untuk menggeser; handle kanan bawah
+                      untuk skala.
+                    </div>
+                  </div>
+                );
+              })()}
+
               {/* A2 SFX inspector */}
               {selectedSfx && inspectorTab === "audio" && (
-                <div className="p-3 bg-[#181C26] rounded-xl border border-amber-500/30 space-y-2.5 text-xs">
+                <div className="p-3 bg-surface rounded-xl border border-amber-500/30 space-y-2.5 text-xs">
                   <div className="flex items-center justify-between">
                     <span className="font-semibold text-amber-300 truncate">{selectedSfx.title}</span>
                     <button onClick={() => deleteSfx(selectedSfx.id)} className="text-danger text-[11px] hover:underline">
@@ -5191,7 +5725,7 @@ export function StudioEditor({
                           trackId: e.target.value === "a2" ? undefined : e.target.value,
                         })
                       }
-                      className="w-full h-7 px-1.5 rounded bg-[#0E1015] border border-[#2A3040] text-[11px] text-amber-300"
+                      className="w-full h-7 px-1.5 rounded bg-bg border border-border text-[11px] text-amber-300"
                     >
                       {audioLaneOptions
                         .filter((lane) => lane.id !== "a3")
@@ -5218,13 +5752,13 @@ export function StudioEditor({
                       <div className="text-[11px] text-text-muted">Mulai (s)</div>
                       <input type="number" step={0.1} min={0} max={Math.max(0, duration - 0.5)} value={selectedSfx.startTime}
                         onChange={(e) => updateSfx(selectedSfx.id, { startTime: Math.max(0, Number(e.target.value)) })}
-                        className="w-full h-7 px-2 rounded bg-[#0E1015] border border-[#2A3040] font-mono text-[11px] text-amber-300" />
+                        className="w-full h-7 px-2 rounded bg-bg border border-border font-mono text-[11px] text-amber-300" />
                     </div>
                     <div>
                       <div className="text-[11px] text-text-muted">Durasi (s)</div>
                       <input type="number" step={0.1} min={0.3} value={selectedSfx.duration}
                         onChange={(e) => updateSfx(selectedSfx.id, { duration: Math.max(0.3, Number(e.target.value)) })}
-                        className="w-full h-7 px-2 rounded bg-[#0E1015] border border-[#2A3040] font-mono text-[11px] text-amber-300" />
+                        className="w-full h-7 px-2 rounded bg-bg border border-border font-mono text-[11px] text-amber-300" />
                     </div>
                   </div>
                   <div className="grid grid-cols-2 gap-2">
@@ -5232,13 +5766,13 @@ export function StudioEditor({
                       <div className="text-[11px] text-text-muted">Fade In (s)</div>
                       <input type="number" step={0.05} min={0} value={selectedSfx.fadeIn}
                         onChange={(e) => updateSfx(selectedSfx.id, { fadeIn: Math.max(0, Number(e.target.value)) })}
-                        className="w-full h-7 px-2 rounded bg-[#0E1015] border border-[#2A3040] font-mono text-[11px] text-amber-300" />
+                        className="w-full h-7 px-2 rounded bg-bg border border-border font-mono text-[11px] text-amber-300" />
                     </div>
                     <div>
                       <div className="text-[11px] text-text-muted">Fade Out (s)</div>
                       <input type="number" step={0.05} min={0} value={selectedSfx.fadeOut}
                         onChange={(e) => updateSfx(selectedSfx.id, { fadeOut: Math.max(0, Number(e.target.value)) })}
-                        className="w-full h-7 px-2 rounded bg-[#0E1015] border border-[#2A3040] font-mono text-[11px] text-amber-300" />
+                        className="w-full h-7 px-2 rounded bg-bg border border-border font-mono text-[11px] text-amber-300" />
                     </div>
                   </div>
                   <button
@@ -5258,8 +5792,44 @@ export function StudioEditor({
               {/* Re-Roll / Regenerate Button via Google Flow */}
               <div data-inspector-region="ai" />
               {clipInspectorVisible && inspectorTab === "ai" && (
-              <div className="p-3 bg-[#181C26] rounded-xl border border-[#8B5CF6]/40 space-y-2.5 text-xs">
-                <div className="text-[10px] uppercase tracking-wider text-[#C4B5FD]">AI Tools</div>
+              <div className="p-3 bg-surface rounded-xl border border-[#8B5CF6]/40 space-y-2.5 text-xs">
+                <div className="flex items-center justify-between">
+                  <div className="text-[10px] uppercase tracking-wider text-[#C4B5FD]">AI Tools</div>
+                  <span className="text-[9px] font-mono text-text-muted">prompt v{SHOT_PROMPT_VERSION}</span>
+                </div>
+
+                {/* Prompt Inspector: the exact composed text, including the
+                    character/style/anti-BGM blocks, before it is submitted. */}
+                {selectedShotPrompt && (
+                  <div className="rounded border border-border bg-bg/70 p-2 space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[10px] font-semibold text-[#C4B5FD]">Prompt yang akan dikirim</span>
+                      <button
+                        onClick={async () => {
+                          try {
+                            await navigator.clipboard.writeText(selectedShotPrompt.prompt);
+                            setPromptCopied(true);
+                            setTimeout(() => setPromptCopied(false), 1500);
+                          } catch {}
+                        }}
+                        className="text-[10px] text-accent hover:underline shrink-0"
+                      >
+                        {promptCopied ? "Tersalin" : "Salin"}
+                      </button>
+                    </div>
+                    <textarea
+                      readOnly
+                      value={selectedShotPrompt.prompt}
+                      rows={6}
+                      className="w-full resize-y px-2 py-1.5 rounded bg-[#080A0F] border border-border text-[10px] font-mono text-text-secondary leading-relaxed"
+                    />
+                    <div className="text-[9px] text-text-muted font-mono">
+                      {selectedShotPrompt.characterNames.length} karakter •{" "}
+                      {selectedShotPrompt.referenceImages?.length || 0} referensi • anti-BGM aktif
+                    </div>
+                  </div>
+                )}
+
                 <div>
                   <div className="text-[11px] text-text-muted mb-1">SFX Tag</div>
                   <input
@@ -5272,22 +5842,114 @@ export function StudioEditor({
                       pushHistory({ ...project, shots: updated });
                     }}
                     placeholder="mis. gebrakan meja, hujan deras..."
-                    className="w-full h-7 px-2 rounded bg-[#0E1015] border border-[#2A3040] text-[11px] text-text-primary"
+                    className="w-full h-7 px-2 rounded bg-bg border border-border text-[11px] text-text-primary"
                   />
                   <div className="text-[10px] text-text-muted mt-1">
-                    Dipakai sebagai penanda SFX shot di storyboard dan inspector.
+                    Penanda SFX shot. ElevenLabs dipakai untuk narasi/TTS saja; berkas
+                    efek suara diimpor dari disk ke lane A2.
                   </div>
                   <button
-                    onClick={() => selectedShot && generateShotSfx(selectedShot)}
-                    disabled={sfxGenerating || !(selectedShot?.sfx || "").trim()}
+                    onClick={() => selectedShot && importShotSfx(selectedShot)}
+                    disabled={sfxGenerating || !selectedShot}
                     className="mt-1.5 w-full h-7 rounded border border-[#8B5CF6]/40 bg-[#8B5CF6]/10 text-[11px] text-[#C4B5FD] hover:bg-[#8B5CF6]/20 flex items-center justify-center gap-1.5 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
-                    title="Buat efek suara dari SFX Tag lewat ElevenLabs, lalu letakkan di lane A2"
+                    title="Impor berkas audio SFX dari disk, lalu letakkan di lane A2 pada awal shot"
                   >
                     <RefreshCw size={11} className={sfxGenerating ? "animate-spin" : ""} />
-                    <span>{sfxGenerating ? "Membuat SFX..." : "Generate SFX (A2)"}</span>
+                    <span>{sfxGenerating ? "Mengimpor SFX..." : "Impor SFX (A2)"}</span>
                   </button>
                   {sfxGenError && (
                     <div className="text-[10px] text-danger mt-1 leading-relaxed">{sfxGenError}</div>
+                  )}
+                </div>
+
+                {sfxLibrary.length > 0 && (
+                  <div className="pt-2 border-t border-border space-y-1.5">
+                    <div className="text-[11px] text-text-muted">Pustaka SFX proyek</div>
+                    <div className="space-y-1 max-h-24 overflow-y-auto">
+                      {sfxLibrary.map((clip) => (
+                        <div key={clip.mediaUrl} className="flex items-center gap-1.5 text-[10px]">
+                          <span className="flex-1 truncate text-text-secondary" title={clip.mediaUrl}>
+                            {clip.title}
+                          </span>
+                          <button
+                            onClick={() => {
+                              const remaining = Math.max(0.2, composition.durationSeconds - currentTime);
+                              const nextClip: SfxClip = {
+                                ...clip,
+                                id: `sfx_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+                                startTime: Number(currentTime.toFixed(2)),
+                                duration: Math.min(clip.duration, remaining),
+                                trimStart: 0,
+                                trackId: undefined,
+                              };
+                              pushHistory({ ...project, sfxClips: [...(project.sfxClips || []), nextClip] });
+                              setSelectedSfxId(nextClip.id);
+                            }}
+                            className="shrink-0 px-1.5 py-0.5 rounded border border-amber-500/40 text-amber-300 hover:bg-amber-500/10"
+                            title="Tambah salinan SFX ini di playhead pada lane A2"
+                          >
+                            Pakai
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                <div className="pt-2 border-t border-border space-y-1.5">
+                  <div className="text-[11px] text-text-muted">Cek kontaminasi BGM hasil Flow</div>
+                  <button
+                    onClick={async () => {
+                      if (!selectedShot?.videoUrl) return;
+                      setBgmProbe({ state: "running" });
+                      try {
+                        const result = await (window as any).api?.studioDetectBgm?.(selectedShot.videoUrl);
+                        if (!result?.success) throw new Error(result?.error || "Analisis gagal");
+                        setBgmProbe({
+                          state: "done",
+                          meanDb: result.meanDb,
+                          likelyBgm: Boolean(result.likelyBgm),
+                          note: result.note,
+                        });
+                      } catch (err: any) {
+                        setBgmProbe({ state: "error", note: err?.message || String(err) });
+                      }
+                    }}
+                    disabled={!selectedShot?.videoUrl || bgmProbe.state === "running"}
+                    className="w-full h-7 rounded border border-accent/40 bg-accent/10 text-[11px] text-sky-300 hover:bg-accent/20 disabled:opacity-40 disabled:cursor-not-allowed"
+                    title="Menganalisis level audio program; bukan pengganti pendengaran manusia"
+                  >
+                    {bgmProbe.state === "running" ? "Menganalisis..." : "Analisis Audio Shot"}
+                  </button>
+                  {bgmProbe.state === "done" && (
+                    <div className={`text-[10px] leading-relaxed ${bgmProbe.likelyBgm ? "text-amber-300" : "text-emerald-300"}`}>
+                      Mean {bgmProbe.meanDb ?? "?"} dB •{" "}
+                      {bgmProbe.likelyBgm
+                        ? "audio padat/kontinu, periksa apakah ada BGM dari model"
+                        : "tidak menunjukkan audio program kontinu"}
+                    </div>
+                  )}
+                  {bgmProbe.state === "error" && (
+                    <div className="text-[10px] text-danger leading-relaxed">{bgmProbe.note}</div>
+                  )}
+                  {bgmProbe.state === "idle" && !selectedShot?.videoUrl && (
+                    <div className="text-[10px] text-text-muted">Shot ini belum punya berkas video.</div>
+                  )}
+                </div>
+
+                <div className="pt-2 border-t border-border space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] text-text-muted">Antrean job</span>
+                    <button
+                      onClick={() => void pruneOldJobs()}
+                      className="text-[10px] text-accent hover:underline"
+                      title="Hapus job selesai/gagal yang lebih tua dari 7 hari; job aktif tidak disentuh"
+                    >
+                      Bersihkan job lama
+                    </button>
+                  </div>
+                  {jobPruneNotice && (
+                    <div className="text-[10px] text-text-muted leading-relaxed">{jobPruneNotice}</div>
                   )}
                 </div>
                 <div className="grid grid-cols-2 gap-2 text-[11px]">
@@ -5318,7 +5980,7 @@ export function StudioEditor({
                                 ? "border-[#8B5CF6] bg-[#8B5CF6]/20 text-[#C4B5FD]"
                                 : activeIndex > index
                                 ? "border-emerald-500/40 text-emerald-300"
-                                : "border-[#2A3040] text-text-muted"
+                                : "border-border text-text-muted"
                             }`}
                           >
                             {step.label}
@@ -5346,7 +6008,7 @@ export function StudioEditor({
               {/* Re-Roll / Regenerate Button via Google Flow. Kept outside the
                   AI Tools tab so it stays reachable from every inspector tab. */}
               {clipInspectorVisible && selectedShot && (
-              <div className="p-3 bg-[#181C26] rounded-xl border border-[#8B5CF6]/40 space-y-2.5 text-xs">
+              <div className="p-3 bg-surface rounded-xl border border-[#8B5CF6]/40 space-y-2.5 text-xs">
                 <div className="flex items-center justify-between">
                   <div className="text-[10px] uppercase tracking-wider text-[#C4B5FD]">Regenerate Shot</div>
                   <span className="text-[10px] font-mono text-text-muted">#{selectedShot.shotNumber}</span>
@@ -5383,6 +6045,7 @@ export function StudioEditor({
                         nodeId: `shot-${selectedShot.id}`,
                         accountId: effectiveAccountId,
                         prompt: composed.prompt,
+                        promptVersion: composed.promptVersion,
                         aspectRatio: project.aspectRatio === "9:16" ? "9:16" : "16:9",
                         durationSeconds: selectedShot.durationSeconds,
                         shotNumber: selectedShot.shotNumber,
@@ -5402,7 +6065,7 @@ export function StudioEditor({
                     onUpdateProject({ ...project, shots: reverted });
                   }
                 }}
-                className="w-full h-8 px-3 rounded-lg bg-surface border border-[#D4AF37]/40 text-[#D4AF37] font-semibold text-xs flex items-center justify-center gap-2 hover:bg-[#D4AF37]/10 transition-colors cursor-pointer"
+                className="w-full h-8 px-3 rounded-lg bg-surface border border-accent/40 text-accent font-semibold text-xs flex items-center justify-center gap-2 hover:bg-accent/10 transition-colors cursor-pointer"
               >
                 <RefreshCw size={12} className={selectedShot?.status === "rendering" ? "animate-spin" : ""} />
                 <span>
@@ -5413,15 +6076,43 @@ export function StudioEditor({
               )}
 
               {/* Audio Mixer Deck */}
-              <div data-inspector-region="audio" className={`space-y-2 pt-2 border-t border-[#202530] ${inspectorTabClass("audio")}`}>
+              <div data-inspector-region="audio" className={`space-y-2 pt-2 border-t border-border ${inspectorTabClass("audio")}`}>
                 <div className="text-[11px] font-semibold text-text-muted uppercase tracking-wider">
                   Audio Ducking & BGM
                 </div>
-                <div className="p-3 bg-[#181C26] rounded-xl border border-[#252B38] space-y-3 text-xs">
+                <div className="p-2.5 bg-surface rounded-xl border border-border space-y-1.5 text-[10px]">
+                  <div className="flex items-center justify-between">
+                    <span className="text-text-muted">Mix di playhead</span>
+                    <span className={`font-mono ${audioMixSummary.clippingRisk ? "text-amber-300" : "text-emerald-300"}`}>
+                      {audioMixSummary.activeCount} klip • peak ≈ {audioMixSummary.estimatedPeak.toFixed(2)}
+                    </span>
+                  </div>
+                  {audioMixSummary.tracks.length === 0 && (
+                    <div className="text-text-muted">Tidak ada audio aktif pada posisi ini.</div>
+                  )}
+                  {audioMixSummary.tracks.map((track) => (
+                    <div key={track.id} className="flex items-center gap-2">
+                      <span className="w-7 font-mono uppercase text-text-muted">{track.id}</span>
+                      <div className="flex-1 h-1.5 rounded bg-bg overflow-hidden">
+                        <div
+                          className={`h-full ${track.gain > 0.8 ? "bg-amber-400" : "bg-emerald-400"}`}
+                          style={{ width: `${Math.min(100, track.gain * 100)}%` }}
+                        />
+                      </div>
+                      <span className="w-8 text-right font-mono text-text-muted">{track.gain.toFixed(2)}</span>
+                    </div>
+                  ))}
+                  {audioMixSummary.clippingRisk && (
+                    <div className="text-amber-300 leading-relaxed">
+                      Jumlah gain melewati 1.0; turunkan BGM/SFX atau aktifkan ducking.
+                    </div>
+                  )}
+                </div>
+                <div className="p-3 bg-surface rounded-xl border border-border space-y-3 text-xs">
                   <div>
                     <div className="flex justify-between text-text-muted mb-1 text-[11px]">
                       <span>Auto-Ducking Musik</span>
-                      <span className="text-[#D4AF37] font-mono">{project.autoDuckingDb} dB</span>
+                      <span className="text-accent font-mono">{project.autoDuckingDb} dB</span>
                     </div>
                     <input
                       type="range"
@@ -5431,11 +6122,11 @@ export function StudioEditor({
                       onChange={(e) =>
                         onUpdateProject({ ...project, autoDuckingDb: Number(e.target.value) })
                       }
-                      className="w-full accent-[#D4AF37] cursor-pointer"
+                      className="w-full accent-accent cursor-pointer"
                     />
                   </div>
 
-                  <div className="pt-2 border-t border-[#252B38] space-y-2">
+                  <div className="pt-2 border-t border-border space-y-2">
                     <div className="text-[10px] text-text-muted flex items-center justify-between">
                       <span>Fade Narasi (A1)</span>
                       <span className="font-mono text-emerald-300">
@@ -5458,7 +6149,7 @@ export function StudioEditor({
                             },
                           })
                         }
-                        className="w-full h-7 px-2 rounded bg-[#0E1015] border border-[#2A3040] font-mono text-[11px] text-emerald-300"
+                        className="w-full h-7 px-2 rounded bg-bg border border-border font-mono text-[11px] text-emerald-300"
                         title="Fade in narasi (detik)"
                       />
                       <input
@@ -5476,7 +6167,7 @@ export function StudioEditor({
                             },
                           })
                         }
-                        className="w-full h-7 px-2 rounded bg-[#0E1015] border border-[#2A3040] font-mono text-[11px] text-emerald-300"
+                        className="w-full h-7 px-2 rounded bg-bg border border-border font-mono text-[11px] text-emerald-300"
                         title="Fade out narasi (detik)"
                       />
                     </div>
@@ -5503,7 +6194,7 @@ export function StudioEditor({
                             },
                           })
                         }
-                        className="w-full h-7 px-2 rounded bg-[#0E1015] border border-[#2A3040] font-mono text-[11px] text-purple-300"
+                        className="w-full h-7 px-2 rounded bg-bg border border-border font-mono text-[11px] text-purple-300"
                         title="Fade in musik (detik)"
                       />
                       <input
@@ -5521,7 +6212,7 @@ export function StudioEditor({
                             },
                           })
                         }
-                        className="w-full h-7 px-2 rounded bg-[#0E1015] border border-[#2A3040] font-mono text-[11px] text-purple-300"
+                        className="w-full h-7 px-2 rounded bg-bg border border-border font-mono text-[11px] text-purple-300"
                         title="Fade out musik (detik)"
                       />
                     </div>
@@ -5531,16 +6222,16 @@ export function StudioEditor({
             </div>
 
             {/* Bottom Project Info */}
-            <div className="pt-3 border-t border-[#202530] flex justify-between items-center text-[11px] text-text-muted">
+            <div className="pt-3 border-t border-border flex justify-between items-center text-[11px] text-text-muted">
               <span>Total Shots: {project.shots.length}</span>
-              <span className="font-mono text-[#D4AF37]">Est: {formatTime(duration)}</span>
+              <span className="font-mono text-accent">Est: {formatTime(duration)}</span>
             </div>
           </div>
           ) : (
-            <div className="w-9 shrink-0 bg-[#12151D] border-l border-[#202530] flex flex-col items-center gap-2 py-2">
+            <div className="w-9 shrink-0 bg-surface border-l border-border flex flex-col items-center gap-2 py-2">
               <button
                 onClick={() => setInspectorOpen(true)}
-                className="p-1.5 rounded-md text-text-muted hover:text-[#D4AF37] hover:bg-[#1B202A] transition-colors cursor-pointer"
+                className="p-1.5 rounded-md text-text-muted hover:text-accent hover:bg-surface transition-colors cursor-pointer"
                 title="Tampilkan Inspector"
                 aria-label="Tampilkan Inspector"
               >
@@ -5554,34 +6245,34 @@ export function StudioEditor({
         <div
           onMouseDown={startTimelineResize}
           onDoubleClick={() => setTimelineHeight(360)}
-          className="h-1.5 shrink-0 bg-[#202530] hover:bg-[#D4AF37]/70 cursor-row-resize transition-colors"
+          className="h-1.5 shrink-0 bg-border hover:bg-accent/70 cursor-row-resize transition-colors"
           title="Tarik untuk mengubah tinggi timeline • Double-click untuk reset"
         />
 
         {/* BOTTOM SECTION: PROFESSIONAL MULTITRACK TIMELINE */}
         <div
-          className="bg-[#0E1015] flex flex-col shrink-0 border-t border-[#202530]"
+          className="bg-bg flex flex-col shrink-0 border-t border-border"
           style={{ height: `${timelineHeight}px` }}
         >
           {/* Timeline Action Toolbar */}
-          <div className="min-h-9 px-4 py-1.5 border-b border-[#202530] bg-[#141720] flex flex-wrap items-center justify-between gap-2 z-10">
+          <div className="min-h-9 px-4 py-1.5 border-b border-border bg-surface flex flex-wrap items-center justify-between gap-2 z-10">
             {/* Edit Tools */}
             <div className="flex flex-wrap items-center gap-2 min-w-0">
               <button
                 onClick={handleSplitAtPlayhead}
                 title="Split Klip pada Playhead (Tombol S)"
-                className="px-2.5 py-1 rounded bg-surface hover:bg-[#D4AF37]/20 border border-border hover:border-[#D4AF37] text-text-primary text-xs flex items-center gap-1.5 transition-colors cursor-pointer shrink-0 whitespace-nowrap"
+                className="px-2.5 py-1 rounded bg-surface hover:bg-accent/20 border border-border hover:border-accent text-text-primary text-xs flex items-center gap-1.5 transition-colors cursor-pointer shrink-0 whitespace-nowrap"
               >
-                <Scissors size={13} className="text-[#D4AF37]" />
+                <Scissors size={13} className="text-accent" />
                 <span className="font-medium">Split (S)</span>
               </button>
 
               <button
                 onClick={handleDuplicateClip}
                 title="Duplikat Klip Terpilih"
-                className="px-2.5 py-1 rounded bg-surface hover:bg-[#D4AF37]/20 border border-border hover:border-[#D4AF37] text-text-primary text-xs flex items-center gap-1.5 transition-colors cursor-pointer shrink-0 whitespace-nowrap"
+                className="px-2.5 py-1 rounded bg-surface hover:bg-accent/20 border border-border hover:border-accent text-text-primary text-xs flex items-center gap-1.5 transition-colors cursor-pointer shrink-0 whitespace-nowrap"
               >
-                <Copy size={13} className="text-[#D4AF37]" />
+                <Copy size={13} className="text-accent" />
                 <span className="font-medium">Duplicate</span>
               </button>
 
@@ -5597,7 +6288,7 @@ export function StudioEditor({
               <button
                 onClick={selectAllShots}
                 title="Seleksi semua strip pada track V1 (Ctrl+A)"
-                className="px-2.5 py-1 rounded bg-surface hover:bg-[#D4AF37]/20 border border-border hover:border-[#D4AF37] text-text-primary text-xs flex items-center gap-1.5 transition-colors cursor-pointer shrink-0 whitespace-nowrap"
+                className="px-2.5 py-1 rounded bg-surface hover:bg-accent/20 border border-border hover:border-accent text-text-primary text-xs flex items-center gap-1.5 transition-colors cursor-pointer shrink-0 whitespace-nowrap"
               >
                 <span className="font-medium">Pilih Semua</span>
                 <span className="text-[10px] font-mono text-text-muted">
@@ -5605,15 +6296,15 @@ export function StudioEditor({
                 </span>
               </button>
 
-              <div className="h-4 w-[1px] bg-[#2E3544] mx-1" />
+              <div className="h-4 w-[1px] bg-border mx-1" />
 
               <button
                 onClick={() => selectedShotId && handleMoveClip(selectedShotId, "left")}
                 disabled={!selectedShotId}
                 title="Pindah Urutan Klip ke Kiri"
-                className="px-2 py-1 rounded bg-surface hover:bg-[#D4AF37]/20 border border-border hover:border-[#D4AF37] text-text-primary text-xs flex items-center gap-1 transition-colors disabled:opacity-40 cursor-pointer shrink-0 whitespace-nowrap"
+                className="px-2 py-1 rounded bg-surface hover:bg-accent/20 border border-border hover:border-accent text-text-primary text-xs flex items-center gap-1 transition-colors disabled:opacity-40 cursor-pointer shrink-0 whitespace-nowrap"
               >
-                <ChevronLeft size={13} className="text-[#D4AF37]" />
+                <ChevronLeft size={13} className="text-accent" />
                 <span className="font-medium text-[11px]">Geser Kiri</span>
               </button>
 
@@ -5621,18 +6312,18 @@ export function StudioEditor({
                 onClick={() => selectedShotId && handleMoveClip(selectedShotId, "right")}
                 disabled={!selectedShotId}
                 title="Pindah Urutan Klip ke Kanan"
-                className="px-2 py-1 rounded bg-surface hover:bg-[#D4AF37]/20 border border-border hover:border-[#D4AF37] text-text-primary text-xs flex items-center gap-1 transition-colors disabled:opacity-40 cursor-pointer shrink-0 whitespace-nowrap"
+                className="px-2 py-1 rounded bg-surface hover:bg-accent/20 border border-border hover:border-accent text-text-primary text-xs flex items-center gap-1 transition-colors disabled:opacity-40 cursor-pointer shrink-0 whitespace-nowrap"
               >
                 <span className="font-medium text-[11px]">Geser Kanan</span>
-                <ChevronRight size={13} className="text-[#D4AF37]" />
+                <ChevronRight size={13} className="text-accent" />
               </button>
 
-              <div className="h-4 w-[1px] bg-[#2A3040] mx-1" />
+              <div className="h-4 w-[1px] bg-border mx-1" />
 
               <button
                 onClick={handleAddManualShot}
                 title="Tambah Footage Baru ke Track Video"
-                className="px-2.5 py-1 rounded bg-surface hover:border-[#D4AF37] text-text-secondary hover:text-[#D4AF37] border border-border text-xs flex items-center gap-1.5 transition-colors cursor-pointer shrink-0 whitespace-nowrap"
+                className="px-2.5 py-1 rounded bg-surface hover:border-accent text-text-secondary hover:text-accent border border-border text-xs flex items-center gap-1.5 transition-colors cursor-pointer shrink-0 whitespace-nowrap"
               >
                 <Plus size={13} />
                 <span>Tambah Klip Video</span>
@@ -5642,9 +6333,9 @@ export function StudioEditor({
                 onClick={() => selectedShotId && handleReplaceFootage(selectedShotId)}
                 disabled={!selectedShotId}
                 title="Ganti Berkas Video untuk Klip Terpilih"
-                className="px-2.5 py-1 rounded bg-surface hover:border-[#D4AF37] text-text-secondary hover:text-[#D4AF37] border border-border text-xs flex items-center gap-1.5 transition-colors disabled:opacity-40 cursor-pointer shrink-0 whitespace-nowrap"
+                className="px-2.5 py-1 rounded bg-surface hover:border-accent text-text-secondary hover:text-accent border border-border text-xs flex items-center gap-1.5 transition-colors disabled:opacity-40 cursor-pointer shrink-0 whitespace-nowrap"
               >
-                <RefreshCw size={13} className="text-[#D4AF37]" />
+                <RefreshCw size={13} className="text-accent" />
                 <span>Ganti Media</span>
               </button>
             </div>
@@ -5655,7 +6346,7 @@ export function StudioEditor({
                 onClick={() => setSnapEnabled((value) => !value)}
                 className={`p-1.5 rounded border transition-colors ${
                   snapEnabled
-                    ? "text-[#D4AF37] border-[#D4AF37]/60 bg-[#D4AF37]/10"
+                    ? "text-accent border-accent/60 bg-accent/10"
                     : "text-text-muted border-border hover:text-text-primary"
                 }`}
                 title={`Snap ${snapEnabled ? "aktif" : "nonaktif"} (Alt = sementara mati)`}
@@ -5667,7 +6358,7 @@ export function StudioEditor({
                 onClick={() => setRippleEnabled((value) => !value)}
                 className={`p-1.5 rounded border transition-colors ${
                   rippleEnabled
-                    ? "text-[#D4AF37] border-[#D4AF37]/60 bg-[#D4AF37]/10"
+                    ? "text-accent border-accent/60 bg-accent/10"
                     : "text-text-muted border-border hover:text-text-primary"
                 }`}
                 title={`Ripple delete ${rippleEnabled ? "aktif — strip setelahnya ikut merapat" : "nonaktif — gap dibiarkan"}`}
@@ -5679,7 +6370,7 @@ export function StudioEditor({
                 onClick={() => setAutoFollow((value) => !value)}
                 className={`p-1.5 rounded border transition-colors ${
                   autoFollow
-                    ? "text-[#D4AF37] border-[#D4AF37]/60 bg-[#D4AF37]/10"
+                    ? "text-accent border-accent/60 bg-accent/10"
                     : "text-text-muted border-border hover:text-text-primary"
                 }`}
                 title={`Follow playhead saat playback ${autoFollow ? "aktif" : "nonaktif"}`}
@@ -5692,15 +6383,15 @@ export function StudioEditor({
                   onClick={() => setAddTrackMenuOpen((open) => !open)}
                   className={`p-1.5 rounded border transition-colors ${
                     addTrackMenuOpen
-                      ? "text-[#D4AF37] border-[#D4AF37]/60 bg-[#D4AF37]/10"
-                      : "text-text-muted border-border hover:text-[#D4AF37] hover:border-[#D4AF37]/60"
+                      ? "text-accent border-accent/60 bg-accent/10"
+                      : "text-text-muted border-border hover:text-accent hover:border-accent/60"
                   }`}
                   title="Tambah track opsional"
                 >
                   <Plus size={13} />
                 </button>
                 {addTrackMenuOpen && (
-                  <div className="absolute right-0 top-full mt-1 w-44 rounded-lg border border-border bg-[#12151D] shadow-2xl p-1 z-50">
+                  <div className="absolute right-0 top-full mt-1 w-44 rounded-lg border border-border bg-surface shadow-2xl p-1 z-50">
                     <div className="px-2 py-1 text-[10px] uppercase tracking-wider text-text-muted">Tambah Track</div>
                     {([
                       { label: "Video Overlay", type: "video" as const },
@@ -5712,7 +6403,7 @@ export function StudioEditor({
                       <button
                         key={option.label}
                         onClick={() => addExtraTrack(option.type, option.role)}
-                        className="w-full text-left px-2 py-1.5 rounded text-[11px] text-text-secondary hover:bg-[#1B202A] hover:text-[#D4AF37]"
+                        className="w-full text-left px-2 py-1.5 rounded text-[11px] text-text-secondary hover:bg-surface hover:text-accent"
                       >
                         {option.label}
                       </button>
@@ -5723,7 +6414,7 @@ export function StudioEditor({
 
               <button
                 onClick={addMarkerAtPlayhead}
-                className="p-1.5 rounded border border-border text-text-muted hover:text-[#D4AF37] hover:border-[#D4AF37]/60 transition-colors"
+                className="p-1.5 rounded border border-border text-text-muted hover:text-accent hover:border-accent/60 transition-colors"
                 title="Tambah/hapus marker di playhead (M)"
               >
                 <Flag size={13} />
@@ -5734,7 +6425,7 @@ export function StudioEditor({
                 disabled={!loopValid}
                 className={`p-1.5 rounded border transition-colors disabled:opacity-35 ${
                   loopEnabled && loopValid
-                    ? "text-[#D4AF37] border-[#D4AF37]/60 bg-[#D4AF37]/10"
+                    ? "text-accent border-accent/60 bg-accent/10"
                     : "text-text-muted border-border hover:text-text-primary"
                 }`}
                 title="Loop rentang In/Out (I/O)"
@@ -5742,11 +6433,11 @@ export function StudioEditor({
                 <Repeat size={13} />
               </button>
 
-              <div className="h-4 w-[1px] bg-[#2E3544] mx-1" />
+              <div className="h-4 w-[1px] bg-border mx-1" />
 
               <button
                 onClick={() => zoomTo(pxPerSecRef.current / 1.25)}
-                className="p-1 rounded bg-surface hover:bg-[#202530] text-text-muted hover:text-text-primary"
+                className="p-1 rounded bg-surface hover:bg-border text-text-muted hover:text-text-primary"
                 title="Zoom Out (-)"
               >
                 <ZoomOut size={13} />
@@ -5758,20 +6449,20 @@ export function StudioEditor({
                 max={240}
                 value={pxPerSec}
                 onChange={(e) => zoomTo(Number(e.target.value))}
-                className="w-20 xl:w-24 accent-[#D4AF37] cursor-pointer h-1"
+                className="w-20 xl:w-24 accent-accent cursor-pointer h-1"
                 title="Zoom Timeline (Ctrl/Cmd + scroll)"
               />
 
               <button
                 onClick={() => zoomTo(pxPerSecRef.current * 1.25)}
-                className="p-1 rounded bg-surface hover:bg-[#202530] text-text-muted hover:text-text-primary"
+                className="p-1 rounded bg-surface hover:bg-border text-text-muted hover:text-text-primary"
                 title="Zoom In (+)"
               >
                 <ZoomIn size={13} />
               </button>
 
               <span
-                className="px-2 py-0.5 rounded bg-surface border border-border text-[10px] font-mono text-[#D4AF37]"
+                className="px-2 py-0.5 rounded bg-surface border border-border text-[10px] font-mono text-accent"
                 title="Durasi total timeline"
               >
                 {formatTime(duration)}
@@ -5789,12 +6480,12 @@ export function StudioEditor({
 
           {/* Transition palette: drag a card onto a V1 clip, or click to apply to
               the selected clip. Keeps every transition one gesture away. */}
-          <div className="px-3 py-1.5 border-b border-[#202530] bg-[#0D1016] flex items-center gap-2 overflow-x-auto shrink-0">
+          <div className="px-3 py-1.5 border-b border-border bg-[#0D1016] flex items-center gap-2 overflow-x-auto shrink-0">
             <span
               className="text-[10px] font-mono text-text-muted flex items-center gap-1 shrink-0"
               title="Tarik kartu transisi ke klip V1, atau klik untuk menerapkan ke klip terpilih"
             >
-              <Sparkles size={11} className="text-[#D4AF37]" /> TRANSISI
+              <Sparkles size={11} className="text-accent" /> TRANSISI
             </span>
             {TRANSITION_OPTIONS.map((option) => (
               <button
@@ -5817,8 +6508,8 @@ export function StudioEditor({
                 title={`${option.hint} — tarik ke klip V1 atau klik untuk klip terpilih`}
                 className={`px-2 py-0.5 rounded border text-[10px] flex items-center gap-1 shrink-0 cursor-grab active:cursor-grabbing transition-colors ${
                   transitionDragType === option.type
-                    ? "border-[#D4AF37] bg-[#D4AF37]/25 text-[#D4AF37]"
-                    : "border-[#2A3040] text-text-secondary hover:border-[#D4AF37]/70 hover:text-[#D4AF37]"
+                    ? "border-accent bg-accent/25 text-accent"
+                    : "border-border text-text-secondary hover:border-accent/70 hover:text-accent"
                 }`}
               >
                 <span className="font-mono text-[11px] leading-none">{option.glyph}</span>
@@ -5833,9 +6524,9 @@ export function StudioEditor({
           {/* Timecode Ruler & Track Lanes Container */}
           <div className="flex-1 flex overflow-hidden relative">
             {/* LEFT TRACK HEADERS (Fixed 180px width) */}
-            <div className="w-48 bg-[#10131A] border-r border-[#202530] flex flex-col shrink-0 select-none z-10">
+            <div className="w-48 bg-bg-2 border-r border-border flex flex-col shrink-0 select-none z-10">
               {/* Ruler Corner Spacer */}
-              <div className="h-6 border-b border-[#202530] bg-[#141720] px-3 flex items-center justify-between text-[10px] font-mono text-text-muted">
+              <div className="h-6 border-b border-border bg-surface px-3 flex items-center justify-between text-[10px] font-mono text-text-muted">
                 <span>TRACKS</span>
                 <span>VOL / MUTE</span>
               </div>
@@ -5864,8 +6555,8 @@ export function StudioEditor({
                       setDraggedTrackId(null);
                     }}
                     className={`relative px-3 flex items-center justify-between text-xs border-b border-[#1D212A] transition-colors ${
-                      track.isLocked ? "bg-black/30 opacity-75" : "bg-[#10131A] hover:bg-[#151922]"
-                    } ${draggedTrackId === track.id ? "ring-1 ring-inset ring-[#D4AF37]/70" : ""}`}
+                      track.isLocked ? "bg-black/30 opacity-75" : "bg-bg-2 hover:bg-[#151922]"
+                    } ${draggedTrackId === track.id ? "ring-1 ring-inset ring-accent/70" : ""}`}
                     style={{ height: trackHeight(track.id) }}
                   >
                     <div className="flex items-center gap-2 min-w-0">
@@ -5877,7 +6568,7 @@ export function StudioEditor({
                           e.dataTransfer.effectAllowed = "move";
                         }}
                         onDragEnd={() => setDraggedTrackId(null)}
-                        className="cursor-grab active:cursor-grabbing text-text-muted hover:text-[#D4AF37] text-[13px] leading-none shrink-0"
+                        className="cursor-grab active:cursor-grabbing text-text-muted hover:text-accent text-[13px] leading-none shrink-0"
                         title="Tarik untuk memindahkan urutan track"
                       >
                         ⠿
@@ -5885,7 +6576,7 @@ export function StudioEditor({
                       {track.type === "text" ? (
                         <Type size={13} className="text-violet-300 shrink-0" />
                       ) : track.type === "video" ? (
-                        <Film size={13} className="text-[#D4AF37] shrink-0" />
+                        <Film size={13} className="text-accent shrink-0" />
                       ) : track.id === "a1" ? (
                         <Mic size={13} className="text-emerald-400 shrink-0" />
                       ) : track.id === "a2" ? (
@@ -5901,7 +6592,7 @@ export function StudioEditor({
                       <button
                         onClick={() => void handleTrackAdd(track.id)}
                         disabled={track.isLocked}
-                        className="w-5 h-5 rounded border border-[#2A3040] text-[#D4AF37] hover:bg-[#D4AF37]/20 hover:border-[#D4AF37]/60 flex items-center justify-center text-xs leading-none shrink-0 disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer"
+                        className="w-5 h-5 rounded border border-border text-accent hover:bg-accent/20 hover:border-accent/60 flex items-center justify-center text-xs leading-none shrink-0 disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer"
                         title={
                           track.isLocked
                             ? "Track terkunci — buka kunci untuk menambah strip"
@@ -5913,14 +6604,14 @@ export function StudioEditor({
                       <div className="flex flex-col -my-1">
                         <button
                           onClick={() => moveTrack(track.id, "up")}
-                          className="text-text-muted hover:text-[#D4AF37] leading-none"
+                          className="text-text-muted hover:text-accent leading-none"
                           title="Pindahkan track ke atas"
                         >
                           <ChevronUp size={10} />
                         </button>
                         <button
                           onClick={() => moveTrack(track.id, "down")}
-                          className="text-text-muted hover:text-[#D4AF37] leading-none"
+                          className="text-text-muted hover:text-accent leading-none"
                           title="Pindahkan track ke bawah"
                         >
                           <ChevronDown size={10} />
@@ -5974,7 +6665,7 @@ export function StudioEditor({
                     <div
                       onMouseDown={(e) => startTrackResize(e, track.id)}
                       onDoubleClick={() => setTrackHeights((prev) => ({ ...prev, [track.id]: 44 }))}
-                      className="absolute bottom-0 left-0 right-0 h-1 cursor-row-resize hover:bg-[#D4AF37]/50 transition-colors"
+                      className="absolute bottom-0 left-0 right-0 h-1 cursor-row-resize hover:bg-accent/50 transition-colors"
                       title="Tarik untuk mengubah tinggi track (double-click = reset)"
                     />
                   </div>
@@ -5991,14 +6682,14 @@ export function StudioEditor({
                 onMouseDown={startPlayheadScrub}
                 onMouseMove={(e) => setRulerHoverTime(timeFromClientX(e.clientX))}
                 onMouseLeave={() => setRulerHoverTime(null)}
-                className="h-6 border-b border-[#202530] bg-[#141720] relative cursor-ew-resize select-none"
+                className="h-6 border-b border-border bg-surface relative cursor-ew-resize select-none"
                 style={{ width: `${Math.max(1200, (duration + 5) * pxPerSec)}px` }}
                 title="Klik atau tarik untuk menggeser playhead"
               >
                 {/* In/Out loop region */}
                 {loopValid && inPoint !== null && outPoint !== null && (
                   <div
-                    className="absolute inset-y-0 bg-[#D4AF37]/10 border-x border-[#D4AF37]/40 pointer-events-none"
+                    className="absolute inset-y-0 bg-accent/10 border-x border-accent/40 pointer-events-none"
                     style={{ left: `${inPoint * pxPerSec}px`, width: `${(outPoint - inPoint) * pxPerSec}px` }}
                   />
                 )}
@@ -6012,7 +6703,7 @@ export function StudioEditor({
                   return (
                     <div
                       key={`minor-${index}`}
-                      className="absolute bottom-0 h-1.5 border-l border-[#2B303C]/40 pointer-events-none"
+                      className="absolute bottom-0 h-1.5 border-l border-border/40 pointer-events-none"
                       style={{ left: `${sec * pxPerSec}px` }}
                     />
                   );
@@ -6025,7 +6716,7 @@ export function StudioEditor({
                   return (
                     <div
                       key={`major-${index}`}
-                      className="absolute top-0 bottom-0 border-l border-[#2B303C]/70 flex items-end pl-1 pb-0.5 text-[9px] font-mono text-text-muted pointer-events-none"
+                      className="absolute top-0 bottom-0 border-l border-border/70 flex items-end pl-1 pb-0.5 text-[9px] font-mono text-text-muted pointer-events-none"
                       style={{ left: `${sec * pxPerSec}px` }}
                     >
                       <span>{formatRulerLabel(sec, rulerStep)}</span>
@@ -6067,13 +6758,13 @@ export function StudioEditor({
                           e.stopPropagation();
                           setMarkerEdit({ time: marker, label });
                         }}
-                        className="text-[#D4AF37] hover:text-white"
+                        className="text-accent hover:text-white"
                         title={`Marker ${formatTime(marker)} — klik untuk lompat, double-click untuk label`}
                       >
                         <Flag size={9} className="drop-shadow" />
                       </button>
                       {label && (
-                        <span className="absolute left-1 top-3 whitespace-nowrap px-1 py-0.5 rounded bg-black/85 border border-[#D4AF37]/40 text-[8px] font-mono text-[#D4AF37] pointer-events-none max-w-[120px] truncate">
+                        <span className="absolute left-1 top-3 whitespace-nowrap px-1 py-0.5 rounded bg-black/85 border border-accent/40 text-[8px] font-mono text-accent pointer-events-none max-w-[120px] truncate">
                           {label}
                         </span>
                       )}
@@ -6096,7 +6787,7 @@ export function StudioEditor({
                 {/* PLAYHEAD PIN ON RULER */}
                 <div
                   onMouseDown={startPlayheadScrub}
-                  className="absolute top-0 w-3 h-3 bg-[#D4AF37] rotate-45 -translate-x-1.5 -translate-y-1 shadow cursor-ew-resize pointer-events-auto z-30"
+                  className="absolute top-0 w-3 h-3 bg-accent rotate-45 -translate-x-1.5 -translate-y-1 shadow cursor-ew-resize pointer-events-auto z-30"
                   style={{ left: `${currentTime * pxPerSec}px` }}
                   title="Tarik playhead untuk scrub"
                 />
@@ -6117,7 +6808,7 @@ export function StudioEditor({
               >
                 {/* GLOBAL PLAYHEAD VERTICAL LINE */}
                 <div
-                  className="absolute top-0 w-[2px] bg-[#D4AF37] shadow-[0_0_8px_#D4AF37] pointer-events-none z-30"
+                  className="absolute top-0 w-[2px] bg-accent shadow-[0_0_8px_#D4AF37] pointer-events-none z-30"
                   style={{ left: `${currentTime * pxPerSec}px`, height: totalTrackHeight }}
                 />
 
@@ -6134,11 +6825,11 @@ export function StudioEditor({
                 )}
 
                 {/* TRACK 1: V1 VIDEO TRACK */}
-                <div data-track-lane="v1" className="relative flex items-center bg-[#0F1218]/40 border-b border-[#1B202A] shrink-0" style={{ height: trackHeight("v1"), order: laneOrder("v1") }}>
+                <div data-track-lane="v1" className="relative flex items-center bg-[#0F1218]/40 border-b border-surface shrink-0" style={{ height: trackHeight("v1"), order: laneOrder("v1") }}>
                   {/* Drop Target Indicator Line (CapCut-style visual insertion marker) */}
                   {dragTargetTrack === "v1" && dropIndicatorX !== null && (
                     <div
-                      className="absolute top-0 bottom-0 w-[3px] bg-[#D4AF37] shadow-[0_0_10px_#D4AF37] z-30 pointer-events-none animate-pulse"
+                      className="absolute top-0 bottom-0 w-[3px] bg-accent shadow-[0_0_10px_#D4AF37] z-30 pointer-events-none animate-pulse"
                       style={{ left: `${dropIndicatorX}px` }}
                     />
                   )}
@@ -6192,11 +6883,11 @@ export function StudioEditor({
                         }}
                         className={`absolute rounded-lg border group cursor-grab active:cursor-grabbing flex items-center justify-between px-2 overflow-hidden shadow-sm select-none ${
                           isDraggingThis
-                            ? "opacity-70 border-[#D4AF37] shadow-xl z-20"
+                            ? "opacity-70 border-accent shadow-xl z-20"
                             : isSelected
-                            ? "bg-[#D4AF37]/25 border-[#D4AF37] text-[#D4AF37] shadow-[0_0_10px_rgba(212,175,55,0.2)] z-10"
-                            : "bg-[#181C26] border-[#2E3544] text-text-secondary hover:border-[#D4AF37]/60"
-                        } ${transitionDropShotId === shot.id ? "ring-2 ring-inset ring-[#D4AF37]" : ""}`}
+                            ? "bg-accent/25 border-accent text-accent shadow-[0_0_10px_rgba(212,175,55,0.2)] z-10"
+                            : "bg-surface border-border text-text-secondary hover:border-accent/60"
+                        } ${transitionDropShotId === shot.id ? "ring-2 ring-inset ring-accent" : ""}`}
                         style={{
                           left: `${start * pxPerSec}px`,
                           width: `${dur * pxPerSec}px`,
@@ -6217,7 +6908,7 @@ export function StudioEditor({
                         {/* Left Trim Handle */}
                         <div
                           onMouseDown={(e) => startTrimDrag(e, shot.id, "left")}
-                          className={`absolute left-0 top-0 bottom-0 w-3 hover:bg-[#D4AF37] opacity-0 group-hover:opacity-100 transition-opacity z-20 ${
+                          className={`absolute left-0 top-0 bottom-0 w-3 hover:bg-accent opacity-0 group-hover:opacity-100 transition-opacity z-20 ${
                             v1Locked ? "cursor-not-allowed" : "cursor-ew-resize"
                           }`}
                           title={v1Locked ? "Track V1 terkunci" : "Tarik untuk Trim Awal Klip"}
@@ -6260,7 +6951,7 @@ export function StudioEditor({
                         {/* Right Trim Handle */}
                         <div
                           onMouseDown={(e) => startTrimDrag(e, shot.id, "right")}
-                          className={`absolute right-0 top-0 bottom-0 w-3 hover:bg-[#D4AF37] opacity-0 group-hover:opacity-100 transition-opacity z-20 ${
+                          className={`absolute right-0 top-0 bottom-0 w-3 hover:bg-accent opacity-0 group-hover:opacity-100 transition-opacity z-20 ${
                             v1Locked ? "cursor-not-allowed" : "cursor-ew-resize"
                           }`}
                           title={v1Locked ? "Track V1 terkunci" : "Tarik untuk Trim Akhir Klip"}
@@ -6271,7 +6962,7 @@ export function StudioEditor({
                 </div>
 
                 {/* TRACK 2: V2 OVERLAY & JUDUL */}
-                <div data-track-lane="v2" className={`relative flex items-center bg-[#0B0E14]/30 border-b border-[#1B202A] shrink-0 ${dragLaneTarget === "v2" ? "ring-1 ring-inset ring-[#D4AF37]/70" : ""}`} style={{ height: trackHeight("v2"), order: laneOrder("v2") }}>
+                <div data-track-lane="v2" className={`relative flex items-center bg-bg/30 border-b border-surface shrink-0 ${dragLaneTarget === "v2" ? "ring-1 ring-inset ring-accent/70" : ""}`} style={{ height: trackHeight("v2"), order: laneOrder("v2") }}>
                   {/* Cross-track V2 Drop Target Preview */}
                   {dragTargetTrack === "v2" && dropIndicatorX !== null && (
                     <div
@@ -6360,7 +7051,7 @@ export function StudioEditor({
                     </button>
                     <button
                       onClick={() => void openMediaPicker("v2")}
-                      className="h-6 px-2 rounded bg-surface border border-border text-[10px] text-text-muted hover:text-[#D4AF37]"
+                      className="h-6 px-2 rounded bg-surface border border-border text-[10px] text-text-muted hover:text-accent"
                       title="Tambah overlay dari aset terdaftar"
                     >
                       + Overlay
@@ -6369,7 +7060,7 @@ export function StudioEditor({
                 </div>
 
                 {/* TRACK 2b: T1 TEXT & SUBTITLE */}
-                <div data-track-lane="t1" className={`relative flex items-center bg-[#10131A]/40 border-b border-[#1B202A] shrink-0 ${dragLaneTarget === "t1" ? "ring-1 ring-inset ring-[#D4AF37]/70" : ""}`} style={{ height: trackHeight("t1"), order: laneOrder("t1") }}>
+                <div data-track-lane="t1" className={`relative flex items-center bg-bg-2/40 border-b border-surface shrink-0 ${dragLaneTarget === "t1" ? "ring-1 ring-inset ring-accent/70" : ""}`} style={{ height: trackHeight("t1"), order: laneOrder("t1") }}>
                   {overlays
                     .filter((o) => o.kind === "text" && (o.trackId || "t1") === "t1")
                     .map((ov) => (
@@ -6459,7 +7150,7 @@ export function StudioEditor({
                 </div>
 
                 {/* TRACK 3: A1 VOICEOVER TTS */}
-                <div data-track-lane="a1" className="relative flex items-center bg-[#0E1513]/40 border-b border-[#1B202A] shrink-0" style={{ height: trackHeight("a1"), order: laneOrder("a1") }}>
+                <div data-track-lane="a1" className="relative flex items-center bg-[#0E1513]/40 border-b border-surface shrink-0" style={{ height: trackHeight("a1"), order: laneOrder("a1") }}>
                   {clipRanges.map(({ shot, start, dur }) => {
                     const ttsStart = Math.max(0, shot.ttsTrimStart || 0);
                     const ttsDuration = Number(shot.ttsDuration);
@@ -6563,7 +7254,7 @@ export function StudioEditor({
                 </div>
 
                 {/* TRACK 4: A2 SFX FOLEY */}
-                <div data-track-lane="a2" className={`relative flex items-center bg-[#15120E]/40 border-b border-[#1B202A] shrink-0 ${dragLaneTarget === "a2" ? "ring-1 ring-inset ring-[#D4AF37]/70" : ""}`} style={{ height: trackHeight("a2"), order: laneOrder("a2") }}>
+                <div data-track-lane="a2" className={`relative flex items-center bg-[#15120E]/40 border-b border-surface shrink-0 ${dragLaneTarget === "a2" ? "ring-1 ring-inset ring-accent/70" : ""}`} style={{ height: trackHeight("a2"), order: laneOrder("a2") }}>
                   {sfxClips.filter((sfx) => (sfx.trackId || "a2") === "a2").map((sfx) => (
                     <div
                       key={sfx.id}
@@ -6677,11 +7368,29 @@ export function StudioEditor({
                 </div>
 
                 {/* TRACK 5: A3 FLOW MUSIC */}
-                <div data-track-lane="a3" className={`relative flex items-center bg-[#140E1A]/40 border-b border-[#1B202A] shrink-0 ${dragLaneTarget === "a3" ? "ring-1 ring-inset ring-[#D4AF37]/70" : ""}`} style={{ height: trackHeight("a3"), order: laneOrder("a3") }}>
-                  {musicCues.filter((cue) => (cue.trackId || "a3") === "a3").map((cue) => {
+                <div data-track-lane="a3" className={`relative flex items-center bg-[#140E1A]/40 border-b border-surface shrink-0 ${dragLaneTarget === "a3" ? "ring-1 ring-inset ring-accent/70" : ""}`} style={{ height: trackHeight("a3"), order: laneOrder("a3") }}>
+                  {musicOverlapWarnings.length > 0 && (
+                    <span
+                      className="absolute right-1 top-0.5 z-40 px-1 py-0.5 rounded bg-amber-500/20 border border-amber-400/50 text-[8px] font-mono text-amber-300"
+                      title={`${musicOverlapWarnings.length} tumpang tindih BGM; fade silang otomatis diterapkan di preview dan render`}
+                    >
+                      xfade {musicOverlapWarnings.length}
+                    </span>
+                  )}
+                  {(() => {
+                    const laneCues = musicCues.filter((cue) => (cue.trackId || "a3") === "a3");
+                    const layout = layoutMusicCueRows(laneCues);
+                    const laneHeight = trackHeight("a3");
+                    const gap = 2;
+                    const stacked = layout.rowCount > 1;
+                    const rowHeight = stacked
+                      ? Math.max(12, (laneHeight - gap * (layout.rowCount + 1)) / layout.rowCount)
+                      : Math.max(18, laneHeight - 14);
+                    return laneCues.map((cue) => {
                     const trim = cueTrimPreview?.id === cue.id ? cueTrimPreview : null;
                     const cueStart = trim?.startTime ?? num(cue.startTime, 0);
                     const cueDuration = Math.max(0.5, trim?.duration ?? num(cue.duration, duration));
+                    const row = layout.rows.get(cue.id) ?? 0;
                     return (
                       <div
                         key={cue.id}
@@ -6694,7 +7403,9 @@ export function StudioEditor({
                           setSelectedOverlayId(null);
                           setSelectedSfxId(null);
                         }}
-                        className={`absolute rounded bg-purple-950/50 border px-2 flex items-center justify-between text-[10px] font-mono text-purple-200 overflow-hidden cursor-pointer ${
+                        className={`absolute rounded border px-2 flex items-center justify-between text-[10px] font-mono text-purple-200 overflow-hidden cursor-pointer ${
+                          stacked && row === 1 ? "bg-purple-900/65" : "bg-purple-950/50"
+                        } ${
                           bgmSelected
                             ? "border-purple-400 shadow-[0_0_8px_rgba(168,85,247,0.3)]"
                             : "border-purple-500/40 hover:border-purple-400/70"
@@ -6702,8 +7413,10 @@ export function StudioEditor({
                         style={{
                           left: `${cueStart * pxPerSec}px`,
                           width: `${Math.max(28, cueDuration * pxPerSec)}px`,
-                          top: Math.max(3, (trackHeight("a3") - Math.max(18, trackHeight("a3") - 14)) / 2),
-                          height: Math.max(18, trackHeight("a3") - 14),
+                          top: stacked
+                            ? gap + row * (rowHeight + gap)
+                            : Math.max(3, (laneHeight - rowHeight) / 2),
+                          height: rowHeight,
                         }}
                         title={`${cue.mood} • ${cue.prompt}\n${cue.source === "library" ? "Dipakai ulang dari library" : "Dibuat Flow Music"}`}
                       >
@@ -6727,7 +7440,8 @@ export function StudioEditor({
                         />
                       </div>
                     );
-                  })}
+                    });
+                  })()}
                   {musicCues.filter((cue) => (cue.trackId || "a3") === "a3").length === 0 &&
                     project.soundtrack?.audioUrl &&
                     (project.soundtrack.trackId || "a3") === "a3" && (
@@ -6807,9 +7521,9 @@ export function StudioEditor({
                     <div
                       key={extra.id}
                       data-track-lane={extra.id}
-                      className={`relative flex items-center border-b border-[#1B202A] shrink-0 ${
-                        extra.type === "video" ? "bg-[#0B0E14]/30" : extra.type === "text" ? "bg-[#10131A]/40" : "bg-[#15120E]/40"
-                      } ${dragLaneTarget === extra.id ? "ring-1 ring-inset ring-[#D4AF37]/70" : ""}`}
+                      className={`relative flex items-center border-b border-surface shrink-0 ${
+                        extra.type === "video" ? "bg-bg/30" : extra.type === "text" ? "bg-bg-2/40" : "bg-[#15120E]/40"
+                      } ${dragLaneTarget === extra.id ? "ring-1 ring-inset ring-accent/70" : ""}`}
                       style={{ height: trackHeight(extra.id), order: laneOrder(extra.id) }}
                     >
                       {visualClips.map((ov) => (
@@ -6900,10 +7614,19 @@ export function StudioEditor({
                           <span className="relative z-10 opacity-70 shrink-0">{(sfx.gain * 100).toFixed(0)}%</span>
                         </div>
                       ))}
-                      {laneCues.map((cue) => {
+                      {(() => {
+                        const layout = layoutMusicCueRows(laneCues);
+                        const laneHeight = trackHeight(extra.id);
+                        const gap = 2;
+                        const stacked = layout.rowCount > 1;
+                        const rowHeight = stacked
+                          ? Math.max(12, (laneHeight - gap * (layout.rowCount + 1)) / layout.rowCount)
+                          : Math.max(18, laneHeight - 14);
+                        return laneCues.map((cue) => {
                         const trim = cueTrimPreview?.id === cue.id ? cueTrimPreview : null;
                         const cueStart = trim?.startTime ?? num(cue.startTime, 0);
                         const cueDuration = Math.max(0.5, trim?.duration ?? num(cue.duration, duration));
+                        const row = layout.rows.get(cue.id) ?? 0;
                         return (
                           <div
                             key={cue.id}
@@ -6916,7 +7639,9 @@ export function StudioEditor({
                               setSelectedNarrationShotId(null);
                               setSelectedShotIds([]);
                             }}
-                            className={`absolute rounded bg-purple-950/50 border px-2 flex items-center justify-between text-[10px] font-mono text-purple-200 overflow-hidden cursor-grab active:cursor-grabbing ${
+                            className={`absolute rounded border px-2 flex items-center justify-between text-[10px] font-mono text-purple-200 overflow-hidden cursor-grab active:cursor-grabbing ${
+                              stacked && row === 1 ? "bg-purple-900/65" : "bg-purple-950/50"
+                            } ${
                               bgmSelected && selectedCueId === cue.id
                                 ? "border-purple-400 shadow-[0_0_8px_rgba(168,85,247,0.3)]"
                                 : "border-purple-500/40 hover:border-purple-400/70"
@@ -6924,8 +7649,10 @@ export function StudioEditor({
                             style={{
                               left: `${cueStart * pxPerSec}px`,
                               width: `${Math.max(28, cueDuration * pxPerSec)}px`,
-                              top: Math.max(3, (trackHeight(extra.id) - Math.max(18, trackHeight(extra.id) - 14)) / 2),
-                              height: Math.max(18, trackHeight(extra.id) - 14),
+                              top: stacked
+                                ? gap + row * (rowHeight + gap)
+                                : Math.max(3, (laneHeight - rowHeight) / 2),
+                              height: rowHeight,
                             }}
                             title={`${cue.mood} • ${cue.prompt}`}
                           >
@@ -6933,7 +7660,8 @@ export function StudioEditor({
                             <span className="relative z-10 truncate">🎵 {cue.mood}</span>
                           </div>
                         );
-                      })}
+                        });
+                      })()}
                       {laneSoundtrack && (
                         <div
                           onMouseDown={(e) => startBgmDrag(e)}
@@ -6968,7 +7696,7 @@ export function StudioEditor({
                       <div className="absolute right-1 flex items-center gap-1">
                         <button
                           onClick={() => void handleTrackAdd(extra.id)}
-                          className="h-6 px-2 rounded bg-surface border border-border text-[10px] text-text-secondary hover:border-[#D4AF37]"
+                          className="h-6 px-2 rounded bg-surface border border-border text-[10px] text-text-secondary hover:border-accent"
                           title={`Tambah isi ke ${extra.name}`}
                         >
                           + {extra.type === "text" ? "Teks" : extra.type === "video" ? "Media" : "Audio"}
@@ -6992,10 +7720,10 @@ export function StudioEditor({
       </div>
 
       {/* Keyboard shortcut reference bar */}
-      <div className="border-t border-[#202530] bg-[#0B0E14] shrink-0">
+      <div className="border-t border-border bg-bg shrink-0">
         <button
           onClick={() => setShortcutsOpen((open) => !open)}
-          className="w-full h-6 px-4 flex items-center justify-between text-[10px] font-mono text-text-muted hover:text-[#D4AF37] transition-colors cursor-pointer"
+          className="w-full h-6 px-4 flex items-center justify-between text-[10px] font-mono text-text-muted hover:text-accent transition-colors cursor-pointer"
         >
           <span className="flex items-center gap-1.5">
             <Keyboard size={11} />
@@ -7010,7 +7738,7 @@ export function StudioEditor({
           <div className="px-4 pb-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px] font-mono text-text-muted">
             {SHORTCUT_ITEMS.map(([keys, label]) => (
               <span key={`${keys}-${label}`} className="flex items-center gap-1">
-                <kbd className="px-1 py-0.5 rounded bg-[#181C26] border border-[#2A3040] text-[#D4AF37] text-[9px] font-mono">
+                <kbd className="px-1 py-0.5 rounded bg-surface border border-border text-accent text-[9px] font-mono">
                   {keys}
                 </kbd>
                 <span>{label}</span>
@@ -7042,7 +7770,7 @@ export function StudioEditor({
                 if (e.key === "Enter") saveMarkerLabel();
                 if (e.key === "Escape") setMarkerEdit(null);
               }}
-              className="w-full px-3 py-2 rounded bg-[#0E1015] border border-[#2A3040] text-sm text-text-primary"
+              className="w-full px-3 py-2 rounded bg-bg border border-border text-sm text-text-primary"
               placeholder="mis. Hook, CTA, Beat drop"
             />
             <div className="flex justify-end gap-2">
@@ -7054,7 +7782,7 @@ export function StudioEditor({
               </button>
               <button
                 onClick={saveMarkerLabel}
-                className="px-3 py-1.5 rounded bg-[#D4AF37] text-black text-xs font-semibold"
+                className="px-3 py-1.5 rounded bg-accent text-accent-ink text-xs font-semibold"
               >
                 Simpan
               </button>
@@ -7087,7 +7815,7 @@ export function StudioEditor({
                   <button
                     key={a.id}
                     onClick={() => pickAsset(a)}
-                    className="w-full text-left px-3 py-2 rounded-lg bg-[#181C26] border border-border hover:border-[#D4AF37] text-xs"
+                    className="w-full text-left px-3 py-2 rounded-lg bg-surface border border-border hover:border-accent text-xs"
                   >
                     <div className="font-mono text-text-primary truncate">{a.filename}</div>
                     <div className="text-text-muted text-[10px]">
@@ -7103,7 +7831,7 @@ export function StudioEditor({
             <div className="px-4 py-3 border-t border-border flex justify-end">
               <button
                 onClick={() => void importMediaForPicker(mediaPicker)}
-                className="px-3 py-1.5 rounded-lg bg-surface border border-[#D4AF37]/40 text-[#D4AF37] text-xs font-semibold"
+                className="px-3 py-1.5 rounded-lg bg-surface border border-accent/40 text-accent text-xs font-semibold"
               >
                 {pickerIsAudio ? "Impor Berkas Audio" : "Impor Video Overlay"}
               </button>
@@ -7125,6 +7853,7 @@ export function StudioEditor({
             });
             if (result?.success && result.filePath) {
               const timelineRevision = project.timelineRevision || 0;
+              const renderedAt = Date.now();
               onUpdateProject({
                 ...project,
                 renderState: {
@@ -7132,7 +7861,11 @@ export function StudioEditor({
                   masterVideoPath: result.filePath,
                   timelineRevision,
                   executionId: project.renderState?.executionId,
-                  renderedAt: Date.now(),
+                  renderedAt,
+                  // The contract records exactly which timeline/prompt/media
+                  // produced this master, so a later edit can mark it outdated
+                  // for the right reason instead of only by timestamp.
+                  contract: buildRenderContract(project, { at: renderedAt }),
                   history: [
                     ...(project.renderState?.history || []),
                     {
@@ -7163,7 +7896,7 @@ export function StudioEditor({
           return (
             <div
               data-transition-popover
-              className="fixed z-50 w-64 bg-[#161922] border border-[#2B303C] rounded-xl shadow-2xl p-2.5 text-text-primary backdrop-blur-md"
+              className="fixed z-50 w-64 bg-surface border border-border rounded-xl shadow-2xl p-2.5 text-text-primary backdrop-blur-md"
               style={{ left: `${transitionPopover.x}px`, top: `${transitionPopover.y}px` }}
               onClick={(e) => e.stopPropagation()}
               onMouseDown={(e) => e.stopPropagation()}
@@ -7189,8 +7922,8 @@ export function StudioEditor({
                     data-transition-option={option.type}
                     className={`px-1 py-1 rounded border text-[10px] flex flex-col items-center gap-0.5 transition-colors ${
                       current.type === option.type
-                        ? "border-[#D4AF37] bg-[#D4AF37]/20 text-[#D4AF37]"
-                        : "border-[#2A3040] text-text-secondary hover:border-[#D4AF37]/60"
+                        ? "border-accent bg-accent/20 text-accent"
+                        : "border-border text-text-secondary hover:border-accent/60"
                     }`}
                   >
                     <span className="font-mono text-[12px] leading-none">{option.glyph}</span>
@@ -7198,10 +7931,10 @@ export function StudioEditor({
                   </button>
                 ))}
               </div>
-              <div className="mt-2 pt-2 border-t border-[#252B38]">
+              <div className="mt-2 pt-2 border-t border-border">
                 <div className="flex items-center justify-between text-[10px] text-text-muted mb-1">
                   <span>Durasi transisi</span>
-                  <span className="font-mono text-[#D4AF37]">{current.durationSeconds.toFixed(1)}s</span>
+                  <span className="font-mono text-accent">{current.durationSeconds.toFixed(1)}s</span>
                 </div>
                 <input
                   type="range"
@@ -7223,7 +7956,7 @@ export function StudioEditor({
                     if (current.type === "cut") return;
                     applyTransitionToShot(shot.id, edge, current.type, Number((e.target as HTMLInputElement).value));
                   }}
-                  className="w-full accent-[#D4AF37] disabled:opacity-40"
+                  className="w-full accent-accent disabled:opacity-40"
                   title="Geser untuk mengubah durasi transisi"
                 />
               </div>
@@ -7234,11 +7967,11 @@ export function StudioEditor({
       {/* Floating Right-Click Context Menu for Timeline Clips */}
       {clipContextMenu && (
         <div
-          className="fixed z-50 bg-[#161922] border border-[#2B303C] rounded-xl shadow-2xl py-1 w-52 text-xs text-text-primary backdrop-blur-md animate-in fade-in zoom-in-95"
+          className="fixed z-50 bg-surface border border-border rounded-xl shadow-2xl py-1 w-52 text-xs text-text-primary backdrop-blur-md animate-in fade-in zoom-in-95"
           style={{ left: `${clipContextMenu.x}px`, top: `${clipContextMenu.y}px` }}
           onClick={(e) => e.stopPropagation()}
         >
-          <div className="px-3 py-1.5 border-b border-[#252B38] text-[10px] font-mono text-text-muted">
+          <div className="px-3 py-1.5 border-b border-border text-[10px] font-mono text-text-muted">
             Opsi Klip #{project.shots.find((s) => s.id === clipContextMenu.shotId)?.shotNumber || ""}
           </div>
           <button
@@ -7247,9 +7980,9 @@ export function StudioEditor({
               setClipContextMenu(null);
               handleReplaceFootage(shotId);
             }}
-            className="w-full px-3 py-1.5 text-left hover:bg-[#D4AF37]/20 hover:text-[#D4AF37] flex items-center gap-2 transition-colors cursor-pointer"
+            className="w-full px-3 py-1.5 text-left hover:bg-accent/20 hover:text-accent flex items-center gap-2 transition-colors cursor-pointer"
           >
-            <RefreshCw size={13} className="text-[#D4AF37]" />
+            <RefreshCw size={13} className="text-accent" />
             <span>Ganti Media (Replace)</span>
           </button>
           <button
@@ -7257,7 +7990,7 @@ export function StudioEditor({
               setClipContextMenu(null);
               handleSplitAtPlayhead();
             }}
-            className="w-full px-3 py-1.5 text-left hover:bg-surface hover:text-[#D4AF37] flex items-center gap-2 transition-colors cursor-pointer"
+            className="w-full px-3 py-1.5 text-left hover:bg-surface hover:text-accent flex items-center gap-2 transition-colors cursor-pointer"
           >
             <Scissors size={13} />
             <span>Split pada Playhead (S)</span>
@@ -7267,12 +8000,12 @@ export function StudioEditor({
               setClipContextMenu(null);
               handleDuplicateClip();
             }}
-            className="w-full px-3 py-1.5 text-left hover:bg-surface hover:text-[#D4AF37] flex items-center gap-2 transition-colors cursor-pointer"
+            className="w-full px-3 py-1.5 text-left hover:bg-surface hover:text-accent flex items-center gap-2 transition-colors cursor-pointer"
           >
             <Copy size={13} />
             <span>Duplikat Klip</span>
           </button>
-          <div className="h-[1px] bg-[#252B38] my-1" />
+          <div className="h-[1px] bg-border my-1" />
           <button
             onClick={() => {
               const shotId = clipContextMenu.shotId;
@@ -7333,7 +8066,7 @@ export function StudioEditor({
             <Film size={13} />
             <span>Pindahkan ke Track V2 (Overlay)</span>
           </button>
-          <div className="h-[1px] bg-[#252B38] my-1" />
+          <div className="h-[1px] bg-border my-1" />
           <button
             onClick={() => {
               setClipContextMenu(null);
@@ -7350,11 +8083,11 @@ export function StudioEditor({
       {/* Floating Right-Click Context Menu for Track V2 Overlays */}
       {overlayContextMenu && (
         <div
-          className="fixed z-50 bg-[#161922] border border-[#2B303C] rounded-xl shadow-2xl py-1 w-56 text-xs text-text-primary backdrop-blur-md animate-in fade-in zoom-in-95"
+          className="fixed z-50 bg-surface border border-border rounded-xl shadow-2xl py-1 w-56 text-xs text-text-primary backdrop-blur-md animate-in fade-in zoom-in-95"
           style={{ left: `${overlayContextMenu.x}px`, top: `${overlayContextMenu.y}px` }}
           onClick={(e) => e.stopPropagation()}
         >
-          <div className="px-3 py-1.5 border-b border-[#252B38] text-[10px] font-mono text-sky-300">
+          <div className="px-3 py-1.5 border-b border-border text-[10px] font-mono text-sky-300">
             Opsi Overlay / Teks
           </div>
           <button
@@ -7363,9 +8096,9 @@ export function StudioEditor({
               setOverlayContextMenu(null);
               handleMoveOverlayToV1(ovId);
             }}
-            className="w-full px-3 py-1.5 text-left hover:bg-[#D4AF37]/20 hover:text-[#D4AF37] flex items-center gap-2 transition-colors cursor-pointer"
+            className="w-full px-3 py-1.5 text-left hover:bg-accent/20 hover:text-accent flex items-center gap-2 transition-colors cursor-pointer"
           >
-            <Film size={13} className="text-[#D4AF37]" />
+            <Film size={13} className="text-accent" />
             <span>Pindahkan ke Track V1 (Main Shot)</span>
           </button>
           <button
@@ -7409,7 +8142,7 @@ export function StudioEditor({
               </button>
             );
           })()}
-          <div className="h-[1px] bg-[#252B38] my-1" />
+          <div className="h-[1px] bg-border my-1" />
           <button
             onClick={() => {
               const ovId = overlayContextMenu.overlayId;
@@ -7432,7 +8165,7 @@ export function StudioEditor({
             <ArrowDownToLine size={13} />
             <span>Kirim ke Belakang</span>
           </button>
-          <div className="h-[1px] bg-[#252B38] my-1" />
+          <div className="h-[1px] bg-border my-1" />
           <button
             onClick={() => {
               const ovId = overlayContextMenu.overlayId;

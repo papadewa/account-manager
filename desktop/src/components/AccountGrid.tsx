@@ -53,7 +53,7 @@ export function AccountGrid({ groups, accounts, selectedGroupId, search, onLaunc
               <span className="ml-auto">{a.profileId}</span>
             </div>
             <div className="mt-4 grid grid-cols-2 gap-2">
-              <button onClick={()=>onLaunch(a)} className="col-span-2 h-9 rounded-input bg-gradient-to-br from-accent to-accent-2 text-sidebar font-semibold text-sm shadow-gold-glow hover:brightness-110 flex items-center justify-center gap-2 transition-all">
+              <button onClick={()=>onLaunch(a)} className="col-span-2 h-9 rounded-input bg-gradient-to-br from-accent to-accent-2 text-accent-ink font-semibold text-sm shadow-gold-glow hover:brightness-110 flex items-center justify-center gap-2 transition-all">
                 <Play size={14} className="fill-current" /> Launch Isolated Window
               </button>
               <button onClick={()=>onEdit(a)} className="h-8 rounded-input bg-bg border border-border text-xs text-text-secondary hover:border-accent/30 flex items-center justify-center gap-1.5 transition-colors">

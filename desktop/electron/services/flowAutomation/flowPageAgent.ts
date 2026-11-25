@@ -12,6 +12,7 @@ import {
   FlowDownloadClassification,
 } from "./flowAutomationTypes.js";
 import { flowLogger } from "./flowAutomationLogger.js";
+import { resolveOmniFlashModel } from "../../../../shared/omniFlash.js";
 import {
   evaluateSubmissionAcceptance,
   validatePromptReadback,
@@ -265,6 +266,7 @@ export class FlowPageAgent {
   ): Promise<{
     success: boolean;
     appliedAspect: string;
+    appliedModel?: string;
     appliedDuration: number;
     actualPillText?: string;
     availableDurations?: number[];
@@ -274,6 +276,8 @@ export class FlowPageAgent {
     const script = `
       const targetAspect = ${JSON.stringify(config.aspectRatio)};
       const requestedDuration = ${Number(config.durationSeconds || 8)};
+      const targetModel = ${JSON.stringify(config.videoModel || "")};
+      const targetModelVersion = ${JSON.stringify(resolveOmniFlashModel(config.videoModel).version)};
 
       const normalize = (value) => (value || '').replace(/\\s+/g, ' ').trim().toLowerCase();
       const isVisible = (el) => {
@@ -355,10 +359,6 @@ export class FlowPageAgent {
         return fail('FLOW_SETTINGS_PILL_NOT_FOUND: Tombol pengaturan video Google Flow tidak ditemukan.');
       }
 
-      const openPanel = async () => {
-        triggerFullClick(pill);
-        await new Promise(r => setTimeout(r, 700));
-      };
       const durationOptions = () => {
         const values = [];
         for (const el of controls()) {
@@ -368,13 +368,105 @@ export class FlowPageAgent {
         }
         return Array.from(new Set(values)).sort((a, b) => a - b);
       };
+      const isPanelOpen = () => durationOptions().length > 0;
+      const togglePanel = async () => {
+        triggerFullClick(findPill() || pill);
+        await new Promise(r => setTimeout(r, 700));
+      };
       const ensurePanelOpen = async () => {
-        if (durationOptions().length > 0) return;
-        await openPanel();
+        if (isPanelOpen()) return true;
+        await togglePanel();
+        if (isPanelOpen()) return true;
+        // Flow animates the sheet; wait one more frame before treating it as closed.
+        await new Promise(r => setTimeout(r, 400));
+        return isPanelOpen();
       };
 
-      await openPanel();
+      // Open the sheet exactly once. It used to be opened twice (openPanel then
+      // ensurePanelOpen), so the toggle closed it again and every option query
+      // afterwards came back empty.
       await ensurePanelOpen();
+
+      // The model is chosen before the duration menu is read: Omni 1.1 exposes
+      // only 4/6/8/10s while 1.2 exposes every second from 3s to 15s.
+      const modelPattern = (version) => new RegExp('(^|[^0-9])' + version.replace('.', '[._ ]?') + '([^0-9]|$)');
+      const targetVersionRe = targetModel ? modelPattern(targetModelVersion) : null;
+      const otherVersionRe = targetModel ? modelPattern(targetModelVersion === '1.1' ? '1.2' : '1.1') : null;
+      const modelOptionMatches = (labelText) => {
+        if (!targetVersionRe) return false;
+        const label = String(labelText || '').toLowerCase();
+        if (!/omni|flash|veo/.test(label)) return false;
+        if (otherVersionRe && otherVersionRe.test(label)) return false;
+        return targetVersionRe.test(label);
+      };
+      const findModelOption = () => {
+        if (!targetVersionRe) return null;
+        for (const b of controls()) {
+          if (!isVisible(b) || b === pill || (b.contains && b.contains(pill))) continue;
+          if (modelOptionMatches(labelOf(b))) return b;
+        }
+        return null;
+      };
+      let modelSelected = !targetModel;
+      let modelEvidence = targetModel ? '' : 'not-requested';
+      if (targetModel) {
+        let option = findModelOption();
+        if (option && isSelected(option)) {
+          modelSelected = true;
+          modelEvidence = 'panel-selected';
+        }
+        if (!option) {
+          // The sheet shows the active model as a row that expands into the menu.
+          let trigger = null;
+          for (const b of controls()) {
+            if (!isVisible(b) || b === pill || (b.contains && b.contains(pill))) continue;
+            const label = labelOf(b);
+            if (/omni|veo|model/.test(label) && !durationOf(label)) {
+              trigger = b;
+              break;
+            }
+          }
+          if (trigger) {
+            triggerFullClick(trigger);
+            await new Promise(r => setTimeout(r, 600));
+            option = findModelOption();
+          }
+        }
+        if (!option) {
+          return {
+            success: false,
+            appliedAspect: targetAspect,
+            appliedModel: targetModel,
+            appliedDuration: requestedDuration,
+            requestedDuration,
+            actualPillText: labelOf(findPill() || pill),
+            availableDurations: durationOptions(),
+            error: 'FLOW_MODEL_OPTION_NOT_FOUND: opsi model ' + targetModel + ' tidak ada di panel Google Flow.',
+          };
+        }
+        if (!modelSelected) {
+          triggerFullClick(option);
+          await new Promise(r => setTimeout(r, 700));
+          const checkedImmediately = isSelected(option);
+          await ensurePanelOpen();
+          // After a pick, Flow closes the menu and the model row shows the
+          // active revision. Either the option itself or that row is evidence.
+          let modelRowText = '';
+          for (const b of controls()) {
+            if (!isVisible(b) || b === pill || (b.contains && b.contains(pill))) continue;
+            const label = labelOf(b);
+            if (/omni|veo|flash/.test(label) && !durationOf(label)) {
+              modelRowText = label;
+              break;
+            }
+          }
+          modelSelected =
+            checkedImmediately ||
+            modelOptionMatches(modelRowText) ||
+            modelOptionMatches(labelOf(findPill() || pill));
+          modelEvidence = modelSelected ? 'panel-selected' : 'unverified';
+        }
+      }
 
       // Flow exposes a discrete list of durations; pick the smallest option
       // that still covers the shot instead of assuming the provider default.
@@ -410,12 +502,16 @@ export class FlowPageAgent {
           ? (t.includes('1:1') || t.includes('1_1') || t.includes('square') || t.includes('persegi'))
           : (t.includes('16:9') || t.includes('16_9') || t.includes('landscape') || t.includes('horizontal'));
       let aspectButton = null;
-      for (const b of controls()) {
-        if (!isVisible(b) || b === pill || (b.contains && b.contains(pill))) continue;
-        if (aspectMatcher(labelOf(b))) {
-          aspectButton = b;
-          break;
+      for (let attempt = 0; attempt < 3 && !aspectButton; attempt += 1) {
+        if (!isPanelOpen()) await ensurePanelOpen();
+        for (const b of controls()) {
+          if (!isVisible(b) || b === pill || (b.contains && b.contains(pill))) continue;
+          if (aspectMatcher(labelOf(b))) {
+            aspectButton = b;
+            break;
+          }
         }
+        if (!aspectButton) await new Promise(r => setTimeout(r, 400));
       }
       let panelAspectSelected = false;
       if (aspectButton) {
@@ -464,6 +560,18 @@ export class FlowPageAgent {
           actualPillText,
           availableDurations,
           error: 'FLOW_MODE_NOT_VIDEO: Mode Google Flow tidak berubah ke Video. pill="' + actualPillText + '" durations=[' + availableDurations.join(',') + ']',
+        };
+      }
+      if (targetModel && !modelSelected) {
+        return {
+          success: false,
+          appliedAspect: actualAspect || targetAspect,
+          appliedModel: targetModel,
+          appliedDuration: actualDuration ?? targetDuration,
+          requestedDuration,
+          actualPillText,
+          availableDurations,
+          error: 'FLOW_MODEL_UNVERIFIED: model ' + targetModel + ' tidak dapat diverifikasi (bukti: ' + modelEvidence + ').',
         };
       }
       if (!aspectButton) {
@@ -516,6 +624,7 @@ export class FlowPageAgent {
       return {
         success: true,
         appliedAspect: actualAspect || targetAspect,
+        appliedModel: targetModel && modelSelected ? targetModel : undefined,
         appliedDuration: actualDuration ?? targetDuration,
         requestedDuration,
         actualPillText,
@@ -538,6 +647,7 @@ export class FlowPageAgent {
     return {
       success: !!res.data?.success,
       appliedAspect: res.data?.appliedAspect || config.aspectRatio,
+      appliedModel: res.data?.appliedModel || undefined,
       appliedDuration: res.data?.appliedDuration || config.durationSeconds,
       requestedDuration: res.data?.requestedDuration ?? config.durationSeconds,
       actualPillText: res.data?.actualPillText,

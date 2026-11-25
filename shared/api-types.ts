@@ -526,3 +526,34 @@ export interface AdminFeedbackDto {
   created_at: number;
   updated_at: number;
 }
+
+// Creative Studio daily session quota
+export interface StudioStreakState {
+  current: number;
+  longest: number;
+  lastWinDay: string | null;
+}
+
+export interface StudioQuotaStatus {
+  planCode: PlanCode;
+  isUnlimited: boolean;
+  dayBucket: string;
+  limit: number | null;
+  used: number;
+  remaining: number | null;
+  resetAt: number;
+  activeSessionExpiresAt: number | null;
+  streak: StudioStreakState;
+  /** Days of consecutive use required for the winstreak bonus and skin. */
+  streakTargetDays: number;
+  /** Extra quota hours granted every time the streak hits the target. */
+  streakBonusUnits: number;
+  bonusUnits: number;
+  skinUnlocked: boolean;
+}
+
+export interface StudioSessionStartResponse {
+  allowed: boolean;
+  sessionExpiresAt: number | null;
+  status: StudioQuotaStatus;
+}

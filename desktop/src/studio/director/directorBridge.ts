@@ -14,6 +14,7 @@ import {
   normalizeCharacterName,
 } from "../../../../shared/directorCharacters.js";
 import { dedupePropRecords, propsForScene } from "../../../../shared/directorProps.js";
+import { rebalanceOmniFlashDurations, resolveOmniFlashModel } from "../../../../shared/omniFlash.js";
 
 function safeToken(value: string): string {
   return value
@@ -75,6 +76,16 @@ export function buildStudioProjectFromEpisode(
     episode.number > 1 ? director.episodes.find((e) => e.number === episode.number - 1) : undefined;
   const handoffRef = episode.lastFrameReference || prevEpisode?.lastFrameReference;
 
+  // Storyboard durations must exist in the menu of the chosen Omni revision,
+  // otherwise Flow rejects the shot while configuring the settings sheet.
+  // Durations are snapped to that menu and kept close to the episode target.
+  const episodeSceneSeconds = episode.scenes.map((scene) => Math.max(1, scene.durationSeconds || 4));
+  const modelDurations = rebalanceOmniFlashDurations(
+    director.videoModel,
+    episodeSceneSeconds,
+    episodeSceneSeconds.reduce((sum, seconds) => sum + seconds, 0)
+  );
+
   const shots: ShotItem[] = episode.scenes.map((scene, index) => {
     let prompt = scene.visualPrompt || scene.action;
     // The shot only stores a free-text location label. Resolve it against the
@@ -114,10 +125,10 @@ export function buildStudioProjectFromEpisode(
       narration: scene.narration,
       sfx: scene.sfxCue || undefined,
       videoUrl: index === 0 && handoffRef ? handoffRef : undefined,
-      durationSeconds: Math.max(1, scene.durationSeconds || 4),
+      durationSeconds: modelDurations[index] ?? Math.max(1, scene.durationSeconds || 4),
       trimStart: 0,
-      trimEnd: Math.max(1, scene.durationSeconds || 4),
-      sourceDuration: Math.max(1, scene.durationSeconds || 4),
+      trimEnd: modelDurations[index] ?? Math.max(1, scene.durationSeconds || 4),
+      sourceDuration: modelDurations[index] ?? Math.max(1, scene.durationSeconds || 4),
       status: "idle",
     };
   });
@@ -134,6 +145,7 @@ export function buildStudioProjectFromEpisode(
     updatedAt: now,
     aspectRatio: "9:16",
     targetAccountId: options.targetAccountId,
+    videoModel: resolveOmniFlashModel(director.videoModel).id,
     directorPreset: "Short Drama",
     visualStyle: director.visualStyle,
     scriptPayload: [

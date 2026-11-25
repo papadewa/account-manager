@@ -49,6 +49,14 @@ export class JobRecoveryEngine {
     };
 
     for (const job of incompleteJobs) {
+      // Already parked for a human: do not re-classify it on every restart.
+      // NEEDS_USER_ACTION cannot legally transition to RECOVERY_PENDING, and
+      // retrying the same illegal write produced one warning per such job on
+      // every launch (63 jobs in the observed workspace).
+      if (job.status === "NEEDS_USER_ACTION") {
+        summary.needsUserAction.push(job);
+        continue;
+      }
       const latestCheckpoint = this.store.getLatestCheckpoint(job.id);
       const stage = (latestCheckpoint?.stage || job.currentStage) as CheckpointStage;
       let policy: RecoveryPolicy = "UNRECOVERABLE";

@@ -190,17 +190,13 @@ contextBridge.exposeInMainWorld("api", {
   studioSaveCartesiaKey: (key: string) => ipcRenderer.invoke("studio:tts:cartesia:saveKey", key),
   studioClearCartesiaKey: () => ipcRenderer.invoke("studio:tts:cartesia:clearKey"),
   studioListCartesiaVoices: () => ipcRenderer.invoke("studio:tts:cartesia:listVoices"),
-  studioGenerateSfx: (payload: {
-    projectId?: string;
-    shotId?: string;
-    prompt: string;
-    durationSeconds?: number;
-  }) => ipcRenderer.invoke("studio:sfx:generate", payload),
   studioGetMusicSession: (accountId: string) => ipcRenderer.invoke("studio:music:session", accountId),
   studioAutoLoginMusic: (accountId: string) => ipcRenderer.invoke("studio:music:autoLogin", accountId),
   studioRegisterFlowWebview: (payload: { accountId: string; webContentsId: number; provider?: string }) => ipcRenderer.invoke("studio:flow:registerWebview", payload),
   studioUnregisterFlowWebview: (payload: { accountId: string; provider?: string }) => ipcRenderer.invoke("studio:flow:unregisterWebview", payload),
   studioSubmitFlowGeneration: (payload: any) => ipcRenderer.invoke("studio:flow:submit", payload),
+  studioGetQuotaStatus: () => ipcRenderer.invoke("studio:quota:status"),
+  studioStreakTouch: () => ipcRenderer.invoke("studio:streak:touch"),
   studioListFlowJobs: (projectId?: string) => ipcRenderer.invoke("studio:flow:listJobs", projectId),
   studioGetFlowJob: (jobId: string) => ipcRenderer.invoke("studio:flow:getJob", jobId),
   studioCancelFlowJob: (jobId: string) => ipcRenderer.invoke("studio:flow:cancelJob", jobId),
@@ -276,6 +272,10 @@ contextBridge.exposeInMainWorld("api", {
   studioDeleteAsset: (payload: any) => ipcRenderer.invoke("studio:assets:delete", payload),
   studioRegisterAsset: (payload: any) => ipcRenderer.invoke("studio:assets:register", payload),
   studioImportMedia: (kind: "video" | "audio" | "image") => ipcRenderer.invoke("studio:media:import", kind),
+  studioCheckMedia: (paths: string[]) => ipcRenderer.invoke("studio:media:stat", paths),
+  studioBuildProxy: (path: string) => ipcRenderer.invoke("studio:media:proxy", path),
+  studioDetectBgm: (path: string) => ipcRenderer.invoke("studio:media:detectBgm", path),
+  studioPruneJobs: (olderThanDays?: number) => ipcRenderer.invoke("studio:jobs:prune", olderThanDays),
   studioAssignAssetToShot: (payload: { assetId: string; projectId: string; shotId: string }) =>
     ipcRenderer.invoke("studio:assets:assignToShot", payload),
   purgeLoggedOutAccounts: () => ipcRenderer.invoke("accounts:purgeLoggedOut"),

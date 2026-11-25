@@ -1,5 +1,7 @@
 import { normalizeTransition } from "./transitions.js";
 import { migrateDirectorData, type DirectorData } from "./director/types.js";
+import { normalizeOmniFlashModelId, type OmniFlashModelId } from "../../../shared/omniFlash.js";
+import type { RenderContract } from "./renderContract.js";
 
 export type StudioViewMode = "canvas" | "editor" | "director";
 
@@ -85,6 +87,16 @@ export interface ShotItem {
   transitionIn?: ClipTransition;
   /** Transition leaving this clip on V1 (default: hard cut). */
   transitionOut?: ClipTransition;
+  /** Picture transform on V1: offset from centre, scale, rotation, opacity. */
+  transform?: {
+    /** Horizontal offset as a fraction of the canvas width (-1..1). */
+    x: number;
+    /** Vertical offset as a fraction of the canvas height (-1..1). */
+    y: number;
+    scale: number;
+    rotation: number;
+    opacity: number;
+  };
   ttsAudioPath?: string; // Local path to generated Edge-TTS MP3
   ttsAssetId?: string;
   ttsDuration?: number; // True validated duration of narration audio
@@ -340,6 +352,8 @@ export interface StudioRenderState {
   renderedAt?: number;
   error?: string;
   history: RenderHistoryEntry[];
+  /** Inputs the master was rendered from; a mismatch marks it outdated. */
+  contract?: RenderContract;
 }
 
 // Provider Capability Model
@@ -364,6 +378,8 @@ export interface StudioProject {
   updatedAt: number;
   aspectRatio: AspectRatio;
   targetAccountId?: string; // Selected Google Flow account (e.g. FLOW 1)
+  /** Omni Flash revision every shot of this project is generated with. */
+  videoModel?: OmniFlashModelId;
   directorPreset: string;
   /** Project-wide visual style appended to every shot prompt. */
   visualStyle?: string;
@@ -496,8 +512,11 @@ export interface FlowJob {
   profileId: string;
   provider: string;
   prompt: string;
+  /** Prompt policy version used when the job was submitted. */
+  promptVersion?: number;
   aspectRatio: "16:9" | "9:16" | "1:1";
   durationSeconds: number;
+  videoModel?: string;
   shotNumber?: number;
   stage?: FlowGenerationState;
   startedAt?: number;
@@ -550,6 +569,7 @@ export interface FlowJob {
   verifiedConfig?: {
     aspectRatio?: string;
     durationSeconds?: number;
+    videoModel?: string;
     mode?: string;
     verifiedAt?: number;
   };
@@ -639,6 +659,7 @@ export function migrateStudioProject(raw: any): StudioProject {
     updatedAt: raw.updatedAt || Date.now(),
     aspectRatio: raw.aspectRatio || "16:9",
     targetAccountId: raw.targetAccountId,
+    videoModel: normalizeOmniFlashModelId(raw.videoModel),
     directorPreset: raw.directorPreset || "Cinematic Commercial",
     visualStyle: typeof raw.visualStyle === "string" ? raw.visualStyle : undefined,
     scriptPayload: raw.scriptPayload || "",

@@ -78,6 +78,20 @@ import { ManageExtensionsModal } from "./components/extensions/ManageExtensionsM
 import { AccountProxySelector } from "./components/AccountProxySelector";
 import { TtsSettingsPanel } from "./components/TtsSettingsPanel";
 import { CreativeStudioView } from "./studio/CreativeStudioView";
+import { StudioQuotaBadge } from "./studio/StudioQuotaBadge";
+import { StudioStreakBadge } from "./studio/StudioStreakBadge";
+import { StudioSkinPicker } from "./studio/StudioSkinPicker";
+import { initializeStudioSkinTheme } from "./studio/studioSkinTheme";
+import { ThemeGallery } from "./theme/ThemeGallery";
+import { resolveUnlockedThemeId } from "./theme/themeUnlocks";
+import { touchWinstreak, winstreakDaysFrom } from "./lib/winstreak";
+import {
+  APPEARANCE_DEFAULTS,
+  applyAppearance,
+  normalizeAppearance,
+  storeAppearance,
+  type AppearanceSettings,
+} from "./theme/themeEngine";
 import type { ExtensionRecord } from "./types";
 
 
@@ -188,6 +202,17 @@ export default function App(){
   const [presets, setPresets] = useState<Preset[]>([]);
   const [sel,setSel] = useState<string|null>(null);
   const [search,setSearch] = useState("");
+  const [dashFilter,setDashFilter] = useState<"all"|"active"|"recent"|"fav">("all");
+  const [favoriteGroupIds,setFavoriteGroupIds] = useState<string[]>(() => {
+    try { return JSON.parse(localStorage.getItem("favoriteGroups") || "[]"); } catch { return []; }
+  });
+  const toggleFavoriteGroup = (id: string) => {
+    setFavoriteGroupIds(prev => {
+      const next = prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id];
+      try { localStorage.setItem("favoriteGroups", JSON.stringify(next)); } catch {}
+      return next;
+    });
+  };
   const [collapsedSidebar,setCollapsedSidebar] = useState(() => {
     try {
       return localStorage.getItem("collapsedSidebar") === "1";
@@ -329,7 +354,7 @@ export default function App(){
     verified_at: Date.now(),
   };
 
-  const [settingsTab,setSettingsTab] = useState<"general"|"storage"|"privacy"|"backup"|"license"|"tts"|"about"|"extensions">("general");
+  const [settingsTab,setSettingsTab] = useState<"general"|"appearance"|"storage"|"privacy"|"backup"|"license"|"tts"|"about"|"extensions">("general");
   const [currentUser, setCurrentUser] = useState<any>(null);
   const [entitlement, setEntitlement] = useState<any>(DEFAULT_FREE_ENTITLEMENT);
   const [isEntitlementResolving, setIsEntitlementResolving] = useState(false);
@@ -532,7 +557,16 @@ export default function App(){
     confirmDeleteAccount:true, 
     confirmDeleteProfile:true, 
     confirmClearCache:true,
-    browserChromeCollapsed: false
+    browserChromeCollapsed: false,
+    // Theme Engine V2 defaults; settings saved before V2 simply fall back here.
+    themeId: APPEARANCE_DEFAULTS.themeId,
+    visualStyle: APPEARANCE_DEFAULTS.visualStyle,
+    backgroundEnabled: APPEARANCE_DEFAULTS.backgroundEnabled,
+    backgroundId: APPEARANCE_DEFAULTS.backgroundId,
+    overlayId: APPEARANCE_DEFAULTS.overlayId,
+    backgroundIntensity: APPEARANCE_DEFAULTS.backgroundIntensity,
+    glowIntensity: APPEARANCE_DEFAULTS.glowIntensity,
+    blurIntensity: APPEARANCE_DEFAULTS.blurIntensity
   });
   // Phase N: centralized Dark/Light theme. Applied via document dataset so
   // Tailwind token variables switch; mirrored to localStorage for instant
@@ -547,6 +581,47 @@ export default function App(){
       (window as any).api?.themeUpdateOverlay?.(appTheme).catch(()=>{});
     }
   },[appTheme]);
+  // Winstreak: ordinary app usage credits today's win (once per WIB day); the
+  // best streak reached then decides which themes are unlocked.
+  const [winstreakDays,setWinstreakDays] = useState<number|null>(null);
+  useEffect(()=>{
+    if(!isElectron()) return;
+    let mounted = true;
+    const sync = async () => {
+      const status = await touchWinstreak();
+      if(mounted && status) setWinstreakDays(winstreakDaysFrom(status));
+    };
+    sync();
+    const timer = setInterval(sync, 60*60*1000);
+    window.addEventListener("focus", sync);
+    return ()=>{ mounted = false; clearInterval(timer); window.removeEventListener("focus", sync); };
+  },[]);
+  // An unreadable streak counts as 0, so a saved identity that the streak no
+  // longer unlocks is never applied or shown as the active theme.
+  const activeThemeId = resolveUnlockedThemeId(appSettings.themeId, winstreakDays ?? 0);
+  // Theme Engine V2: theme identity + visual style + background controls.
+  // Normalized once per change, then written to CSS tokens by the engine.
+  const themeAppearance: AppearanceSettings = useMemo(()=>normalizeAppearance({
+    themeId: activeThemeId,
+    visualStyle: appSettings.visualStyle,
+    backgroundEnabled: appSettings.backgroundEnabled,
+    backgroundId: appSettings.backgroundId,
+    overlayId: appSettings.overlayId,
+    backgroundIntensity: appSettings.backgroundIntensity,
+    glowIntensity: appSettings.glowIntensity,
+    blurIntensity: appSettings.blurIntensity,
+    mode: appTheme
+  }),[activeThemeId,activeThemeId,appSettings.visualStyle,appSettings.backgroundEnabled,appSettings.backgroundId,appSettings.overlayId,appSettings.backgroundIntensity,appSettings.glowIntensity,appSettings.blurIntensity,appTheme]);
+  useEffect(()=>{ storeAppearance(applyAppearance(themeAppearance)); },[themeAppearance]);
+  const updateAppearanceSettings = (patch: Partial<AppearanceSettings>) => {
+    setAppSettings((prev:any)=>{
+      const next = { ...prev, ...patch };
+      if(isElectron()) (window as any).api?.saveSettings?.(next).catch(()=>{});
+      return next;
+    });
+  };
+  // Winstreak skins: restore the saved accent and keep it aligned with the theme.
+  useEffect(()=>{ initializeStudioSkinTheme(); },[]);
   const [storageInfo,setStorageInfo] = useState<any>(null);
   const [portableInfo,setPortableInfo] = useState<any>(null);
 
@@ -855,7 +930,8 @@ export default function App(){
       // load settings to respect startup behavior & language
       (window as any).api.getSettings().then((s:any)=>{
         if(s){
-          setAppSettings(s);
+          // Merge so Theme Engine defaults survive settings files from older builds.
+          setAppSettings((prev:any)=>({ ...prev, ...s }));
           if(s.language && (s.language === "id" || s.language === "en" || s.language === "zh")) {
             setLang(s.language);
           }
@@ -2229,11 +2305,26 @@ export default function App(){
     count: accounts.filter(a=>a.groupId===g.id).length,
     last: Math.max(0, ...accounts.filter(a=>a.groupId===g.id).map(a=>(a.lastAccessedAt||a.lastOpenedAt||0)))
   }));
+  const dashGroups = useMemo(() => {
+    let list = [...filteredGroups];
+    if (dashFilter === "active") list = list.filter(g => tabs.some(t => t.groupId === g.id));
+    else if (dashFilter === "fav") list = list.filter(g => favoriteGroupIds.includes(g.id));
+    else if (dashFilter === "recent") {
+      const lastFor = (g: Group) => Math.max(0, ...accounts.filter(a=>a.groupId===g.id).map(a=>(a.lastAccessedAt||a.lastOpenedAt||0)));
+      list.sort((a,b) => lastFor(b) - lastFor(a));
+    }
+    return list;
+  }, [filteredGroups, dashFilter, favoriteGroupIds, tabs, accounts]);
+  const dashStats = dashGroups.map(g=>({
+    group: g,
+    count: accounts.filter(a=>a.groupId===g.id).length,
+    last: Math.max(0, ...accounts.filter(a=>a.groupId===g.id).map(a=>(a.lastAccessedAt||a.lastOpenedAt||0)))
+  }));
   const searchResults = search.trim() ? (sel ? filteredAccts.filter(a=>a.groupId===sel) : filteredAccts) : [];
   const sortedTabs = [...tabs].sort((a,b)=> (a.pinned?0:1)-(b.pinned?0:1));
 
   return (
-    <div className="h-screen flex flex-col bg-bg text-text-primary select-none" style={{fontFamily:"Poppins, sans-serif"}} onClick={()=>setContextMenu(null)}>
+    <div className="app-shell h-screen flex flex-col bg-bg text-text-primary select-none" style={{fontFamily:"Poppins, sans-serif"}} onClick={()=>setContextMenu(null)}>
       {/* Window Titlebar */}
       <div className="drag-window h-9 bg-chrome border-b border-border flex items-center px-3 gap-2 shrink-0 pr-[140px]">
         <div className="flex items-center gap-2 text-xs tracking-wide text-text-primary min-w-0 overflow-hidden">
@@ -2256,21 +2347,21 @@ export default function App(){
             <button
               onClick={()=>void navBack()}
               title="Kembali"
-              className="w-6 h-6 rounded-md bg-surface border border-border flex items-center justify-center text-text-secondary hover:text-text-primary hover:border-accent/30 transition-colors shrink-0"
+              className="ui-btn ui-btn-icon !w-6 !h-6 !min-w-0 !p-0 rounded-lg shrink-0"
             >
               <ArrowLeft size={12} />
             </button>
             <button
               onClick={()=>void navForward()}
               title="Maju"
-              className="w-6 h-6 rounded-md bg-surface border border-border flex items-center justify-center text-text-secondary hover:text-text-primary hover:border-accent/30 transition-colors shrink-0"
+              className="ui-btn ui-btn-icon !w-6 !h-6 !min-w-0 !p-0 rounded-lg shrink-0"
             >
               <ArrowRight size={12} />
             </button>
             <button
               onClick={()=>void navReload()}
               title="Muat Ulang (F5)"
-              className="w-6 h-6 rounded-md bg-surface border border-border flex items-center justify-center text-text-secondary hover:text-text-primary hover:border-accent/30 transition-colors shrink-0"
+              className="ui-btn ui-btn-icon !w-6 !h-6 !min-w-0 !p-0 rounded-lg shrink-0"
             >
               <RotateCw size={11} className={isReloadingTab ? 'animate-spin' : ''} />
             </button>
@@ -2285,29 +2376,29 @@ export default function App(){
 
         {!focusMode && (
           <div className="ml-auto text-[10px] text-text-muted hidden xl:flex items-center gap-2 shrink-0">
-            <span className="font-semibold text-text-secondary">GROUP</span>
+            <span className="font-semibold text-text-secondary">GRUP</span>
             <span>•</span>
-            <span className="font-semibold text-text-secondary">ACCOUNT</span>
+            <span className="font-semibold text-text-secondary">AKUN</span>
             <span>•</span>
-            <span className="text-accent font-medium">ISOLATED SESSION</span>
+            <span className="text-accent font-medium">SESI TERISOLASI</span>
           </div>
         )}
 
         {/* Compact titlebar utilities (Phase N): tab count, updates, help, settings, profile */}
         {!focusMode && (
           <div className="no-drag flex items-center gap-1.5 ml-auto shrink-0">
-            <span className="text-[11px] text-text-muted hidden md:block whitespace-nowrap tabular-nums" title={`${tabs.length} tabs open`}>{tabs.length} tabs</span>
+            <span className="text-[11px] text-text-muted hidden md:block whitespace-nowrap tabular-nums" title={`${tabs.length} tab terbuka`}>{tabs.length} tab</span>
 
             <div className="relative hidden sm:block">
               <button
                 onClick={() => void setUpdatePanelOpen(!showUpdatePanel)}
                 title="Check for Updates"
-                className={`w-7 h-7 rounded-md border flex items-center justify-center transition-colors relative ${
-                  updateState.status === "AVAILABLE" || updateState.updateAvailable ? "bg-accent/10 border-accent/50 text-accent" :
-                  updateState.status === "CHECKING" ? "bg-surface border-accent/30 text-accent animate-pulse" :
-                  updateState.status === "READY" ? "bg-success/10 border-success/40 text-success" :
-                  updateState.status === "FAILED" ? "bg-danger/10 border-danger/40 text-danger" :
-                  "bg-surface border-border text-text-muted hover:text-text-primary hover:border-accent/30"
+                className={`ui-btn ui-btn-icon relative ${
+                  updateState.status === "AVAILABLE" || updateState.updateAvailable ? "!bg-accent/10 !text-accent" :
+                  updateState.status === "CHECKING" ? "!text-accent animate-pulse" :
+                  updateState.status === "READY" ? "!bg-success/10 !text-success" :
+                  updateState.status === "FAILED" ? "!bg-danger/10 !text-danger" :
+                  ""
                 }`}
               >
                 <Download size={13} />
@@ -2376,11 +2467,11 @@ export default function App(){
                       <button
                         onClick={handleDownloadUpdate}
                         disabled={updateState.status === "DOWNLOADING" || updateState.status === "VERIFYING"}
-                        className="flex-1 h-8 rounded-input bg-accent text-sidebar text-[11px] font-semibold hover:brightness-110 disabled:opacity-50 disabled:cursor-not-allowed transition-colors flex items-center justify-center gap-1.5"
+                        className="flex-1 h-8 rounded-input bg-accent text-accent-ink text-[11px] font-semibold hover:brightness-110 disabled:opacity-50 disabled:cursor-not-allowed transition-colors flex items-center justify-center gap-1.5"
                       >
                         {updateState.status === "DOWNLOADING" || updateState.status === "VERIFYING" ? (
                           <>
-                            <RefreshCw size={12} className="animate-spin text-sidebar" />
+                            <RefreshCw size={12} className="animate-spin text-accent-ink" />
                             <span>{updateState.status === "VERIFYING" ? "Verifikasi..." : `${updateState.progress || 0}%`}</span>
                           </>
                         ) : (
@@ -2399,7 +2490,7 @@ export default function App(){
             <button
               onClick={()=>setShowWelcome(true)}
               title="Help / Guide"
-              className="w-7 h-7 rounded-md bg-surface border border-border hidden sm:flex items-center justify-center text-text-muted hover:text-text-primary hover:border-accent/30 transition-colors"
+              className="ui-btn ui-btn-icon hidden sm:inline-flex"
             >
               <HelpCircle size={14} />
             </button>
@@ -2413,7 +2504,7 @@ export default function App(){
                 }
               }}
               title="Settings"
-              className="w-7 h-7 rounded-md bg-surface border border-border flex items-center justify-center text-text-muted hover:text-text-primary hover:border-accent/30 transition-colors"
+              className="ui-btn ui-btn-icon"
             >
               <Settings size={14} />
             </button>
@@ -2444,10 +2535,8 @@ export default function App(){
                   refreshExtensions();
                 }}
                 title="Extensions"
-                className={`w-7 h-7 rounded-md bg-surface border flex items-center justify-center transition-colors ${
-                  showExtensionsMenu
-                    ? "bg-accent/20 border-accent/40 text-accent"
-                    : "border-border text-text-muted hover:text-text-primary hover:border-accent/30"
+                className={`ui-btn ui-btn-icon ${
+                  showExtensionsMenu ? "!bg-accent/15 !text-accent" : ""
                 }`}
               >
                 <Puzzle size={14} />
@@ -2538,7 +2627,7 @@ export default function App(){
                   {currentUser.avatar_url ? (
                     <img src={currentUser.avatar_url} alt="Avatar" className="w-5 h-5 rounded-full object-cover" />
                   ) : (
-                    <div className="w-5 h-5 rounded-full bg-accent text-sidebar font-bold text-[10px] flex items-center justify-center">
+                    <div className="w-5 h-5 rounded-full bg-accent text-accent-ink font-bold text-[10px] flex items-center justify-center">
                       {currentUser.display_name?.charAt(0)?.toUpperCase() || "U"}
                     </div>
                   )}
@@ -2578,10 +2667,10 @@ export default function App(){
                 onClick={handleGoogleLogin}
                 disabled={isLoggingIn}
                 title="Continue with Google"
-                className="h-7 px-2.5 rounded-md bg-surface border border-accent/50 hover:border-accent text-text-primary font-medium text-[11px] flex items-center gap-1.5 transition-all hover:shadow-gold-glow whitespace-nowrap"
+                className="ui-btn ui-btn-secondary h-8 px-3 text-[11px] whitespace-nowrap"
               >
                 <User size={13} className="text-accent" />
-                <span className="hidden md:block">{isLoggingIn ? "Logging in..." : "Continue with Google"}</span>
+                <span className="hidden md:block">{isLoggingIn ? "Memproses..." : "Lanjutkan dengan Google"}</span>
               </button>
             )}
           </div>
@@ -2593,7 +2682,7 @@ export default function App(){
             <button
               onClick={()=>{ if(isElectron()) (window as any).api.browserShowMenu({ isFocusMode: true }); }}
               title="Menu Browser"
-              className="w-7 h-7 rounded-md bg-surface border border-border flex items-center justify-center text-text-secondary hover:text-text-primary hover:border-accent/30 transition-colors"
+              className="ui-btn ui-btn-icon"
             >
               <MoreVertical size={13} />
             </button>
@@ -2603,7 +2692,7 @@ export default function App(){
                 setFocusMode(false);
               }}
               title="Keluar dari Full Screen (Pintasan: Esc atau F11)"
-              className="h-7 px-3 rounded-full bg-gradient-to-r from-amber-500 to-yellow-500 text-sidebar text-xs font-bold shadow-gold-glow hover:brightness-110 active:scale-95 transition-all flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+              className="ui-btn ui-btn-primary h-8 px-3 rounded-full text-xs whitespace-nowrap"
             >
               <X size={13} />
               <span>Keluar Full Screen (Esc / F11)</span>
@@ -2641,23 +2730,23 @@ export default function App(){
               <button 
                 onClick={handleGoogleLogin} 
                 disabled={isLoggingIn}
-                className="mt-5 w-full h-11 rounded-input bg-surface-2 border border-accent/60 hover:border-accent text-text-primary font-semibold text-sm flex items-center justify-center gap-2 transition-all hover:shadow-gold-glow"
+                className="ui-btn ui-btn-secondary mt-5 w-full h-11 text-sm"
               >
                 <User size={16} className="text-accent" />
-                <span>{isLoggingIn ? "Logging in with Google..." : "Continue with Google"}</span>
+                <span>{isLoggingIn ? "Memproses Google..." : "Lanjutkan dengan Google"}</span>
               </button>
             )}
 
             <div className="mt-4 grid grid-cols-2 gap-3">
               <button 
                 onClick={()=>{ try{ localStorage.setItem("welcomeSeen","1"); }catch{} setShowWelcome(false); openAddGroup(); }} 
-                className="h-11 rounded-input gold-btn-gradient text-sidebar font-semibold shadow-gold-glow flex items-center justify-center gap-2"
+                className="h-11 rounded-input gold-btn-gradient text-accent-ink font-semibold shadow-gold-glow flex items-center justify-center gap-2"
               >
                 <Plus size={16} /> Create First Group
               </button>
               <button 
                 onClick={loadDemo} 
-                className="h-11 rounded-input bg-surface border border-border text-text-primary font-medium hover:border-accent/40 hover:bg-surface-2 flex items-center justify-center gap-2 transition-colors"
+                className="ui-btn ui-btn-secondary h-11 w-full"
               >
                 <Sparkles size={16} className="text-accent" /> Explore Demo
               </button>
@@ -2685,14 +2774,16 @@ export default function App(){
                 <div className="font-bold text-sm tracking-tight leading-none flex items-center gap-1.5">
                   <span className="text-text-primary">ACCOUNT</span>
                   <span className="text-accent tracking-wider font-semibold text-xs">MANAGER</span>
+                  <span className="text-[9px] px-1.5 py-0.5 rounded bg-accent/15 text-accent border border-accent/25 font-mono">PORTABLE</span>
                 </div>
-                <div className="text-[10px] text-text-muted mt-1 truncate tracking-wider font-medium">PORTABLE WORKSPACE</div>
+                <div className="text-[10px] text-text-muted mt-1 truncate font-medium">Manajemen Akun &amp; Ruang Kerja</div>
               </div>
             )}
           </div>
 
-          {/* Pinned Workspace Header (Always stays in place when scrolling) */}
-          <div className="px-3 pt-3 pb-2 border-b border-border/60 shrink-0 bg-chrome z-10">
+          {/* Sidebar collapse control */}
+          <div className="px-3 pt-2 pb-1 flex items-center justify-between gap-2 shrink-0">
+            {!collapsedSidebar && <StudioStreakBadge t={t} />}
             <button
               onClick={()=>{
                 const next = !collapsedSidebar;
@@ -2703,42 +2794,33 @@ export default function App(){
                 }
               }}
               title={collapsedSidebar ? "Expand sidebar" : "Collapse sidebar"}
-              className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl border border-transparent hover:bg-surface text-text-secondary hover:text-text-primary transition-all duration-200"
+              className="ui-btn ui-btn-quiet !w-8 !h-8 !min-w-0 !p-0 rounded-lg"
             >
-              <span className="w-8 h-8 rounded-lg bg-surface border border-border flex items-center justify-center shrink-0">
-                {collapsedSidebar ? <PanelLeftOpen size={16} /> : <PanelLeftClose size={16} />}
-              </span>
-              {!collapsedSidebar && (
-                <span className="flex-1 text-left">
-                  <div className="text-sm font-semibold text-text-primary">Workspace</div>
-                  <div className="text-[11px] text-text-muted">Groups & Accounts</div>
-                </span>
-              )}
+              {collapsedSidebar ? <PanelLeftOpen size={16} /> : <PanelLeftClose size={16} />}
             </button>
           </div>
 
-          <div className="px-3 py-3 flex-1 overflow-y-auto">
-            <div className="text-[10px] font-semibold tracking-[0.14em] text-text-muted mb-2 px-2">
-              {collapsedSidebar ? "" : "WORKSPACE"}
-            </div>
+          <div className="px-3 py-2 flex-1 overflow-y-auto">
+            {!collapsedSidebar && (
+              <div className="flex items-center mb-2 px-2">
+                <span className="text-[11px] font-semibold tracking-[0.12em] text-text-muted">NAVIGASI</span>
+              </div>
+            )}
 
             {/* Dashboard Link */}
             <button 
               onClick={()=>{ setSel(null); setView("dashboard"); }} 
               title="Dashboard - All Accounts"
-              className={`w-full flex items-center gap-3 px-2.5 py-2.5 rounded-xl transition-all duration-200 ${sel===null && view==="dashboard" && !activeTabId ? "bg-surface border border-accent/30 text-text-primary shadow-gold-glow" : "border border-transparent hover:bg-surface text-text-secondary"}`} 
-              style={sel===null && view==="dashboard" && !activeTabId ? { borderLeft:"3px solid #D4AF37" } : {}}
+              className={`ui-btn ui-btn-nav w-full !justify-start gap-3 px-2.5 py-2.5 ${sel===null && view==="dashboard" ? "ui-btn-nav-active" : ""}`}
+              style={{}}
             >
-              <span className="w-8 h-8 rounded-lg bg-gradient-to-br from-accent to-accent-2 flex items-center justify-center text-sidebar shrink-0 shadow-sm">
+              <span className="shrink-0">
                 <LayoutDashboard size={16} />
               </span>
               {!collapsedSidebar && (
                 <>
-                  <span className="flex-1 text-left">
-                    <div className="text-sm font-medium">{t.dashboard || "Dashboard"}</div>
-                    <div className="text-xs text-text-muted">{t.allAccounts || "All Accounts"}</div>
-                  </span>
-                  <span className="text-xs bg-bg border border-border px-2 py-0.5 rounded-full font-mono text-text-secondary">
+                  <span className="flex-1 text-left text-sm font-medium">Beranda</span>
+                  <span className="text-[11px] min-w-6 text-center px-2 py-0.5 rounded-full bg-surface text-text-secondary font-mono">
                     {accounts.length}
                   </span>
                 </>
@@ -2753,19 +2835,16 @@ export default function App(){
                 refresh();
               }} 
               title="Presets - Saved Tab Groups"
-              className={`w-full flex items-center gap-3 px-2.5 py-2.5 rounded-xl transition-all duration-200 mt-2 ${view==="presets" ? "bg-surface border border-accent/30 text-accent shadow-gold-glow" : "border border-transparent hover:bg-surface text-text-secondary"}`} 
-              style={view==="presets" ? { borderLeft:"3px solid #D4AF37" } : {}}
+              className={`ui-btn ui-btn-nav w-full !justify-start gap-3 px-2.5 py-2.5 mt-2 ${view==="presets" ? "ui-btn-nav-active" : ""}`}
+              style={{}}
             >
-              <span className="w-8 h-8 rounded-lg bg-surface border border-border flex items-center justify-center text-accent shrink-0">
+              <span className="shrink-0">
                 <BookmarkCheck size={16} />
               </span>
               {!collapsedSidebar && (
                 <>
-                  <span className="flex-1 text-left">
-                    <div className="text-sm font-medium">{t.presets || "Presets"}</div>
-                    <div className="text-xs text-text-muted">Saved Tab Groups</div>
-                  </span>
-                  <span className="text-xs bg-bg border border-border px-2 py-0.5 rounded-full font-mono text-text-secondary">
+                  <span className="flex-1 text-left text-sm font-medium">Preset</span>
+                  <span className="text-[11px] min-w-6 text-center px-2 py-0.5 rounded-full bg-surface text-text-secondary font-mono">
                     {presets.length}
                   </span>
                 </>
@@ -2779,18 +2858,15 @@ export default function App(){
                 setSel(null);
               }}
               title="Storage Manager"
-              className={`w-full flex items-center gap-3 px-2.5 py-2.5 rounded-xl transition-all duration-200 mt-2 ${view==="storage" ? "bg-surface border border-accent/30 text-accent" : "border border-transparent hover:bg-surface text-text-secondary"}`} 
-              style={view==="storage" ? { borderLeft:"3px solid #D4AF37" } : {}}
+              className={`ui-btn ui-btn-nav w-full !justify-start gap-3 px-2.5 py-2.5 mt-2 ${view==="storage" ? "ui-btn-nav-active" : ""}`}
+              style={{}}
             >
-              <span className="w-8 h-8 rounded-lg bg-surface border border-border flex items-center justify-center text-accent shrink-0">
+              <span className="shrink-0">
                 <HardDrive size={16} />
               </span>
               {!collapsedSidebar && (
                 <>
-                  <span className="flex-1 text-left">
-                    <div className="text-sm font-medium">Storage</div>
-                    <div className="text-xs text-text-muted">{(allStorage?.totalHuman && allStorage.totalHuman !== "0 KB") ? allStorage.totalHuman : storageInfo?.stats?.total?.human || "Local Data"}</div>
-                  </span>
+                  <span className="flex-1 text-left text-sm font-medium">Penyimpanan</span>
                   <span className="w-2 h-2 rounded-full bg-accent"></span>
                 </>
               )}
@@ -2803,27 +2879,26 @@ export default function App(){
                 setSel(null);
               }}
               title="Creative Studio (AI Video, Flow & Storytelling)"
-              className={`w-full flex items-center gap-3 px-2.5 py-2.5 rounded-xl transition-all duration-200 mt-2 ${view==="studio" ? "bg-surface border border-accent/30 text-accent shadow-gold-glow" : "border border-transparent hover:bg-surface text-text-secondary"}`} 
-              style={view==="studio" ? { borderLeft:"3px solid #D4AF37" } : {}}
+              className={`ui-btn ui-btn-nav w-full !justify-start gap-3 px-2.5 py-2.5 mt-2 ${view==="studio" ? "ui-btn-nav-active" : ""}`}
+              style={{}}
             >
-              <span className="w-8 h-8 rounded-lg bg-surface border border-border flex items-center justify-center text-accent shrink-0">
+              <span className="shrink-0">
                 <Film size={16} />
               </span>
               {!collapsedSidebar && (
                 <>
-                  <span className="flex-1 text-left">
-                    <div className="text-sm font-medium">Creative Studio</div>
-                    <div className="text-xs text-text-muted">Flow & AI Video</div>
-                  </span>
-                  <span className="text-[10px] bg-accent/15 border border-accent/30 px-1.5 py-0.5 rounded-full font-mono text-accent font-bold">
-                    PRO
-                  </span>
+                  <span className="flex-1 text-left text-sm font-medium">Creative Studio</span>
+                  <StudioQuotaBadge />
                 </>
               )}
             </button>
 
+            {/* Ruang Kerja Saya */}
+            <div className="flex items-center justify-between mt-4 mb-1 px-2">
+              {!collapsedSidebar && <span className="text-[11px] font-semibold tracking-[0.12em] text-text-muted">RUANG KERJA SAYA</span>}
+            </div>
             {/* Groups List with Drag and Drop Reordering */}
-            <div className="mt-4 space-y-3">
+            <div className="space-y-3">
               {(search.trim() ? filteredGroups : groups).map(g=>{
                 const list = accounts.filter(a=>a.groupId===g.id);
                 const filt = search.trim() ? list.filter(a=>searchResults.some(s=>s.id===a.id)) : list;
@@ -2879,7 +2954,7 @@ export default function App(){
                       {!collapsedSidebar && (
                         <button 
                           onClick={()=>setCollapsedGroups(p=>({...p, [g.id]: !isCol}))} 
-                          className="w-6 h-6 rounded flex items-center justify-center hover:bg-surface-3 text-text-muted hover:text-text-primary transition-colors"
+                          className="ui-btn ui-btn-icon !w-7 !h-7 !min-w-0 !p-0 rounded-md"
                         >
                           {isCol ? <ChevronRight size={14} /> : <ChevronDown size={14} />}
                         </button>
@@ -2902,12 +2977,12 @@ export default function App(){
                                 </span>
                               )}
                             </div>
-                            <div className="text-xs text-text-muted truncate">{list.length} accounts</div>
+                            <div className="text-xs text-text-muted truncate">{list.length} akun</div>
                           </span>
                         )}
                       </button>
                       {!collapsedSidebar && (
-                        <span className="text-xs bg-bg border border-border px-1.5 py-0.5 rounded-full font-mono text-text-muted">
+                        <span className="text-[11px] min-w-6 text-center px-2 py-0.5 rounded-full bg-surface font-mono text-text-muted">
                           {list.length}
                         </span>
                       )}
@@ -2941,9 +3016,9 @@ export default function App(){
                         })}
                         <button 
                           onClick={()=>openAddAccount(g.id)} 
-                          className="w-full text-left px-2 py-1.5 rounded-lg border border-dashed border-border text-xs text-text-muted hover:text-accent hover:border-accent/30 hover:bg-accent/5 transition-colors flex items-center gap-1.5"
+                          className="ui-btn ui-btn-quiet w-full !justify-start px-2 py-1.5 text-xs"
                         >
-                          <Plus size={12} /> Add Account
+                          <Plus size={12} /> Tambah Akun
                         </button>
                       </div>
                     )}
@@ -2952,13 +3027,13 @@ export default function App(){
                       <div className="flex gap-1 px-2 pb-2">
                         <button 
                           onClick={()=>openEditGroup(g)} 
-                          className="flex-1 h-7 rounded-input bg-bg border border-border text-xs text-text-secondary hover:border-accent/30 hover:text-text-primary flex items-center justify-center gap-1 transition-colors"
+                          className="ui-btn ui-btn-secondary flex-1 !h-8 text-xs"
                         >
                           <Pencil size={11} /> Edit
                         </button>
                         <button 
                           onClick={()=>delGroup(g.id)} 
-                          className="flex-1 h-7 rounded-input bg-transparent border border-danger/30 text-danger text-xs hover:bg-danger/10 flex items-center justify-center gap-1 transition-colors"
+                          className="ui-btn ui-btn-danger flex-1 !h-8 text-xs"
                         >
                           <Trash2 size={11} /> Delete
                         </button>
@@ -2973,29 +3048,31 @@ export default function App(){
           {/* Sidebar Footer */}
           <div className="p-3 border-t border-border space-y-3">
             {!collapsedSidebar && (
-              <button 
-                onClick={openAddGroup} 
-                className="w-full h-9 rounded-input bg-gradient-to-br from-accent to-accent-2 text-sidebar font-semibold text-sm shadow-gold-glow hover:brightness-110 flex items-center justify-center gap-1.5 transition-all duration-200"
-              >
-                <Plus size={15} /> Add Group
-              </button>
+              <>
+                <button onClick={openAddGroup} className="ui-btn ui-btn-primary w-full h-10 text-sm">
+                  <Plus size={15} /> Buat Grup Baru
+                </button>
+              </>
             )}
             {collapsedSidebar && (
               <button 
                 onClick={openAddGroup} 
                 title="Add Group"
-                className="w-full h-9 rounded-input bg-accent text-sidebar font-bold flex items-center justify-center hover:brightness-110 shadow-gold-glow"
+                className="ui-btn ui-btn-primary w-full h-9"
               >
                 <Plus size={16} />
               </button>
             )}
             {!collapsedSidebar && (
               <div className="rounded-card bg-surface border border-border p-3 batik-corner">
-                <div className="text-xs font-semibold text-accent flex items-center gap-1.5">
-                  <ShieldCheck size={14} /> Zero Credential
+                <div className="flex items-center justify-between">
+                  <div className="text-xs font-semibold text-accent flex items-center gap-1.5">
+                    <ShieldCheck size={14} /> Mode Aman
+                  </div>
+                  <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-success/20 text-success">Aktif</span>
                 </div>
                 <div className="text-[11px] text-text-muted mt-1 leading-relaxed">
-                  Password tidak pernah disimpan. Login manual & session terisolasi per profil.
+                  Data tersimpan secara lokal. Tidak ada password yang disimpan.
                 </div>
               </div>
             )}
@@ -3003,15 +3080,15 @@ export default function App(){
             {!collapsedSidebar ? (
               <button
                 onClick={() => openBugReporter()}
-                className="w-full h-9 rounded-input bg-surface border border-border text-xs text-text-secondary hover:text-text-primary hover:border-accent/30 flex items-center justify-center gap-1.5 transition-colors"
+                className="ui-btn ui-btn-secondary w-full h-9 text-xs"
               >
-                <Bug size={14} /> Bantuan &amp; Lapor Bug
+                <Bug size={14} /> Bantuan &amp; Lapor Masalah
               </button>
             ) : (
               <button
                 onClick={() => openBugReporter()}
-                title="Bantuan & Lapor Bug"
-                className="w-full h-9 rounded-input bg-surface border border-border flex items-center justify-center text-text-secondary hover:text-text-primary hover:border-accent/30 transition-colors"
+                title="Bantuan & Lapor Masalah"
+                className="ui-btn ui-btn-secondary w-full h-9"
               >
                 <Bug size={16} />
               </button>
@@ -3051,12 +3128,12 @@ export default function App(){
           {view !== "studio" && studioAutoPilotRunning && (
             <button
               onClick={() => setView("studio")}
-              className="absolute top-3 right-3 z-30 flex items-center gap-2 px-3 py-1.5 rounded-full bg-[#14161C]/95 border border-[#D4AF37]/60 text-[#D4AF37] text-[11px] font-bold shadow-lg hover:bg-[#D4AF37]/10"
+              className="absolute top-3 right-3 z-30 flex items-center gap-2 px-3 py-1.5 rounded-full bg-surface/95 border border-accent/60 text-accent text-[11px] font-bold shadow-lg hover:bg-accent/10"
               title="Auto-Pilot masih berjalan di Creative Studio"
             >
               <span className="relative flex w-2 h-2">
-                <span className="absolute inline-flex w-full h-full rounded-full bg-[#D4AF37] opacity-70 animate-ping" />
-                <span className="relative inline-flex w-2 h-2 rounded-full bg-[#D4AF37]" />
+                <span className="absolute inline-flex w-full h-full rounded-full bg-accent opacity-70 animate-ping" />
+                <span className="relative inline-flex w-2 h-2 rounded-full bg-accent" />
               </span>
               Auto-Pilot live
             </button>
@@ -3108,7 +3185,7 @@ export default function App(){
                       <button
                         onClick={() => refreshStorage(true)}
                         disabled={isRefreshingStorage}
-                        className="h-8 px-4 rounded-input bg-accent text-sidebar font-semibold text-xs flex items-center gap-1.5 hover:brightness-110 shadow-gold-glow disabled:opacity-75 transition-all cursor-pointer"
+                        className="h-8 px-4 rounded-input bg-accent text-accent-ink font-semibold text-xs flex items-center gap-1.5 hover:brightness-110 shadow-gold-glow disabled:opacity-75 transition-all cursor-pointer"
                       >
                         <RefreshCw size={13} className={isRefreshingStorage ? "animate-spin" : "transition-transform duration-300"} />
                         <span>{isRefreshingStorage ? "Memindai..." : "Refresh Storage"}</span>
@@ -3310,7 +3387,7 @@ export default function App(){
                                   </div>
                                   <button 
                                     onClick={(e)=>{ e.stopPropagation(); setSelectedAccountDetails({ account, storage, group: g.group }); }} 
-                                    className="h-7 px-3 rounded-input bg-bg border border-border text-xs hover:border-accent/30"
+                                    className="ui-btn ui-btn-secondary h-8 px-3 text-xs"
                                   >
                                     Details
                                   </button>
@@ -3347,13 +3424,13 @@ export default function App(){
                       <div><div className="text-xs text-text-muted">Last Accessed</div><div className="text-xs text-text-primary">{selectedAccountDetails.account.lastAccessedAt ? new Date(selectedAccountDetails.account.lastAccessedAt).toLocaleString() : "Never"}</div></div>
                     </div>
                     <div className="mt-4 grid grid-cols-2 md:grid-cols-3 gap-2">
-                      <button onClick={()=>{ openAccount(selectedAccountDetails.account); }} className="h-8 rounded-input bg-accent text-sidebar font-semibold text-xs flex items-center justify-center gap-1.5">
+                      <button onClick={()=>{ openAccount(selectedAccountDetails.account); }} className="ui-btn ui-btn-primary h-8 text-xs">
                         <Play size={12} className="fill-current" /> Open Account
                       </button>
-                      <button onClick={()=>handleOpenFolder(selectedAccountDetails.storage.profileId)} className="h-8 rounded-input bg-surface border border-border text-xs hover:border-accent/30 flex items-center justify-center gap-1.5">
+                      <button onClick={()=>handleOpenFolder(selectedAccountDetails.storage.profileId)} className="ui-btn ui-btn-secondary h-8 text-xs">
                         <FolderOpen size={12} /> Open Folder
                       </button>
-                      <button onClick={()=>handleClearCache(selectedAccountDetails.storage.profileId)} className="h-8 rounded-input bg-surface border border-border text-xs hover:border-accent/30 flex items-center justify-center gap-1.5">
+                      <button onClick={()=>handleClearCache(selectedAccountDetails.storage.profileId)} className="ui-btn ui-btn-secondary h-8 text-xs">
                         <Eraser size={12} /> Clear Cache
                       </button>
                     </div>
@@ -3380,7 +3457,7 @@ export default function App(){
                   </div>
                   <button 
                     onClick={() => openCreatePreset()}
-                    className="h-9 px-4 rounded-input gold-btn-gradient text-sidebar font-semibold text-sm shadow-gold-glow flex items-center gap-1.5 hover:brightness-110 transition-all"
+                    className="h-9 px-4 rounded-input gold-btn-gradient text-accent-ink font-semibold text-sm shadow-gold-glow flex items-center gap-1.5 hover:brightness-110 transition-all"
                   >
                     <Plus size={15} /> Buat Preset Baru
                   </button>
@@ -3399,7 +3476,7 @@ export default function App(){
                     </div>
                     <button 
                       onClick={() => openCreatePreset()}
-                      className="mt-5 h-9 px-5 rounded-input bg-accent text-sidebar font-semibold text-xs inline-flex items-center gap-1.5 shadow-gold-glow hover:brightness-110 transition-all"
+                      className="mt-5 h-9 px-5 rounded-input bg-accent text-accent-ink font-semibold text-xs inline-flex items-center gap-1.5 shadow-gold-glow hover:brightness-110 transition-all"
                     >
                       <Plus size={14} /> Buat Preset Pertama
                     </button>
@@ -3486,7 +3563,7 @@ export default function App(){
                               className={`flex-1 h-9 rounded-input font-semibold text-xs flex items-center justify-center gap-1.5 transition-all ${
                                 resourceState.lockedPresetIds.has(preset.id)
                                   ? "bg-surface border border-warning/40 text-warning opacity-75 cursor-not-allowed"
-                                  : "bg-gradient-to-br from-accent to-accent-2 text-sidebar shadow-gold-glow hover:brightness-110 disabled:opacity-50"
+                                  : "bg-gradient-to-br from-accent to-accent-2 text-accent-ink shadow-gold-glow hover:brightness-110 disabled:opacity-50"
                               }`}
                             >
                               {resourceState.lockedPresetIds.has(preset.id) ? (
@@ -3534,7 +3611,7 @@ export default function App(){
                 const acc = accounts.find(a=>a.id===tab.accountId);
                 const grp = groups.find(g=>g.id===tab.groupId);
                 const fav = tab.favicon || faviconFor(grp?.url||"");
-                const isActive = tab.id===activeTabId && view==="browser";
+                const isActive = tab.id===activeTabId;
                 // Phase H: subtle preset identity — dot only for preset-origin tabs.
                 const accent = presetAccent(tab);
                 const presetTip = tab.presetId ? `Preset: ${tab.presetName || presets.find(p=>p.id===tab.presetId)?.name || tab.presetId}` : undefined;
@@ -3545,7 +3622,7 @@ export default function App(){
                     onClick={()=>switchTab(tab.id)} 
                     onContextMenu={(e)=>{ e.preventDefault(); setContextMenu({tabId:tab.id, x:e.clientX, y:e.clientY}); }} 
                     title={presetTip}
-                    className={`group/tab flex items-center gap-2 h-8 px-3 rounded-full border text-xs whitespace-nowrap cursor-pointer transition-all duration-150 ${isActive ? "bg-surface border-accent/40 text-text-primary shadow-gold-glow" : tab.isSleeping ? "bg-surface/35 border-border/70 text-text-muted/80 hover:border-accent/25 hover:text-text-primary" : "bg-surface/60 border-border text-text-muted hover:border-accent/20 hover:text-text-primary"}`} 
+                    className={`group/tab flex items-center gap-2 h-8 px-3 rounded-full border text-xs whitespace-nowrap cursor-pointer transition-all duration-150 ${isActive ? "bg-accent/15 border-accent/45 text-text-primary" : tab.isSleeping ? "bg-transparent border-transparent text-text-muted/80 hover:bg-surface/60 hover:text-text-primary" : "bg-transparent border-transparent text-text-muted hover:bg-surface/60 hover:text-text-primary"}`} 
                     style={isActive ? { boxShadow:"0 0 12px rgba(212,175,55,0.2)" } : {}}
                   >
                     {tab.pinned && (
@@ -3566,7 +3643,7 @@ export default function App(){
                     {!tab.pinned && (
                       <button 
                         onClick={(e)=>{ e.stopPropagation(); closeTab(tab.id); }} 
-                        className="w-4 h-4 rounded-full hover:bg-bg flex items-center justify-center text-text-muted hover:text-text-primary ml-0.5"
+                        className="ui-btn ui-btn-quiet !w-5 !h-5 !min-w-0 !p-0 rounded-full ml-0.5"
                       >
                         <X size={11} />
                       </button>
@@ -3580,11 +3657,7 @@ export default function App(){
               <div className="flex items-center gap-1 pl-2 shrink-0">
                 <button
                   onClick={() => void toggleMultiView()}
-                  className={`h-7 px-2.5 rounded-input border flex items-center gap-1.5 text-xs font-medium transition-all ${
-                    viewMode === "MULTI"
-                      ? "bg-accent/20 border-accent text-accent shadow-gold-glow font-bold"
-                      : "bg-surface border-border text-text-secondary hover:text-text-primary hover:border-accent/30"
-                  }`}
+                  className={`ui-btn ${viewMode === "MULTI" ? "ui-btn-seg-active" : "ui-btn-seg"} h-8 px-3 text-xs`}
                   title={
                     viewMode === "MULTI"
                       ? (t.singleViewTooltip || "Kembali ke Tampilan Tunggal (Single View)")
@@ -3597,10 +3670,10 @@ export default function App(){
                 </button>
                 <button 
                   onClick={()=>{ if(tabs.length>0 && activeTabId) closeTab(activeTabId); }} 
-                  className="text-xs text-text-muted hover:text-danger px-2 flex items-center gap-1 shrink-0 whitespace-nowrap"
+                  className="ui-btn ui-btn-quiet h-8 px-2 text-xs shrink-0"
                   title="Tutup tab aktif"
                 >
-                  <X size={12} /> Close Tab
+                  <X size={12} /> Tutup Tab
                 </button>
                 <button
                   onClick={() => {
@@ -3611,7 +3684,7 @@ export default function App(){
                       (window as any).api.saveSettings(s).catch(() => {});
                     }
                   }}
-                  className="w-7 h-7 rounded-input bg-surface border border-border flex items-center justify-center text-text-secondary hover:text-text-primary hover:border-accent/30 transition-colors shrink-0"
+                  className="ui-btn ui-btn-icon h-8 w-8 shrink-0"
                   title={appSettings.browserChromeCollapsed ? "Tampilkan toolbar" : "Sembunyikan toolbar"}
                   aria-label={appSettings.browserChromeCollapsed ? "Tampilkan toolbar" : "Sembunyikan toolbar"}
                 >
@@ -3749,7 +3822,7 @@ export default function App(){
                   <button 
                     onClick={navReload} 
                     title="Sync Login — reload to apply popup QR/login session" 
-                    className="h-8 px-3 rounded-input bg-accent text-sidebar font-semibold text-xs flex items-center gap-1.5 shadow-gold-glow hover:brightness-110"
+                    className="h-8 px-3 rounded-input bg-accent text-accent-ink font-semibold text-xs flex items-center gap-1.5 shadow-gold-glow hover:brightness-110"
                   >
                     <RefreshCw size={13} /> Sync
                   </button>
@@ -3761,7 +3834,7 @@ export default function App(){
                   <span className="text-xs text-text-muted">/</span>
                   <span className="text-xs text-accent font-medium">{active.name}</span>
                   {tabs.find(t=>t.id===activeTabId)?.pinned && (
-                    <span className="text-[10px] bg-accent text-sidebar px-1.5 py-0.2 rounded-full font-bold">PINNED</span>
+                    <span className="text-[10px] bg-accent text-accent-ink px-1.5 py-0.2 rounded-full font-bold">PINNED</span>
                   )}
                 </div>
 
@@ -3790,7 +3863,7 @@ export default function App(){
                       <button 
                         onMouseDown={e => e.preventDefault()}
                         onClick={() => navGo(addr)} 
-                        className="text-xs px-2.5 py-0.5 rounded-full bg-accent text-sidebar font-semibold hover:bg-accent-hover transition-colors flex items-center gap-1 cursor-pointer"
+                        className="text-xs px-2.5 py-0.5 rounded-full bg-accent text-accent-ink font-semibold hover:bg-accent-hover transition-colors flex items-center gap-1 cursor-pointer"
                       >
                         <span>Go</span> <ArrowRight size={11} />
                       </button>
@@ -3886,7 +3959,7 @@ export default function App(){
                       </div>
                       <div className="mt-6 flex flex-col sm:flex-row items-center justify-center gap-3">
                         <button
-                          className="w-full sm:w-auto px-6 py-2.5 rounded-xl bg-accent text-sidebar text-xs font-bold hover:bg-accent-hover shadow-gold-glow flex items-center justify-center gap-2 transition-all active:scale-95 cursor-pointer"
+                          className="w-full sm:w-auto px-6 py-2.5 rounded-xl bg-accent text-accent-ink text-xs font-bold hover:bg-accent-hover shadow-gold-glow flex items-center justify-center gap-2 transition-all active:scale-95 cursor-pointer"
                           onClick={()=>{
                             setCrashedTabId(null);
                             if(isElectron()) {
@@ -4221,58 +4294,43 @@ export default function App(){
                             if (isBulkMode) setSelectedAccountIds([]);
                           }}
                           className={`h-9 px-3 rounded-input text-xs font-semibold flex items-center gap-1.5 transition-all ${
-                            isBulkMode ? "bg-accent text-sidebar shadow-gold-glow" : "bg-surface border border-border text-text-secondary hover:text-text-primary hover:border-accent/30"
+                            isBulkMode ? "bg-accent text-accent-ink shadow-gold-glow" : "bg-surface border border-border text-text-secondary hover:text-text-primary hover:border-accent/30"
                           }`}
                         >
                           <CheckSquare size={14} />
-                          <span>{isBulkMode ? t.deselectAll || "Batal Pilih" : t.bulkMode || "Mode Pilih"}</span>
+                          <span>{isBulkMode ? "Batal Pilih" : "Pilih Mode"}</span>
                         </button>
                         <button 
                           onClick={()=>openAddAccount(g.id)} 
-                          className="h-9 px-4 rounded-input bg-gradient-to-br from-accent to-accent-2 text-sidebar font-semibold text-sm shadow-gold-glow hover:brightness-110 flex items-center gap-1.5"
+                          className="h-9 px-4 rounded-input bg-gradient-to-br from-accent to-accent-2 text-accent-ink font-semibold text-sm shadow-gold-glow hover:brightness-110 flex items-center gap-1.5"
                         >
                           <Plus size={15} /> Add Account
                         </button>
                       </div>
                     </div>
                   ); 
-                })() : (
-                  <div className="flex items-center justify-between">
+                })(                ) : (
+                  <div className="flex items-start justify-between gap-4 flex-wrap">
                     <div>
-                      <div className="font-semibold text-text-primary flex items-center gap-3 text-lg">
-                        <span className="tracking-tight">ALL WORKSPACES</span>
-                        <span className="text-xs font-normal px-2.5 py-1 rounded-full bg-surface border border-border text-text-muted font-mono">
-                          {groups.length} groups • {accounts.length} profiles • {tabs.length} tabs open
-                        </span>
-                      </div>
-                      <div className="text-xs text-text-muted mt-1 flex items-center gap-2">
-                        <span className="text-accent font-semibold flex items-center gap-1">
-                          <ShieldCheck size={13} /> Local-first Isolation
-                        </span>
-                        <span>•</span>
-                        <span>Multi-Account Browser Workspaces</span>
-                        <span>•</span>
-                        <span className="hidden xl:inline">MANAGE MULTIPLE ACCOUNTS. STAY ORGANIZED. STAY PRODUCTIVE.</span>
-                      </div>
+                      <div className="text-2xl font-bold tracking-tight text-text-primary">Beranda</div>
+                      <div className="text-[13px] text-text-muted mt-1">Kelola grup, akun, dan profil dalam sesi browser yang terisolasi.</div>
                     </div>
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-2.5">
                       <button 
                         onClick={() => {
                           setIsBulkMode(!isBulkMode);
                           if (isBulkMode) setSelectedAccountIds([]);
                         }}
-                        className={`h-9 px-3 rounded-input text-xs font-semibold flex items-center gap-1.5 transition-all ${
-                          isBulkMode ? "bg-accent text-sidebar shadow-gold-glow" : "bg-surface border border-border text-text-secondary hover:text-text-primary hover:border-accent/30"
-                        }`}
+                        className={`ui-btn ui-btn-secondary h-10 px-4 text-sm ${isBulkMode ? "!bg-accent/15 !text-accent" : ""}`}
                       >
-                        <CheckSquare size={14} />
-                        <span>{isBulkMode ? t.deselectAll || "Batal Pilih" : t.bulkMode || "Mode Pilih"}</span>
+                        <CheckSquare size={15} />
+                        <span>{isBulkMode ? "Batal Pilih" : "Pilih Mode"}</span>
                       </button>
                       <button 
                         onClick={openAddGroup} 
-                        className="h-9 px-4 rounded-input gold-btn-gradient text-sidebar font-semibold text-sm shadow-gold-glow flex items-center gap-1.5"
+                        className="ui-btn ui-btn-primary h-10 px-5 text-sm"
                       >
-                        <Plus size={15} /> Add Group
+                        <Plus size={16} /> Buat Grup
                       </button>
                     </div>
                   </div>
@@ -4318,7 +4376,7 @@ export default function App(){
                               </div>
                               <button 
                                 onClick={()=>openAccount(a)} 
-                                className="mt-3 w-full h-8 rounded-input bg-accent text-sidebar font-semibold text-sm hover:brightness-110 flex items-center justify-center gap-1.5 transition-all shadow-gold-glow"
+                                className="mt-3 w-full h-8 rounded-input bg-accent text-accent-ink font-semibold text-sm hover:brightness-110 flex items-center justify-center gap-1.5 transition-all shadow-gold-glow"
                               >
                                 <Play size={13} className="fill-current" /> Open Session
                               </button>
@@ -4333,21 +4391,81 @@ export default function App(){
                 {/* Normal Dashboard Grid */}
                 {!search.trim() && (
                   <>
+                    {sel === null && (
+                      <>
+                        {/* Stat cards */}
+                        <div className="grid grid-cols-2 xl:grid-cols-4 gap-4">
+                          <div className="rounded-card bg-surface border border-border p-4 flex items-center gap-3">
+                            <div className="w-11 h-11 rounded-xl bg-bg border border-border flex items-center justify-center text-accent shrink-0"><Layers size={20} /></div>
+                            <div className="min-w-0">
+                              <div className="text-xl font-bold text-text-primary tabular-nums">{groups.length}</div>
+                              <div className="text-[11px] text-text-muted truncate">Grup Ruang Kerja</div>
+                            </div>
+                          </div>
+                          <div className="rounded-card bg-surface border border-border p-4 flex items-center gap-3">
+                            <div className="w-11 h-11 rounded-xl bg-bg border border-border flex items-center justify-center text-accent shrink-0"><User size={20} /></div>
+                            <div className="min-w-0">
+                              <div className="text-xl font-bold text-text-primary tabular-nums">{accounts.length}</div>
+                              <div className="text-[11px] text-text-muted truncate">Total Akun</div>
+                            </div>
+                          </div>
+                          <div className="rounded-card bg-surface border border-border p-4 flex items-center gap-3">
+                            <div className="w-11 h-11 rounded-xl bg-bg border border-border flex items-center justify-center text-accent shrink-0"><BookmarkCheck size={20} /></div>
+                            <div className="min-w-0">
+                              <div className="text-xl font-bold text-text-primary tabular-nums">{presets.length}</div>
+                              <div className="text-[11px] text-text-muted truncate">Preset Tersimpan</div>
+                            </div>
+                          </div>
+                          <div className="rounded-card bg-surface border border-border p-4 flex items-center gap-3">
+                            <div className="w-11 h-11 rounded-xl bg-bg border border-border flex items-center justify-center text-accent shrink-0"><HardDrive size={20} /></div>
+                            <div className="min-w-0">
+                              <div className="text-xl font-bold text-text-primary tabular-nums truncate">{(allStorage?.totalHuman && allStorage.totalHuman !== "0 KB") ? allStorage.totalHuman : (storageInfo?.stats?.total?.human || "—")}</div>
+                              <div className="text-[11px] text-text-muted truncate">Penggunaan Penyimpanan</div>
+                            </div>
+                          </div>
+                        </div>
+
+                        {/* Filter pills + search */}
+                        <div className="flex items-center justify-between gap-3 flex-wrap">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            {([{id:"all",label:"Semua"},{id:"active",label:"Aktif"},{id:"recent",label:"Terbaru"},{id:"fav",label:"Favorit"}] as const).map(f => (
+                              <button
+                                key={f.id}
+                                onClick={() => setDashFilter(f.id)}
+                                className={`ui-btn h-9 px-4 text-xs rounded-full ${dashFilter === f.id ? "ui-btn-seg-active" : "ui-btn-seg"}`}
+                              >
+                                {f.id === "fav" ? <Star size={12} /> : null}
+                                {f.label}
+                              </button>
+                            ))}
+                          </div>
+                          <div className="relative">
+                            <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-text-muted" />
+                            <input
+                              value={search}
+                              onChange={(e) => setSearch(e.target.value)}
+                              placeholder="Cari grup, akun, atau profil..."
+                              className="h-10 w-64 max-w-[60vw] rounded-full bg-surface pl-9 pr-3 text-sm text-text-primary placeholder:text-text-muted border border-border focus:border-accent/60 focus:outline-none"
+                            />
+                          </div>
+                        </div>
+                      </>
+                    )}
                     {/* Groups Overview: dashboard only, never inside Group Detail */}
                     {sel === null && <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-5">
-                      {groupStats.map(({group, count, last})=>{ 
+                      {dashStats.map(({group, count, last})=>{ 
                         const fav = faviconFor(group.url); 
                         return (
                           <div 
                             key={group.id} 
                             className="rounded-card bg-surface border border-border p-5 batik-corner hover:border-accent/40 hover:shadow-gold-glow transition-all duration-200 group/card flex flex-col"
                           >
-                            <div className="flex gap-4 items-stretch">
-                              <div className="w-24 h-24 sm:w-28 sm:h-28 rounded-2xl bg-bg border border-border/80 flex items-center justify-center overflow-hidden shrink-0 shadow-inner relative group-hover/card:border-accent/40 transition-colors">
+                            <div className="flex gap-3 items-stretch">
+                              <div className="w-14 h-14 sm:w-16 sm:h-16 rounded-2xl bg-bg border border-border/80 flex items-center justify-center overflow-hidden shrink-0 shadow-inner relative group-hover/card:border-accent/40 transition-colors">
                                 <img 
                                   src={group.icon || fav} 
                                   alt="" 
-                                  className="w-14 h-14 sm:w-16 sm:h-16 object-contain drop-shadow-md transition-transform group-hover/card:scale-105" 
+                                  className="w-9 h-9 sm:w-10 sm:h-10 object-contain drop-shadow-md transition-transform group-hover/card:scale-105" 
                                   onError={(e)=>{
                                     const target = e.target as HTMLImageElement;
                                     target.style.display = "none";
@@ -4363,9 +4481,18 @@ export default function App(){
                                 <div>
                                   <div className="flex items-start justify-between gap-1">
                                     <div className="font-semibold text-text-primary truncate text-base leading-tight">{group.name}</div>
-                                    <span className={`text-xs px-2 py-0.5 rounded-full border font-mono shrink-0 ${count?"bg-success/10 border-success/20 text-success":"bg-text-muted/10 border-border text-text-muted"}`}>
-                                      {count}
-                                    </span>
+                                    <div className="flex items-center gap-1 shrink-0">
+                                      <button
+                                        onClick={(e) => { e.stopPropagation(); toggleFavoriteGroup(group.id); }}
+                                        title="Favorit"
+                                        className="ui-btn ui-btn-quiet !w-6 !h-6 !min-w-0 !p-0 rounded-md"
+                                      >
+                                        <Star size={13} className={favoriteGroupIds.includes(group.id) ? "text-accent fill-accent" : "text-text-muted"} />
+                                      </button>
+                                      <span className={`text-xs px-2 py-0.5 rounded-full border font-mono shrink-0 ${count?"bg-success/10 border-success/20 text-success":"bg-text-muted/10 border-border text-text-muted"}`}>
+                                        {count}
+                                      </span>
+                                    </div>
                                   </div>
                                   <div className="text-xs text-text-muted truncate mt-0.5">
                                     {new URL(group.url.startsWith("http")?group.url:"https://"+group.url).hostname}
@@ -4374,8 +4501,8 @@ export default function App(){
                                 <div className="text-xs text-text-muted line-clamp-2 mt-1">
                                   {group.description || "Tanpa deskripsi tambahan"}
                                 </div>
-                                <div className="text-[11px] text-text-muted font-mono mt-1">
-                                  Last: {last ? timeAgo(last) : "Never"} • <span className="tabular-nums">{count}</span> accounts
+                                                                  <div className="text-[11px] text-text-muted font-mono mt-1">
+                                  Terakhir: {last ? timeAgo(last) : "Never"} • <span className="tabular-nums">{count}</span> akun
                                 </div>
                               </div>
                             </div>
@@ -4383,15 +4510,15 @@ export default function App(){
                             <div className="mt-4 grid grid-cols-2 gap-2 pt-2 border-t border-border/50">
                               <button 
                                 onClick={()=>setSel(group.id)} 
-                                className="h-8 rounded-input bg-bg border border-border text-xs text-text-secondary hover:text-text-primary hover:border-accent/30 transition-colors flex items-center justify-center gap-1"
+                                className="ui-btn ui-btn-secondary h-9 rounded-full text-[11px] px-2"
                               >
-                                View Group
+                                <ExternalLink size={12} /> Buka Grup
                               </button>
                               <button 
                                 onClick={()=>openAddAccount(group.id)} 
-                                className="h-8 rounded-input bg-gradient-to-br from-accent to-accent-2 text-sidebar text-xs font-semibold hover:brightness-110 transition-all flex items-center justify-center gap-1 shadow-gold-glow"
+                                className="ui-btn ui-btn-primary h-9 rounded-full text-[11px] px-2"
                               >
-                                <Plus size={13} /> Add
+                                <Plus size={13} /> Tambah Akun
                               </button>
                             </div>
                           </div>
@@ -4406,7 +4533,7 @@ export default function App(){
                         <span className="w-10 h-10 rounded-xl bg-surface border border-border flex items-center justify-center text-accent shadow-sm">
                           <Plus size={20} />
                         </span>
-                        <span className="mt-2 text-sm font-semibold text-text-primary">Add Group</span>
+                        <span className="mt-2 text-sm font-semibold text-text-primary">Buat Grup Baru</span>
                         <span className="text-xs text-text-muted mt-0.5">Situs web apapun</span>
                       </button>
                     </div>}
@@ -4452,7 +4579,7 @@ export default function App(){
                               <div className="text-xs text-text-muted mt-1">Buat akun untuk memulai sesi browser terisolasi.</div>
                               <button 
                                 onClick={()=>openAddAccount(sel)} 
-                                className="mt-4 h-8 px-4 rounded-input bg-accent text-sidebar font-semibold text-xs inline-flex items-center gap-1.5 shadow-gold-glow"
+                                className="mt-4 h-8 px-4 rounded-input bg-accent text-accent-ink font-semibold text-xs inline-flex items-center gap-1.5 shadow-gold-glow"
                               >
                                 <Plus size={13} /> Add Account
                               </button>
@@ -4537,7 +4664,7 @@ export default function App(){
                                         className={`col-span-2 h-9 rounded-input font-semibold text-sm transition-all flex items-center justify-center gap-1.5 ${
                                           resourceState.lockedAccountIds.has(a.id) || resourceState.lockedGroupIds.has(a.groupId)
                                             ? "bg-surface border border-warning/40 text-warning hover:bg-warning/10"
-                                            : "bg-gradient-to-br from-accent to-accent-2 text-sidebar shadow-gold-glow hover:brightness-110"
+                                            : "bg-gradient-to-br from-accent to-accent-2 text-accent-ink shadow-gold-glow hover:brightness-110"
                                         }`}
                                       >
                                         {resourceState.lockedAccountIds.has(a.id) || resourceState.lockedGroupIds.has(a.groupId) ? (
@@ -4644,7 +4771,7 @@ export default function App(){
                                   setWebHubLoading(true);
                                   setWebHubKey(k => k + 1);
                                 }}
-                                className="h-8 px-4 rounded-input bg-gradient-to-br from-accent to-accent-2 text-sidebar font-semibold text-xs flex items-center gap-1.5 shadow-gold-glow hover:brightness-110 transition-all"
+                                className="h-8 px-4 rounded-input bg-gradient-to-br from-accent to-accent-2 text-accent-ink font-semibold text-xs flex items-center gap-1.5 shadow-gold-glow hover:brightness-110 transition-all"
                               >
                                 <RotateCw size={13} />
                                 <span>Coba Lagi</span>
@@ -4691,7 +4818,7 @@ export default function App(){
               {isBulkMode && selectedAccountIds.length > 0 && (
                 <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-40 bg-surface/95 backdrop-blur-md border border-accent/50 shadow-2xl rounded-2xl px-5 py-3.5 flex items-center gap-4 animate-slide-up">
                   <div className="flex items-center gap-2">
-                    <span className="w-6 h-6 rounded-full bg-accent text-sidebar font-bold text-xs flex items-center justify-center">
+                    <span className="w-6 h-6 rounded-full bg-accent text-accent-ink font-bold text-xs flex items-center justify-center">
                       {selectedAccountIds.length}
                     </span>
                     <span className="text-xs font-semibold text-text-primary">
@@ -4708,7 +4835,7 @@ export default function App(){
                         setBulkNewPresetName("");
                         setShowBulkAddToPreset(true);
                       }}
-                      className="h-8 px-3 rounded-input bg-accent/15 border border-accent/40 text-accent hover:bg-accent hover:text-sidebar text-xs font-semibold flex items-center gap-1.5 transition-colors"
+                      className="h-8 px-3 rounded-input bg-accent/15 border border-accent/40 text-accent hover:bg-accent hover:text-accent-ink text-xs font-semibold flex items-center gap-1.5 transition-colors"
                     >
                       <BookmarkCheck size={13} /> {t.addToPreset || "Tambah ke Preset"}
                     </button>
@@ -4775,7 +4902,7 @@ export default function App(){
                   <button 
                     onClick={()=>fetchPreview(gUrl)} 
                     disabled={gLoading} 
-                    className="h-9 px-4 rounded-input bg-accent text-sidebar font-semibold text-xs disabled:opacity-50 hover:brightness-110 transition-colors flex items-center gap-1.5 shadow-gold-glow"
+                    className="h-9 px-4 rounded-input bg-accent text-accent-ink font-semibold text-xs disabled:opacity-50 hover:brightness-110 transition-colors flex items-center gap-1.5 shadow-gold-glow"
                   >
                     {gLoading ? <RotateCw size={13} className="animate-spin" /> : <Sparkles size={13} />}
                     <span>Detect</span>
@@ -4828,7 +4955,7 @@ export default function App(){
               <button 
                 onClick={saveGroup} 
                 disabled={!gPreview && !editG && !gName} 
-                className="h-9 px-5 rounded-input bg-gradient-to-br from-accent to-accent-2 text-sidebar font-semibold text-sm shadow-gold-glow hover:brightness-110 transition-all disabled:opacity-40 disabled:cursor-not-allowed flex items-center gap-1.5"
+                className="h-9 px-5 rounded-input bg-gradient-to-br from-accent to-accent-2 text-accent-ink font-semibold text-sm shadow-gold-glow hover:brightness-110 transition-all disabled:opacity-40 disabled:cursor-not-allowed flex items-center gap-1.5"
               >
                 <CheckCircle2 size={14} />
                 <span>{editG ? "Save Changes" : "Create Group"}</span>
@@ -4900,7 +5027,7 @@ export default function App(){
               </button>
               <button 
                 onClick={saveAccount} 
-                className="h-9 px-5 rounded-input bg-gradient-to-br from-accent to-accent-2 text-sidebar font-semibold text-sm shadow-gold-glow hover:brightness-110 transition-all flex items-center gap-1.5"
+                className="h-9 px-5 rounded-input bg-gradient-to-br from-accent to-accent-2 text-accent-ink font-semibold text-sm shadow-gold-glow hover:brightness-110 transition-all flex items-center gap-1.5"
               >
                 <CheckCircle2 size={14} />
                 <span>{editA ? "Save Changes" : "Create Account"}</span>
@@ -4932,6 +5059,9 @@ export default function App(){
               <div className="w-48 bg-bg border-r border-border p-2 space-y-1">
                 <button onClick={()=>setSettingsTab("general")} className={`w-full text-left px-3 py-2 rounded-xl text-xs font-semibold transition-colors flex items-center gap-2 ${settingsTab==="general"?"bg-surface border border-accent/30 text-accent":"text-text-muted hover:bg-surface hover:text-text-primary"}`}>
                   <Settings size={14} /> {t.generalTab}
+                </button>
+                <button onClick={()=>setSettingsTab("appearance")} className={`w-full text-left px-3 py-2 rounded-xl text-xs font-semibold transition-colors flex items-center gap-2 ${settingsTab==="appearance"?"bg-surface border border-accent/30 text-accent":"text-text-muted hover:bg-surface hover:text-text-primary"}`}>
+                  <Sparkles size={14} /> {t.appearanceTab || "TAMPILAN"}
                 </button>
                 <button onClick={()=>{ setSettingsTab("storage"); if(isElectron()) (window as any).api.getStorageInfo().then((i:any)=>setStorageInfo(i)); }} className={`w-full text-left px-3 py-2 rounded-xl text-xs font-semibold transition-colors flex items-center gap-2 ${settingsTab==="storage"?"bg-surface border border-accent/30 text-accent":"text-text-muted hover:bg-surface hover:text-text-primary"}`}>
                   <HardDrive size={14} /> {t.storageTab}
@@ -4969,19 +5099,19 @@ export default function App(){
                       <div className="mt-3 grid grid-cols-3 gap-2">
                         <button 
                           onClick={() => changeLanguage("id")}
-                          className={`h-9 px-3 rounded-input border text-xs font-medium flex items-center justify-center gap-1.5 transition-all ${lang === "id" ? "bg-accent text-sidebar border-accent shadow-gold-glow font-semibold" : "bg-surface border-border text-text-secondary hover:border-accent/30"}`}
+                          className={`h-9 px-3 rounded-input border text-xs font-medium flex items-center justify-center gap-1.5 transition-all ${lang === "id" ? "bg-accent text-accent-ink border-accent shadow-gold-glow font-semibold" : "bg-surface border-border text-text-secondary hover:border-accent/30"}`}
                         >
                           <span>🇮🇩</span> <span>Indonesia</span>
                         </button>
                         <button 
                           onClick={() => changeLanguage("en")}
-                          className={`h-9 px-3 rounded-input border text-xs font-medium flex items-center justify-center gap-1.5 transition-all ${lang === "en" ? "bg-accent text-sidebar border-accent shadow-gold-glow font-semibold" : "bg-surface border-border text-text-secondary hover:border-accent/30"}`}
+                          className={`h-9 px-3 rounded-input border text-xs font-medium flex items-center justify-center gap-1.5 transition-all ${lang === "en" ? "bg-accent text-accent-ink border-accent shadow-gold-glow font-semibold" : "bg-surface border-border text-text-secondary hover:border-accent/30"}`}
                         >
                           <span>🇬🇧</span> <span>English</span>
                         </button>
                         <button 
                           onClick={() => changeLanguage("zh")}
-                          className={`h-9 px-3 rounded-input border text-xs font-medium flex items-center justify-center gap-1.5 transition-all ${lang === "zh" ? "bg-accent text-sidebar border-accent shadow-gold-glow font-semibold" : "bg-surface border-border text-text-secondary hover:border-accent/30"}`}
+                          className={`h-9 px-3 rounded-input border text-xs font-medium flex items-center justify-center gap-1.5 transition-all ${lang === "zh" ? "bg-accent text-accent-ink border-accent shadow-gold-glow font-semibold" : "bg-surface border-border text-text-secondary hover:border-accent/30"}`}
                         >
                           <span>🇨🇳</span> <span>中文 (Mandarin)</span>
                         </button>
@@ -5006,19 +5136,6 @@ export default function App(){
                       <button onClick={async()=>{ if(isElectron() && (window as any).api?.openWorkspaceFolder) await (window as any).api.openWorkspaceFolder(); }} className="mt-2 h-8 px-3 rounded-input bg-surface border border-border text-xs text-text-primary hover:border-accent/30 flex items-center gap-1.5">
                         <FolderOpen size={13} /> {t.openWorkspaceFolder}
                       </button>
-                    </div>
-
-                    <div className="rounded-card bg-bg border border-border p-4">
-                      <div className="font-medium text-text-primary text-sm">{t.appearance}</div>
-                      <div className="text-xs text-text-muted mt-1">{t.appearanceDesc}</div>
-                      <div className="mt-3 flex gap-2">
-                        <button onClick={async()=>{ const s={...appSettings, appearance:"dark"}; setAppSettings(s); if(isElectron()) await (window as any).api.saveSettings(s); }} className={`flex-1 h-9 rounded-input border text-sm font-medium ${appTheme==="dark"?"bg-accent text-sidebar border-accent shadow-gold-glow":"bg-surface border-border text-text-secondary"}`}>
-                          {t.themeDark}
-                        </button>
-                        <button onClick={async()=>{ const s={...appSettings, appearance:"light"}; setAppSettings(s); if(isElectron()) await (window as any).api.saveSettings(s); }} className={`flex-1 h-9 rounded-input border text-sm font-medium ${appTheme==="light"?"bg-accent text-sidebar border-accent shadow-gold-glow":"bg-surface border-border text-text-secondary"}`}>
-                          {t.themeLight}
-                        </button>
-                      </div>
                     </div>
 
                     <div className="rounded-card bg-bg border border-border p-4">
@@ -5107,7 +5224,7 @@ export default function App(){
                                   }}
                                   className={`h-8 px-2 rounded-input border text-xs font-medium transition-all ${
                                     (appSettings.sleepingTabTimeoutMinutes ?? 30) === opt.min
-                                      ? "bg-accent text-sidebar border-accent font-semibold shadow-gold-glow"
+                                      ? "bg-accent text-accent-ink border-accent font-semibold shadow-gold-glow"
                                       : "bg-surface border-border text-text-secondary hover:border-accent/30"
                                   }`}
                                 >
@@ -5122,6 +5239,46 @@ export default function App(){
                   </div>
                 )}
 
+                {settingsTab==="appearance" && (
+                  <div className="space-y-4">
+                    <div className="rounded-card bg-bg border border-border p-4">
+                      <div className="font-medium text-text-primary text-sm">{t.appearance}</div>
+                      <div className="text-xs text-text-muted mt-1">{t.appearanceDesc}</div>
+                      <div className="mt-3 flex gap-2">
+                        <button onClick={async()=>{ const s={...appSettings, appearance:"dark"}; setAppSettings(s); if(isElectron()) await (window as any).api.saveSettings(s); }} className={`flex-1 h-9 rounded-input border text-sm font-medium ${appTheme==="dark"?"bg-accent text-accent-ink border-accent shadow-gold-glow":"bg-surface border-border text-text-secondary"}`}>
+                          {t.themeDark}
+                        </button>
+                        <button onClick={async()=>{ const s={...appSettings, appearance:"light"}; setAppSettings(s); if(isElectron()) await (window as any).api.saveSettings(s); }} className={`flex-1 h-9 rounded-input border text-sm font-medium ${appTheme==="light"?"bg-accent text-accent-ink border-accent shadow-gold-glow":"bg-surface border-border text-text-secondary"}`}>
+                          {t.themeLight}
+                        </button>
+                      </div>
+                    </div>
+
+                    <ThemeGallery
+                      appearance={themeAppearance}
+                      onChange={updateAppearanceSettings}
+                      onReset={()=>updateAppearanceSettings({
+                        themeId: APPEARANCE_DEFAULTS.themeId,
+                        visualStyle: APPEARANCE_DEFAULTS.visualStyle,
+                        backgroundEnabled: APPEARANCE_DEFAULTS.backgroundEnabled,
+                        backgroundId: APPEARANCE_DEFAULTS.backgroundId,
+                        overlayId: APPEARANCE_DEFAULTS.overlayId,
+                        backgroundIntensity: APPEARANCE_DEFAULTS.backgroundIntensity,
+                        glowIntensity: APPEARANCE_DEFAULTS.glowIntensity,
+                        blurIntensity: APPEARANCE_DEFAULTS.blurIntensity,
+                      })}
+                      t={t}
+                    />
+
+                    <StudioSkinPicker
+                      t={t}
+                      streakDays={winstreakDays}
+                      appliedThemeId={activeThemeId}
+                      onThemeChange={(themeId)=>updateAppearanceSettings({ themeId })}
+                    />
+                  </div>
+                )}
+
                 {settingsTab==="storage" && (
                   <div className="space-y-4 text-xs">
                     <div className="rounded-card bg-bg border border-accent/20 p-3">
@@ -5133,7 +5290,7 @@ export default function App(){
                         <div><span className="text-text-muted">Icons:</span> <span className="font-mono break-all">{portableInfo?.iconsDir || ""}</span></div>
                         <div><span className="text-text-muted">Backups:</span> <span className="font-mono break-all">{portableInfo?.backupsDir || ""}</span></div>
                       </div>
-                      <button onClick={async()=>{ if(isElectron() && (window as any).api?.openWorkspaceFolder) await (window as any).api.openWorkspaceFolder(); }} className="mt-3 h-8 px-3 rounded-input bg-accent text-sidebar font-semibold text-xs flex items-center gap-1.5 shadow-gold-glow">
+                      <button onClick={async()=>{ if(isElectron() && (window as any).api?.openWorkspaceFolder) await (window as any).api.openWorkspaceFolder(); }} className="mt-3 h-8 px-3 rounded-input bg-accent text-accent-ink font-semibold text-xs flex items-center gap-1.5 shadow-gold-glow">
                         <FolderOpen size={13} /> Open Workspace Folder
                       </button>
                     </div>
@@ -5200,7 +5357,7 @@ export default function App(){
                               alert("Gagal mengekspor workspace: " + (err?.message || err));
                             }
                           }}
-                          className="h-10 rounded-input bg-gradient-to-br from-accent to-accent-2 text-sidebar font-semibold text-xs shadow-gold-glow flex items-center justify-center gap-1.5 hover:brightness-110 transition-all"
+                          className="h-10 rounded-input bg-gradient-to-br from-accent to-accent-2 text-accent-ink font-semibold text-xs shadow-gold-glow flex items-center justify-center gap-1.5 hover:brightness-110 transition-all"
                         >
                           <Database size={13} /> Ekspor Workspace (.awmbackup)
                         </button>
@@ -5274,7 +5431,7 @@ export default function App(){
                         <button
                           onClick={handleGoogleLogin}
                           disabled={isLoggingIn}
-                          className="mt-4 h-9 px-4 rounded-input bg-accent text-sidebar font-semibold text-xs disabled:opacity-50 shadow-gold-glow"
+                          className="mt-4 h-9 px-4 rounded-input bg-accent text-accent-ink font-semibold text-xs disabled:opacity-50 shadow-gold-glow"
                         >
                           {isLoggingIn ? "Sedang masuk..." : "Masuk dengan Google"}
                         </button>
@@ -5390,7 +5547,7 @@ export default function App(){
                         <button 
                           onClick={handleActivateLicense}
                           disabled={isActivatingLicense || !licenseKeyInput.trim()}
-                          className="h-9 px-4 rounded-input bg-accent text-sidebar font-semibold text-xs disabled:opacity-50 hover:brightness-110 transition-colors flex items-center gap-1.5 shadow-gold-glow"
+                          className="h-9 px-4 rounded-input bg-accent text-accent-ink font-semibold text-xs disabled:opacity-50 hover:brightness-110 transition-colors flex items-center gap-1.5 shadow-gold-glow"
                         >
                           {isActivatingLicense ? <RotateCw size={13} className="animate-spin" /> : <Sparkles size={13} />}
                           <span>Aktifkan</span>
@@ -5462,7 +5619,7 @@ export default function App(){
                           setShowSet(false);
                           setShowManageExtensions(true);
                         }}
-                        className="h-8 px-3 rounded-input font-semibold text-xs flex items-center gap-1.5 bg-accent text-sidebar shadow-gold-glow hover:brightness-110 transition-all"
+                        className="h-8 px-3 rounded-input font-semibold text-xs flex items-center gap-1.5 bg-accent text-accent-ink shadow-gold-glow hover:brightness-110 transition-all"
                       >
                         <Plus size={13} /> Pasang Ekstensi
                       </button>
@@ -5605,7 +5762,7 @@ export default function App(){
             </div>
 
             <div className="px-6 py-3 border-t border-border flex justify-end">
-              <button onClick={()=>setShowSet(false)} className="h-9 px-5 rounded-input bg-accent text-sidebar font-semibold text-sm shadow-gold-glow hover:brightness-110">
+              <button onClick={()=>setShowSet(false)} className="h-9 px-5 rounded-input bg-accent text-accent-ink font-semibold text-sm shadow-gold-glow hover:brightness-110">
                 {t.close}
               </button>
             </div>
@@ -5864,7 +6021,7 @@ export default function App(){
               <button onClick={() => setShowCreatePreset(false)} className="h-9 px-4 rounded-input bg-bg border border-border text-xs text-text-secondary hover:text-text-primary">
                 Batal
               </button>
-              <button onClick={savePreset} className="h-9 px-5 rounded-input bg-accent text-sidebar font-semibold text-xs shadow-gold-glow hover:brightness-110">
+              <button onClick={savePreset} className="h-9 px-5 rounded-input bg-accent text-accent-ink font-semibold text-xs shadow-gold-glow hover:brightness-110">
                 Simpan Preset
               </button>
             </div>
@@ -5938,7 +6095,7 @@ export default function App(){
               <button onClick={() => setShowBulkAddToPreset(false)} className="h-9 px-4 rounded-input bg-bg border border-border text-xs text-text-secondary hover:text-text-primary">
                 Batal
               </button>
-              <button onClick={executeBulkAddToPreset} className="h-9 px-5 rounded-input bg-accent text-sidebar font-semibold text-xs shadow-gold-glow hover:brightness-110">
+              <button onClick={executeBulkAddToPreset} className="h-9 px-5 rounded-input bg-accent text-accent-ink font-semibold text-xs shadow-gold-glow hover:brightness-110">
                 Tambahkan
               </button>
             </div>
@@ -6014,7 +6171,7 @@ export default function App(){
               <button onClick={() => setShowBulkClearSessionPreview(false)} className="h-9 px-4 rounded-input bg-bg border border-border text-xs text-text-secondary hover:text-text-primary">
                 Batal
               </button>
-              <button onClick={executeBulkClearSessions} className="h-9 px-5 rounded-input bg-warning text-sidebar font-semibold text-xs shadow-md hover:brightness-110">
+              <button onClick={executeBulkClearSessions} className="h-9 px-5 rounded-input bg-warning text-accent-ink font-semibold text-xs shadow-md hover:brightness-110">
                 Bersihkan {selectedAccountIds.length} Sesi
               </button>
             </div>
@@ -6067,7 +6224,7 @@ export default function App(){
                 {bulkResultModal.details.map((d, i) => <div key={i}>{d}</div>)}
               </div>
             )}
-            <button onClick={() => setBulkResultModal(null)} className="mt-5 w-full h-9 rounded-input bg-accent text-sidebar font-semibold text-xs shadow-gold-glow hover:brightness-110">
+            <button onClick={() => setBulkResultModal(null)} className="mt-5 w-full h-9 rounded-input bg-accent text-accent-ink font-semibold text-xs shadow-gold-glow hover:brightness-110">
               Selesai
             </button>
           </div>
@@ -6179,7 +6336,7 @@ export default function App(){
                     alert("Gagal mengimpor workspace: " + (err?.message || err));
                   }
                 }}
-                className="h-9 px-5 rounded-input bg-accent text-sidebar font-semibold text-xs shadow-gold-glow hover:brightness-110 flex items-center gap-1.5"
+                className="h-9 px-5 rounded-input bg-accent text-accent-ink font-semibold text-xs shadow-gold-glow hover:brightness-110 flex items-center gap-1.5"
               >
                 <FolderOpen size={13} />
                 <span>Mulai Impor Sekarang</span>
@@ -6295,7 +6452,7 @@ export default function App(){
                   setSettingsTab("license");
                   loadLicenseInfo();
                 }}
-                className="h-9 px-5 rounded-input bg-accent text-sidebar font-semibold text-xs shadow-gold-glow hover:brightness-110 flex items-center gap-1.5"
+                className="h-9 px-5 rounded-input bg-accent text-accent-ink font-semibold text-xs shadow-gold-glow hover:brightness-110 flex items-center gap-1.5"
               >
                 <Sparkles size={13} />
                 <span>Upgrade ke PRO</span>

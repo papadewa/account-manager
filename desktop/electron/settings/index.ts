@@ -16,6 +16,15 @@ export interface AppSettings {
   sleepingTabsEnabled?: boolean;
   sleepingTabTimeoutMinutes?: number;
   browserChromeCollapsed?: boolean;
+  // Theme Engine V2 appearance preferences.
+  themeId?: string;
+  visualStyle?: "minimal" | "soft" | "glass" | "immersive";
+  backgroundEnabled?: boolean;
+  backgroundId?: string;
+  overlayId?: string;
+  backgroundIntensity?: number;
+  glowIntensity?: number;
+  blurIntensity?: number;
 }
 
 const defaults: AppSettings = {
@@ -31,6 +40,14 @@ const defaults: AppSettings = {
   sleepingTabsEnabled: true,
   sleepingTabTimeoutMinutes: 30,
   browserChromeCollapsed: false,
+  themeId: "champagne-bronze",
+  visualStyle: "minimal",
+  backgroundEnabled: false,
+  backgroundId: "",
+  overlayId: "",
+  backgroundIntensity: 60,
+  glowIntensity: 35,
+  blurIntensity: 14,
 };
 
 function settingsPath(){
@@ -98,6 +115,32 @@ function validateSettings(s:any): AppSettings {
   if(s.browserChromeCollapsed !== undefined){
     if(typeof s.browserChromeCollapsed !== "boolean") throw new Error("Invalid settings: browserChromeCollapsed must be boolean");
     out.browserChromeCollapsed = s.browserChromeCollapsed;
+  }
+  // Appearance ids stay opaque here (the renderer owns the catalog); only the
+  // shape is validated so a corrupt file can never inject arbitrary content.
+  for(const k of ["themeId","backgroundId","overlayId"] as const){
+    if(s[k] !== undefined){
+      if(typeof s[k] !== "string" || !/^[a-z0-9-]{0,40}$/.test(s[k])) throw new Error("Invalid settings: "+k);
+      (out as any)[k] = s[k];
+    }
+  }
+  if(s.visualStyle !== undefined){
+    if(!["minimal","soft","glass","immersive"].includes(s.visualStyle)) throw new Error("Invalid settings: visualStyle");
+    out.visualStyle = s.visualStyle;
+  }
+  if(s.backgroundEnabled !== undefined){
+    if(typeof s.backgroundEnabled !== "boolean") throw new Error("Invalid settings: backgroundEnabled must be boolean");
+    out.backgroundEnabled = s.backgroundEnabled;
+  }
+  for(const k of ["backgroundIntensity","glowIntensity"] as const){
+    if(s[k] !== undefined){
+      if(typeof s[k] !== "number" || !Number.isFinite(s[k])) throw new Error("Invalid settings: "+k);
+      out[k] = Math.max(0, Math.min(100, Math.round(s[k])));
+    }
+  }
+  if(s.blurIntensity !== undefined){
+    if(typeof s.blurIntensity !== "number" || !Number.isFinite(s.blurIntensity)) throw new Error("Invalid settings: blurIntensity");
+    out.blurIntensity = Math.max(0, Math.min(24, Math.round(s.blurIntensity)));
   }
   // whitelist only — strip unknown keys prevents prototype pollution
   return out;

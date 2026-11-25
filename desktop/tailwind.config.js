@@ -23,8 +23,9 @@ export default {
         accent:"rgb(var(--t-accent) / <alpha-value>)",
         "accent-hover":"rgb(var(--t-accent-hover) / <alpha-value>)",
         "accent-2":"rgb(var(--t-accent-2) / <alpha-value>)",
-        border:"rgba(212,175,55,0.25)",
-        "border-strong":"rgba(212,175,55,0.4)",
+        "accent-ink":"rgb(var(--t-accent-ink) / <alpha-value>)",
+        border:"rgb(var(--t-border) / <alpha-value>)",
+        "border-strong":"rgb(var(--t-border-strong) / <alpha-value>)",
         success:"rgb(var(--t-success) / <alpha-value>)",
         warning:"rgb(var(--t-warning) / <alpha-value>)",
         danger:"rgb(var(--t-danger) / <alpha-value>)",
@@ -43,8 +44,8 @@ export default {
       },
       boxShadow:{
         card:"0 8px 32px var(--shadow-color, rgba(0,0,0,0.5))",
-        "gold-glow":"0 0 24px rgba(212,175,55,0.15)",
-        "gold-glow-hover":"0 0 32px rgba(212,175,55,0.25)",
+        "gold-glow":"0 0 24px rgb(var(--t-glow-rgb) / 0.15)",
+        "gold-glow-hover":"0 0 32px rgb(var(--t-glow-rgb) / 0.25)",
       },
       animation:{
         "fade-in":"fadeIn 200ms ease-out",

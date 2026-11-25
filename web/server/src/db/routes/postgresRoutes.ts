@@ -69,6 +69,8 @@ import { PostgresLicenseInventoryService } from "../services/postgresLicenseInve
 import { PostgresPortalService } from "../services/postgresPortalService.js";
 import { PostgresWebSessionService } from "../services/postgresWebSessionService.js";
 import { EntitlementService } from "../../services/entitlementService.js";
+import { StudioQuotaService } from "../../services/studioQuotaService.js";
+import { createStudioQuotaRoutes } from "../../routes/studioQuota.routes.js";
 import { createBugRoutes, createAdminBugRoutes } from "../../routes/bugs.routes.js";
 import { BugReportService } from "../../services/bugReportService.js";
 import { PostgresBugReportRepository } from "../repositories/bugReportRepository.js";
@@ -98,6 +100,7 @@ export interface PostgresRouteDependencies {
   portalService: PostgresPortalService;
   sessionService: PostgresWebSessionService;
   googleWebAuthProvider?: GoogleWebAuthProvider;
+  studioQuotaService: StudioQuotaService;
 }
 
 function callbackFailureCode(error: unknown): string {
@@ -1169,6 +1172,7 @@ export function createPostgresApiV1Routes(deps: PostgresRouteDependencies): Rout
     } catch (err) { next(err); }
   });
   router.use("/resources", resources);
+  router.use("/studio", createStudioQuotaRoutes({ service: deps.studioQuotaService, userRepo: deps.userRepo, licenseRepo: deps.licenseRepo, planRepo: deps.planRepo, entitlementService }));
 
   // ==========================================
   // 11. VERSIONS & UPDATES

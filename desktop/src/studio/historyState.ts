@@ -11,6 +11,10 @@ import type { StudioProject } from "./types";
 export interface EditorHistoryState {
   entries: StudioProject[];
   index: number;
+  /** Last coalescing key, used by continuous controls (sliders, drags). */
+  lastKey?: string;
+  /** Timestamp of the last coalesced write. */
+  lastAt?: number;
 }
 
 export function createHistory(project: StudioProject): EditorHistoryState {
@@ -28,6 +32,37 @@ export function pushHistoryEntry(
   if (!isValidProject(project)) return state;
   const entries = [...state.entries.slice(0, state.index + 1), project];
   return { entries, index: entries.length - 1 };
+}
+
+/**
+ * Continuous controls (a slider drag, a preview drag) must produce one undo
+ * step, not one per input event. When the same key arrives within `windowMs`
+ * the newest snapshot replaces the tip instead of growing the stack.
+ */
+export function pushCoalescedHistoryEntry(
+  state: EditorHistoryState,
+  project: StudioProject,
+  key: string,
+  options: { windowMs?: number; now?: number } = {}
+): EditorHistoryState {
+  if (!isValidProject(project)) return state;
+  const windowMs = Math.max(0, options.windowMs ?? 700);
+  const now = options.now ?? Date.now();
+  const tipIsLatest = state.index === state.entries.length - 1;
+  const canReplace =
+    Boolean(key) &&
+    tipIsLatest &&
+    state.index > 0 &&
+    state.lastKey === key &&
+    typeof state.lastAt === "number" &&
+    now - state.lastAt <= windowMs;
+  if (!canReplace) {
+    const next = pushHistoryEntry(state, project);
+    return { ...next, lastKey: key, lastAt: now };
+  }
+  const entries = [...state.entries];
+  entries[state.index] = project;
+  return { ...state, entries, lastKey: key, lastAt: now };
 }
 
 export function undoHistory(

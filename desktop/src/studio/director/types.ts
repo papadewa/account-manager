@@ -10,6 +10,7 @@ import type {
 } from "../../../../shared/directorStage.js";
 import { isDirectorStageId } from "../../../../shared/directorStage.js";
 import { DEFAULT_NARRATION_STYLE_ID } from "../../../../shared/narration.js";
+import type { OmniFlashModelId } from "../../../../shared/omniFlash.js";
 
 export type { DirectorStageId, DirectorStagePatch } from "../../../../shared/directorStage.js";
 
@@ -97,6 +98,8 @@ export interface DirectorData {
   visualStyle: string;
   /** Narrator voice preset id from NARRATION_STYLES. */
   narrationStyle: string;
+  /** Omni Flash revision the storyboard durations are written for. */
+  videoModel?: OmniFlashModelId;
   targetEpisodeSeconds: number;
   activeEpisodeId: string;
   characters?: DirectorCharacter[];
@@ -120,6 +123,7 @@ export interface DirectorGenerateInput {
   tone: string;
   visualStyle: string;
   narrationStyle?: string;
+  videoModel?: OmniFlashModelId;
   episodeCount: number;
   targetEpisodeSeconds: number;
   skills: DirectorSkillId[];

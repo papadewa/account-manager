@@ -37,7 +37,7 @@ export class StudioErrorBoundary extends React.Component<
     if (!this.state.error) return this.props.children;
 
     return (
-      <div className="flex-1 flex flex-col items-center justify-center gap-4 p-8 text-center bg-[#0B0D11]">
+      <div className="flex-1 flex flex-col items-center justify-center gap-4 p-8 text-center bg-bg">
         <div className="w-14 h-14 rounded-2xl bg-danger/10 border border-danger/30 text-danger flex items-center justify-center">
           <AlertTriangle size={26} />
         </div>
@@ -49,7 +49,7 @@ export class StudioErrorBoundary extends React.Component<
             Project tetap tersimpan. Kembali ke Canvas untuk memuat ulang editor,
             lalu periksa log diagnostik.
           </p>
-          <pre className="mt-3 max-w-xl text-left text-[10px] text-danger/90 bg-black/40 border border-[#252B38] rounded-lg p-3 overflow-auto whitespace-pre-wrap">
+          <pre className="mt-3 max-w-xl text-left text-[10px] text-danger/90 bg-black/40 border border-border rounded-lg p-3 overflow-auto whitespace-pre-wrap">
             {this.state.error.message}
           </pre>
         </div>
@@ -59,7 +59,7 @@ export class StudioErrorBoundary extends React.Component<
               this.reset();
               this.props.onBackToCanvas?.();
             }}
-            className="px-4 py-2 rounded-xl bg-[#D4AF37] text-sidebar text-xs font-bold flex items-center gap-1.5"
+            className="px-4 py-2 rounded-xl bg-accent text-accent-ink text-xs font-bold flex items-center gap-1.5"
           >
             <ArrowLeft size={14} /> Kembali ke Canvas
           </button>

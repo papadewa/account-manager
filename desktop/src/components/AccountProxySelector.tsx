@@ -167,10 +167,8 @@ export const AccountProxySelector: React.FC<Props> = ({ account, onUpdate }) => 
           setTestResult(null);
           setHoveredCountry(null);
         }}
-        className={`h-6 px-2 rounded-full border text-[11px] font-medium flex items-center gap-1.5 transition-all shadow-sm ${
-          currentCode !== "DIRECT"
-            ? "bg-accent/15 border-accent/40 text-accent hover:bg-accent/25"
-            : "bg-surface border-border text-text-muted hover:text-text-primary hover:border-accent/40"
+        className={`ui-btn ui-btn-secondary h-7 px-2.5 rounded-full text-[11px] ${
+          currentCode !== "DIRECT" ? "!bg-accent/15 !text-accent" : ""
         }`}
         title={`Lokasi Proxy/IP: ${activeCountry.name}`}
       >
@@ -360,7 +358,7 @@ export const AccountProxySelector: React.FC<Props> = ({ account, onUpdate }) => 
                 </button>
                 <button
                   type="submit"
-                  className="h-8 px-4 rounded-input gold-btn-gradient text-sidebar font-semibold text-xs shadow-gold-glow"
+                  className="h-8 px-4 rounded-input gold-btn-gradient text-accent-ink font-semibold text-xs shadow-gold-glow"
                 >
                   Simpan Proxy
                 </button>

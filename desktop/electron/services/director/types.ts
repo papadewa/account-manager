@@ -68,6 +68,8 @@ export interface DirectorData {
   visualStyle: string;
   /** Narrator voice preset id from NARRATION_STYLES. */
   narrationStyle: string;
+  /** Omni Flash revision this storyboard's durations are written for. */
+  videoModel?: string;
   targetEpisodeSeconds: number;
   activeEpisodeId: string;
   characters?: DirectorCharacter[];
@@ -89,6 +91,7 @@ export interface DirectorGenerateInput {
   tone: string;
   visualStyle: string;
   narrationStyle?: string;
+  videoModel?: string;
   episodeCount: number;
   targetEpisodeSeconds: number;
   skills: DirectorSkillId[];

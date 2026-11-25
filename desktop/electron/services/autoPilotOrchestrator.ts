@@ -5,6 +5,7 @@ import { execFile } from "child_process";
 import { getDataRoot } from "../portable.js";
 import { autoPilotJobManager, AutoPilotSession, AutoPilotState } from "./autoPilotJobManager.js";
 import { googleFlowService } from "./googleFlowService.js";
+import { ensureStudioSession } from "./studioQuotaGate.js";
 import { canvasWebviewRegistry } from "./flowAutomation/canvasWebviewRegistry.js";
 import { validateVideoFile } from "./mediaValidator.js";
 import { buildMultitrackTimeline } from "./studioTimelineBuilder.js";
@@ -92,6 +93,12 @@ class AutoPilotOrchestrator {
         };
       }
     } catch {}
+
+    // Studio quota gate: start/reuse a 1-hour session before running.
+    const quotaGate = await ensureStudioSession();
+    if (!quotaGate.allowed) {
+      return { success: false, session: null as any, error: quotaGate.error || "Kuota Creative Studio tidak tersedia." };
+    }
 
     // 1. Check or create persistent session
     let session = autoPilotJobManager.getActiveSessionForProject(project.id);

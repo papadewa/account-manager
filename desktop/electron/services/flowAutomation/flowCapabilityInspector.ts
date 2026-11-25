@@ -6,6 +6,7 @@
 import { FlowBrowserBridge } from "./flowBrowserBridge.js";
 import { FlowCapabilities } from "./flowAutomationTypes.js";
 import { flowLogger } from "./flowAutomationLogger.js";
+import { OMNI_FLASH_MODELS, resolveOmniFlashModel, type OmniFlashModelId } from "../../../../shared/omniFlash.js";
 
 export class FlowCapabilityInspector {
   /**
@@ -48,7 +49,13 @@ export class FlowCapabilityInspector {
         activeDuration = parseInt(dMatch[1], 10);
       }
 
+      const lower = activeText.toLowerCase();
+      const hasOmni = /omni/.test(lower);
+      const is12 = hasOmni && /1[._\\s-]?2/.test(lower) && !/1[._\\s-]?1/.test(lower);
+      const is11 = hasOmni && /1[._\\s-]?1/.test(lower);
+
       return {
+        activeModel: is12 ? 'omni-flash-1.2' : is11 ? 'omni-flash-1.1' : null,
         hasPill: !!pill,
         activeText,
         activeAspect,
@@ -60,18 +67,22 @@ export class FlowCapabilityInspector {
     const hasPill = res.success && res.data?.hasPill;
     const activeAspect = res.data?.activeAspect || "16:9";
     const activeDuration = res.data?.activeDuration || 5;
+    const activeModelId = (res.data?.activeModel || undefined) as OmniFlashModelId | undefined;
+    const activeModel = activeModelId ? resolveOmniFlashModel(activeModelId) : undefined;
 
-    flowLogger.info(`Capabilities inspected: hasPill=${hasPill}, activeAspect=${activeAspect}, activeDuration=${activeDuration}`);
+    flowLogger.info(
+      `Capabilities inspected: hasPill=${hasPill}, activeAspect=${activeAspect}, activeDuration=${activeDuration}, activeModel=${activeModel?.id || "unknown"}`
+    );
 
     return {
       provider: "google_flow",
       supportedModes: ["video", "image"],
       supportedAspectRatios: ["16:9", "9:16", "1:1"],
-      supportedDurations: [4, 6, 8, 10],
-      supportedModels: ["Google Veo"],
+      supportedDurations: activeModel ? [...activeModel.durations] : [3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
+      supportedModels: OMNI_FLASH_MODELS.map((model) => model.label),
       isReady: hasPill,
       lastInspectedAt: Date.now(),
-      activeModel: "Google Veo",
+      activeModel: activeModel?.label,
       activeAspectRatio: activeAspect,
       activeDuration: activeDuration,
       details: hasPill ? "Pill pengaturan Flow terdeteksi." : "Pill pengaturan Flow belum terlihat di kanvas.",

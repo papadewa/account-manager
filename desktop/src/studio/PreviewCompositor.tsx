@@ -20,6 +20,10 @@ interface PreviewCompositorProps {
   selectedOverlayId?: string | null;
   onSelectOverlay?: (id: string | null) => void;
   onOverlayTransform?: (id: string, patch: { x?: number; y?: number; scale?: number }) => void;
+  /** On-canvas V1 transform, enabled while the Transform inspector is open. */
+  v1TransformEnabled?: boolean;
+  v1TransformShotId?: string | null;
+  onV1Transform?: (id: string, patch: { x?: number; y?: number; scale?: number }) => void;
   /** Increment to request a snapshot of the currently visible frame. */
   snapshotRequest?: number;
   onSnapshot?: (dataUrl: string) => void;
@@ -54,18 +58,27 @@ export function PreviewCompositor({
   selectedOverlayId,
   onSelectOverlay,
   onOverlayTransform,
+  v1TransformEnabled = false,
+  v1TransformShotId = null,
+  onV1Transform,
   snapshotRequest,
   onSnapshot,
 }: PreviewCompositorProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const dragStateRef = useRef<{
     id: string;
-    mode: "move" | "scale";
+    mode: "move" | "scale" | "v1-move" | "v1-scale";
     startX: number;
     startY: number;
     startVals: { x: number; y: number; scale: number };
     rect: DOMRect;
   } | null>(null);
+  const perfRef = useRef<{ last: number; frames: number; sum: number; dropped: number }>({
+    last: 0,
+    frames: 0,
+    sum: 0,
+    dropped: 0,
+  });
   const v1VideoRefs = useRef<Map<string, HTMLVideoElement>>(new Map());
   const overlayVideoRefs = useRef<Map<string, HTMLVideoElement>>(new Map());
   // Scrubbing can outpace the decoder. Keep only the newest target instead of
@@ -100,6 +113,23 @@ export function PreviewCompositor({
   );
   const v1Active = visuals.filter((v) => v.trackId === "v1");
   const v1 = v1Active[v1Active.length - 1];
+  // Keep the neighbouring V1 clips mounted too. Only the active clip is
+  // painted, but the next/previous decoded frame is already available at a hard
+  // cut, so switching clips no longer shows a black frame while it loads.
+  const v1Render = useMemo(() => {
+    if (v1All.length === 0) return [];
+    const activeIds = new Set(v1Active.map((clip) => clip.id));
+    const first = v1All.findIndex((clip) => activeIds.has(clip.id));
+    if (first < 0) return v1Active;
+    let last = first;
+    for (let index = first; index < v1All.length; index += 1) {
+      if (activeIds.has(v1All[index].id)) last = index;
+    }
+    const ids = new Set(v1Active.map((clip) => clip.id));
+    if (first > 0) ids.add(v1All[first - 1].id);
+    if (last + 1 < v1All.length) ids.add(v1All[last + 1].id);
+    return v1All.filter((clip) => ids.has(clip.id));
+  }, [v1All, v1Active]);
   // Every non-V1 visual lane (default V2/T1 plus optional extra tracks) is
   // drawn above V1 in composition z-order.
   const overlays = visuals.filter((v) => v.trackId !== "v1");
@@ -184,6 +214,7 @@ export function PreviewCompositor({
       : timeRef.current >= composition.durationSeconds
         ? 0
         : timeRef.current;
+    perfRef.current = { last: 0, frames: 0, sum: 0, dropped: 0 };
     let raf = 0;
     let lastEmitted = -1;
     const tick = () => {
@@ -209,6 +240,23 @@ export function PreviewCompositor({
         lastEmitted = t;
         onTimeUpdate(t);
       }
+      // Frame-pacing evidence for the monitor badge. It measures the browser's
+      // callback cadence, which is what a dropped preview frame shows up as.
+      const now = performance.now();
+      const perf = perfRef.current;
+      if (perf.last > 0) {
+        const delta = now - perf.last;
+        perf.sum += delta;
+        perf.frames += 1;
+        if (delta > 34) perf.dropped += 1;
+        if (perf.frames % 30 === 0) {
+          (window as any).__studioPreviewPerf = {
+            avgMs: Number((perf.sum / perf.frames).toFixed(1)),
+            dropped: perf.dropped,
+          };
+        }
+      }
+      perf.last = now;
       raf = requestAnimationFrame(tick);
     };
     raf = requestAnimationFrame(tick);
@@ -259,9 +307,17 @@ export function PreviewCompositor({
     // avoid constant seek churn.
     const seekThreshold = isPlaying ? 0.3 : 0.04;
     const frame = Math.round(currentTime * composition.fps);
-    for (const clip of v1Active) {
+    for (const clip of v1Render) {
       const video = v1VideoRefs.current.get(clip.id);
       if (!video) continue;
+      const active = v1Active.some((candidate) => candidate.id === clip.id);
+      if (!active) {
+        // A preloaded neighbour must never contribute its own audio track or
+        // keep decoding in the background.
+        video.muted = true;
+        if (!video.paused) video.pause();
+        continue;
+      }
       const desired = (clip.sourceInFrame + (frame - clip.startFrame)) / composition.fps;
       const layer = v1Layers.get(clip.id);
       // V1 mute belongs to this source only; the A1/A2/A3 mixer stays audible.
@@ -331,6 +387,7 @@ export function PreviewCompositor({
     layerSignature,
     v1LayoutSignature,
     composition.durationFrames,
+    v1Render.map((clip) => clip.id).join("|"),
     overlays.map((o) => o.id).join("|"),
     muted,
     v1Muted,
@@ -355,18 +412,20 @@ export function PreviewCompositor({
         const video = v1VideoRefs.current.get(clip.id);
         if (!video || video.readyState < 2 || !video.videoWidth) continue;
         const layer = v1Layers.get(clip.id);
-        const scale = Math.min(canvas.width / video.videoWidth, canvas.height / video.videoHeight);
-        const w = video.videoWidth * scale;
-        const h = video.videoHeight * scale;
-        ctx.globalAlpha = layer ? layer.opacity : 1;
-        ctx.drawImage(
-          video,
-          (canvas.width - w) / 2 + (((layer?.translateX ?? 0) / 100) * canvas.width),
-          (canvas.height - h) / 2 + (((layer?.translateY ?? 0) / 100) * canvas.height),
-          w,
-          h
+        const fit = Math.min(canvas.width / video.videoWidth, canvas.height / video.videoHeight);
+        const w = video.videoWidth * fit;
+        const h = video.videoHeight * fit;
+        const tf = clip.transform;
+        ctx.save();
+        ctx.globalAlpha = (layer ? layer.opacity : 1) * tf.opacity;
+        ctx.translate(
+          canvas.width / 2 + tf.x * canvas.width + ((layer?.translateX ?? 0) / 100) * canvas.width,
+          canvas.height / 2 + tf.y * canvas.height + ((layer?.translateY ?? 0) / 100) * canvas.height
         );
-        ctx.globalAlpha = 1;
+        ctx.rotate((tf.rotation * Math.PI) / 180);
+        ctx.scale(tf.scale, tf.scale);
+        ctx.drawImage(video, -w / 2, -h / 2, w, h);
+        ctx.restore();
       }
       if (transitionVeil > 0) {
         ctx.globalAlpha = transitionVeil;
@@ -447,19 +506,29 @@ export function PreviewCompositor({
   useEffect(() => {
     const onMove = (e: MouseEvent) => {
       const st = dragStateRef.current;
-      if (!st || !onOverlayTransform) return;
+      if (!st) return;
       const dx = e.clientX - st.startX;
       const dy = e.clientY - st.startY;
-      if (st.mode === "move") {
+      if (st.mode === "move" && onOverlayTransform) {
         const nx = st.startVals.x + dx / Math.max(1, st.rect.width);
         const ny = st.startVals.y + dy / Math.max(1, st.rect.height);
         onOverlayTransform(st.id, {
           x: Math.max(-1, Math.min(1, Number(nx.toFixed(3)))),
           y: Math.max(-1, Math.min(1, Number(ny.toFixed(3)))),
         });
-      } else {
+      } else if (st.mode === "scale" && onOverlayTransform) {
         const ns = st.startVals.scale + dx / Math.max(1, st.rect.width);
         onOverlayTransform(st.id, { scale: Math.max(0.1, Math.min(4, Number(ns.toFixed(3)))) });
+      } else if (st.mode === "v1-move" && onV1Transform) {
+        const nx = st.startVals.x + dx / Math.max(1, st.rect.width);
+        const ny = st.startVals.y + dy / Math.max(1, st.rect.height);
+        onV1Transform(st.id, {
+          x: Math.max(-0.45, Math.min(0.45, Number(nx.toFixed(3)))),
+          y: Math.max(-0.45, Math.min(0.45, Number(ny.toFixed(3)))),
+        });
+      } else if (st.mode === "v1-scale" && onV1Transform) {
+        const ns = st.startVals.scale + dx / Math.max(1, st.rect.width);
+        onV1Transform(st.id, { scale: Math.max(0.05, Math.min(2, Number(ns.toFixed(3)))) });
       }
     };
     const onUp = () => {
@@ -471,20 +540,23 @@ export function PreviewCompositor({
       window.removeEventListener("mousemove", onMove);
       window.removeEventListener("mouseup", onUp);
     };
-  }, [onOverlayTransform]);
+  }, [onOverlayTransform, onV1Transform]);
 
   return (
     <div ref={containerRef} className="absolute inset-0 overflow-hidden bg-black" data-testid="composition-preview" onClick={() => onSelectOverlay?.(null)}>
       {v1Active.some((clip) => Boolean(clip.mediaPath)) ? (
-        v1Active.map((clip) => {
-          const layer = v1Layers.get(clip.id);
-          const opacity = layer ? layer.opacity : 1;
+        v1Render.map((clip) => {
+          const isActive = v1Active.some((candidate) => candidate.id === clip.id);
+          const layer = isActive ? v1Layers.get(clip.id) : undefined;
+          const tf = clip.transform;
+          const opacity = (layer ? layer.opacity : 1) * tf.opacity;
           const translateX = layer ? layer.translateX : 0;
           const translateY = layer ? layer.translateY : 0;
           return (
             <video
               key={clip.id}
               data-v1-clip={clip.id}
+              data-v1-active={isActive ? "true" : "false"}
               ref={(el) => {
                 if (el) v1VideoRefs.current.set(clip.id, el);
                 else v1VideoRefs.current.delete(clip.id);
@@ -493,20 +565,24 @@ export function PreviewCompositor({
               className="absolute inset-0 w-full h-full object-contain"
               style={{
                 opacity,
-                transform: `translate(${translateX.toFixed(2)}%, ${translateY.toFixed(2)}%)`,
+                visibility: isActive ? "visible" : "hidden",
+                transform: `translate(${translateX.toFixed(2)}%, ${translateY.toFixed(2)}%) translate(${(tf.x * 100).toFixed(2)}%, ${(tf.y * 100).toFixed(2)}%) scale(${tf.scale}) rotate(${tf.rotation}deg)`,
                 willChange: "transform, opacity",
               }}
               playsInline
               onLoadedMetadata={() => {
                 const el = v1VideoRefs.current.get(clip.id);
                 if (!el) return;
-                const target =
-                  (clip.sourceInFrame + (Math.round(timeRef.current * composition.fps) - clip.startFrame)) /
-                  composition.fps;
+                // Inactive neighbours park on their first frame so the decoder
+                // has the picture ready before the playhead reaches them.
+                const target = isActive
+                  ? (clip.sourceInFrame + (Math.round(timeRef.current * composition.fps) - clip.startFrame)) /
+                    composition.fps
+                  : clip.sourceInFrame / composition.fps;
                 try {
                   el.currentTime = Math.max(0, target);
                 } catch {}
-                if (isPlaying) {
+                if (isActive && isPlaying) {
                   const p = el.play();
                   if (p && typeof p.catch === "function") p.catch(() => {});
                 }
@@ -531,6 +607,90 @@ export function PreviewCompositor({
           <div className="text-xs text-amber-400 bg-amber-400/10 border border-amber-400/20 px-3 py-2 rounded-lg">
             Tidak ada klip video pada posisi ini.
           </div>
+        </div>
+      )}
+
+      {/* On-canvas V1 transform. Only mounted while the Transform inspector is
+          open, so it never steals clicks from overlays or monitor panning. */}
+      {v1 && v1TransformEnabled && v1TransformShotId && v1.shotId === v1TransformShotId && (
+        <div
+          data-v1-transform-surface="true"
+          onMouseDown={(e) => {
+            if (e.button !== 0) return;
+            const rect = containerRef.current?.getBoundingClientRect();
+            if (!rect) return;
+            e.preventDefault();
+            e.stopPropagation();
+            dragStateRef.current = {
+              id: v1.shotId!,
+              mode: "v1-move",
+              startX: e.clientX,
+              startY: e.clientY,
+              startVals: {
+                x: v1.transform.x,
+                y: v1.transform.y,
+                scale: v1.transform.scale,
+              },
+              rect,
+            };
+          }}
+          style={{
+            position: "absolute",
+            inset: 0,
+            zIndex: 2,
+            pointerEvents: "auto",
+            cursor: "move",
+            outline: "1px dashed rgba(212,175,55,0.75)",
+            outlineOffset: -3,
+          }}
+          title="Tarik untuk menggeser V1 • tarik handle kanan bawah untuk skala"
+        >
+          <span
+            style={{
+              position: "absolute",
+              left: 8,
+              top: 8,
+              padding: "2px 6px",
+              borderRadius: 4,
+              background: "rgba(0,0,0,0.55)",
+              color: "#D4AF37",
+              fontSize: 10,
+              fontFamily: "monospace",
+              pointerEvents: "none",
+            }}
+          >
+            Transform V1 • {Math.round(v1.transform.x * 100)}%, {Math.round(v1.transform.y * 100)}%
+          </span>
+          <div
+            onMouseDown={(e) => {
+              if (e.button !== 0) return;
+              const rect = containerRef.current?.getBoundingClientRect();
+              if (!rect) return;
+              e.preventDefault();
+              e.stopPropagation();
+              dragStateRef.current = {
+                id: v1.shotId!,
+                mode: "v1-scale",
+                startX: e.clientX,
+                startY: e.clientY,
+                startVals: { x: v1.transform.x, y: v1.transform.y, scale: v1.transform.scale },
+                rect,
+              };
+            }}
+            style={{
+              position: "absolute",
+              right: 8,
+              bottom: 8,
+              width: 14,
+              height: 14,
+              background: "#D4AF37",
+              border: "2px solid #fff",
+              borderRadius: 2,
+              cursor: "nwse-resize",
+              pointerEvents: "auto",
+            }}
+            title="Skala V1"
+          />
         </div>
       )}
 

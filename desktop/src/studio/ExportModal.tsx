@@ -100,7 +100,7 @@ export function ExportModal({ project, isOpen, onClose, onStartExport }: ExportM
         {/* Header */}
         <div className="px-6 py-4 border-b border-border bg-bg flex items-center justify-between">
           <div className="flex items-center gap-2.5">
-            <span className="w-8 h-8 rounded-lg bg-accent text-sidebar flex items-center justify-center font-bold">
+            <span className="w-8 h-8 rounded-lg bg-accent text-accent-ink flex items-center justify-center font-bold">
               <Download size={17} />
             </span>
             <div>
@@ -140,7 +140,7 @@ export function ExportModal({ project, isOpen, onClose, onStartExport }: ExportM
                       (window as any).api.openPath(outputFilePath);
                     }
                   }}
-                  className="px-4 py-2 rounded-xl bg-accent text-sidebar font-semibold text-xs flex items-center gap-2 hover:brightness-110 shadow-gold-glow"
+                  className="px-4 py-2 rounded-xl bg-accent text-accent-ink font-semibold text-xs flex items-center gap-2 hover:brightness-110 shadow-gold-glow"
                 >
                   <Play size={13} className="fill-current" />
                   <span>Putar Video</span>
@@ -407,7 +407,7 @@ export function ExportModal({ project, isOpen, onClose, onStartExport }: ExportM
                 <button
                   onClick={handleRunExport}
                   disabled={isRendering}
-                  className="px-6 py-2 rounded-xl bg-accent text-sidebar font-bold text-xs flex items-center gap-2 hover:brightness-110 shadow-gold-glow disabled:opacity-50"
+                  className="px-6 py-2 rounded-xl bg-accent text-accent-ink font-bold text-xs flex items-center gap-2 hover:brightness-110 shadow-gold-glow disabled:opacity-50"
                 >
                   <Film size={14} />
                   <span>{isRendering ? "Sedang Merender..." : "Mulai Render Video"}</span>

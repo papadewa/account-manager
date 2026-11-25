@@ -2,6 +2,7 @@ import { app, BrowserWindow, ipcMain, session, shell, protocol, net, dialog, nat
 import fs from "fs";
 import path from "path";
 import { Readable } from "stream";
+import { execFile } from "child_process";
 import { fileURLToPath } from "url";
 import { initPortable, getPortableInfo, checkWritable, ensurePortableDirs, getIconsDir, getDataRoot } from "./portable.js";
 import { isDirectorStageId } from "../../shared/directorStage.js";
@@ -113,7 +114,6 @@ import { studioRenderMaster } from "./services/studioService.js";
 import { listEdgeVoices } from "./services/ttsService.js";
 import {
   clearElevenLabsApiKey,
-  generateSoundEffect,
   getElevenLabsStatus,
   listElevenLabsVoices,
   saveElevenLabsApiKey,
@@ -127,6 +127,7 @@ import {
 import { googleFlowService } from "./services/googleFlowService.js";
 import { autoLoginMusic, inspectMusicSession } from "./services/flowAutomation/musicSessionService.js";
 import { studioJobManager } from "./services/studioJobManager.js";
+import { sqliteJobStore } from "./services/jobQueue/sqliteJobStore.js";
 import { flowSessionManager } from "./services/flowSessionManager.js";
 import { listDirectorSkills } from "./services/director/skillRegistry.js";
 import { generateDirectorData } from "./services/director/directorAgent.js";
@@ -3010,6 +3011,20 @@ ipcMain.handle("studio:flow:canvasReady", async (_e: any, accountId: string) => 
 ipcMain.handle("studio:flow:submit", async (_e: any, payload: any) => {
   return googleFlowService.submitGeneration(payload);
 });
+ipcMain.handle("studio:quota:status", async () => {
+  try {
+    return await apiClient.getStudioQuotaStatus();
+  } catch (err: any) {
+    return null;
+  }
+});
+ipcMain.handle("studio:streak:touch", async () => {
+  try {
+    return await apiClient.touchStudioStreak();
+  } catch (err: any) {
+    return null;
+  }
+});
 ipcMain.handle("studio:flow:listJobs", async (_e: any, projectId?: string) => {
   return studioJobManager.listJobs(projectId);
 });
@@ -3579,39 +3594,6 @@ ipcMain.handle("studio:music:regenerateCue", async (_e: any, params: any) => {
   if (!updatedCue) throw new Error("Cue musik tidak ditemukan.");
   return { success: true, cue: updatedCue };
 });
-// Generates one A2 sound effect from a shot's SFX tag via ElevenLabs. The
-// renderer owns placement; this only produces and registers the audio asset.
-ipcMain.handle("studio:sfx:generate", async (_e: any, params: any) => {
-  const projectId = String(params?.projectId || "");
-  const shotId = String(params?.shotId || "");
-  const prompt = String(params?.prompt || "").trim();
-  if (!prompt) throw new Error("Isi SFX Tag terlebih dahulu.");
-  const requested = Number(params?.durationSeconds);
-  const durationSeconds = Number.isFinite(requested)
-    ? Math.min(30, Math.max(0.5, requested))
-    : 3;
-  const dir = path.join(getDataRoot(), "cache", "sfx_audio");
-  fs.mkdirSync(dir, { recursive: true });
-  const filePath = path.join(
-    dir,
-    `sfx_${Date.now()}_${Math.random().toString(36).slice(2, 7)}.mp3`
-  );
-  await generateSoundEffect(prompt, filePath, durationSeconds);
-  const asset = await assetManager.registerAsset({
-    projectId: projectId || undefined,
-    shotId: shotId || undefined,
-    type: "audio",
-    filePath,
-    provider: "elevenlabs_sfx",
-    duration: durationSeconds,
-  });
-  return {
-    success: true,
-    audioUrl: filePath,
-    assetId: asset.id,
-    durationSeconds: asset.duration || durationSeconds,
-  };
-});
 ipcMain.handle("studio:execution:start", async (_e: any, params: any) => {
   const account = store?.getAccount?.(params?.accountId);
   const boundAccountId = String(params?.project?.targetAccountId || "");
@@ -3702,6 +3684,135 @@ ipcMain.handle("studio:assets:list", async (_e: any, projectId?: string) => {
 ipcMain.handle("studio:assets:get", async (_e: any, assetId: string) => {
   return assetManager.getAsset(assetId);
 });
+function runMediaCommand(command: string, args: string[]): Promise<{ stdout: string; stderr: string }> {
+  return new Promise((resolve, reject) => {
+    execFile(command, args, { maxBuffer: 8 * 1024 * 1024, windowsHide: true }, (error, stdout, stderr) => {
+      // ffmpeg writes its report to stderr and exits non-zero for some probes;
+      // callers decide whether the output is still useful.
+      if (error && !stderr) reject(error);
+      else resolve({ stdout: String(stdout || ""), stderr: String(stderr || "") });
+    });
+  });
+}
+
+function mediaCacheKey(filePath: string, stat?: fs.Stats | null): string {
+  let hash = 0x811c9dc5;
+  const text = `${filePath}:${stat?.size || 0}:${stat?.mtimeMs || 0}`;
+  for (let index = 0; index < text.length; index += 1) {
+    hash ^= text.charCodeAt(index);
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return hash.toString(16).padStart(8, "0");
+}
+
+ipcMain.handle("studio:media:stat", async (_e: any, paths: string[] = []) => {
+  const unique = [...new Set((Array.isArray(paths) ? paths : []).filter((value) => typeof value === "string" && value))];
+  const stats: Record<string, { exists: boolean; size?: number; reason?: string }> = {};
+  for (const filePath of unique) {
+    try {
+      const stat = fs.statSync(filePath);
+      stats[filePath] = stat.isFile()
+        ? { exists: true, size: stat.size }
+        : { exists: false, reason: "Bukan berkas" };
+    } catch (err: any) {
+      stats[filePath] = { exists: false, reason: err?.code === "ENOENT" ? "Berkas tidak ditemukan" : err?.message || "Tidak dapat dibaca" };
+    }
+  }
+  return stats;
+});
+
+/**
+ * Preview proxy: a small H.264 copy of one source, cached by path+size+mtime.
+ * The editor only requests it when the user enables Proxy mode; the master is
+ * always rendered from the original file.
+ */
+ipcMain.handle("studio:media:proxy", async (_e: any, filePath: string) => {
+  if (typeof filePath !== "string" || !filePath || !fs.existsSync(filePath)) {
+    return { success: false, error: "Berkas sumber tidak ditemukan." };
+  }
+  const stat = fs.statSync(filePath);
+  const proxyDir = path.join(getDataRoot(), "cache", "proxy");
+  fs.mkdirSync(proxyDir, { recursive: true });
+  const cachePath = path.join(proxyDir, `${mediaCacheKey(filePath, stat)}_540.mp4`);
+  if (fs.existsSync(cachePath) && fs.statSync(cachePath).size > 1024) {
+    return { success: true, path: cachePath, cached: true };
+  }
+  const tempPath = `${cachePath}.tmp.mp4`;
+  try {
+    await runMediaCommand("ffmpeg", [
+      "-y",
+      "-i",
+      filePath,
+      "-vf",
+      "scale=-2:540:force_original_aspect_ratio=decrease",
+      "-c:v",
+      "libx264",
+      "-preset",
+      "veryfast",
+      "-crf",
+      "30",
+      "-c:a",
+      "aac",
+      "-b:a",
+      "96k",
+      "-movflags",
+      "+faststart",
+      tempPath,
+    ]);
+    if (!fs.existsSync(tempPath) || fs.statSync(tempPath).size <= 1024) {
+      throw new Error("Proxy kosong");
+    }
+    fs.renameSync(tempPath, cachePath);
+    return { success: true, path: cachePath, cached: false };
+  } catch (err: any) {
+    try { if (fs.existsSync(tempPath)) fs.unlinkSync(tempPath); } catch {}
+    return { success: false, error: err?.message || "Gagal membuat proxy" };
+  }
+});
+
+/**
+ * Heuristic BGM contamination check for a generated shot. It reports the mean
+ * programme loudness of the file audio; continuously loud material in a shot
+ * with no dialogue is worth reviewing, but this is evidence, not a classifier.
+ */
+ipcMain.handle("studio:media:detectBgm", async (_e: any, filePath: string) => {
+  if (typeof filePath !== "string" || !filePath || !fs.existsSync(filePath)) {
+    return { success: false, error: "Berkas video tidak ditemukan." };
+  }
+  try {
+    const { stderr } = await runMediaCommand("ffmpeg", [
+      "-hide_banner",
+      "-i",
+      filePath,
+      "-af",
+      "volumedetect",
+      "-f",
+      "null",
+      "-",
+    ]);
+    const meanMatch = stderr.match(/mean_volume:\s*(-?[\d.]+)\s*dB/i);
+    const maxMatch = stderr.match(/max_volume:\s*(-?[\d.]+)\s*dB/i);
+    const meanDb = meanMatch ? Number(meanMatch[1]) : null;
+    const maxDb = maxMatch ? Number(maxMatch[1]) : null;
+    return {
+      success: true,
+      meanDb,
+      maxDb,
+      // Sustained, fairly loud programme audio is the typical signature of a
+      // provider adding its own score. Quiet/spotty audio is ambiguous.
+      likelyBgm: meanDb !== null && meanDb > -30,
+      note: "Heuristik: audio program konsisten di atas -30 dB perlu ditinjau.",
+    };
+  } catch (err: any) {
+    return { success: false, error: err?.message || "Gagal menganalisis audio" };
+  }
+});
+
+ipcMain.handle("studio:jobs:prune", async (_e: any, olderThanDays = 7) => {
+  const days = Math.max(1, Math.min(365, Number(olderThanDays) || 7));
+  return sqliteJobStore.pruneTerminalJobs(days * 24 * 60 * 60 * 1000);
+});
+
 ipcMain.handle("studio:media:import", async (_e: any, kind: "video" | "audio" | "image" = "video") => {
   if (!mainWindow) throw new Error("No window");
   const filters =

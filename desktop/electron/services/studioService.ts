@@ -10,6 +10,8 @@ import { buildComposition, isTrackAudible, isTrackVisible, normalizeTransition }
 import { narrationOnly } from "../../../shared/narration.js";
 import { slideFilterChain } from "../../src/studio/transitions.js";
 import { buildCrossfadeStitchPlan } from "../../src/studio/crossfade.js";
+import { resolveBoundaryTransitions } from "../../src/studio/transitions.js";
+import { v1TransformFilters } from "../../src/studio/v1Transform.js";
 import type { ClipTransition } from "../../src/studio/types.js";
 
 const DRAWTEXT_FONT_CANDIDATES: Record<string, string[]> = {
@@ -61,6 +63,7 @@ function drawtextFontArg(bold = true): string {
   return `fontfile='${file.replace(/\\/g, "/").replace(/:/g, "\\:")}'`;
 }
 
+
 export interface StudioRenderSettings {
   format?: string;
   codec?: string;
@@ -91,6 +94,7 @@ export interface StudioRenderPayload {
       videoUrl?: string;
       transitionIn?: ClipTransition;
       transitionOut?: ClipTransition;
+      transform?: { x: number; y: number; scale: number; rotation: number; opacity: number };
     }>;
     soundtrack?: {
       prompt?: string;
@@ -227,6 +231,7 @@ export async function studioRenderMaster(payload: StudioRenderPayload): Promise<
     visualPrompt: string;
     transitionIn?: ClipTransition;
     transitionOut?: ClipTransition;
+    transform?: { x: number; y: number; scale: number; rotation: number; opacity: number };
   }
 
   const clipsToRender: RenderClipSpec[] = [];
@@ -248,6 +253,7 @@ export async function studioRenderMaster(payload: StudioRenderPayload): Promise<
         visualPrompt: matchingShot?.visualPrompt || c.title,
         transitionIn: matchingShot?.transitionIn,
         transitionOut: matchingShot?.transitionOut,
+        transform: matchingShot?.transform,
       });
     }
   } else {
@@ -266,9 +272,21 @@ export async function studioRenderMaster(payload: StudioRenderPayload): Promise<
         visualPrompt: s.visualPrompt,
         transitionIn: s.transitionIn,
         transitionOut: s.transitionOut,
+        transform: s.transform,
       });
     }
   }
+
+  // One transition per boundary, exactly like the composition preview. Without
+  // this an outgoing fade-out and the next clip's fade-in both rendered, which
+  // is the mismatch between the inspector and the master.
+  const boundary = resolveBoundaryTransitions(
+    clipsToRender.map((clip) => ({ transitionIn: clip.transitionIn, transitionOut: clip.transitionOut }))
+  );
+  clipsToRender.forEach((clip, index) => {
+    clip.transitionIn = boundary[index]?.in;
+    clip.transitionOut = boundary[index]?.out;
+  });
 
   // Strict Policy: In production mode, reject if clips lack real video assets
   const missing = clipsToRender.filter((c) => !c.videoUrl || !fs.existsSync(c.videoUrl));
@@ -424,7 +442,10 @@ export async function studioRenderMaster(payload: StudioRenderPayload): Promise<
         // Hiding V1 means no base picture, matching the preview; the lane keeps
         // its timing and audio so overlays and sound stay in place.
         const hiddenV1 = v1Visible ? "" : "lutrgb=r=0:g=0:b=0,";
-        const scaleFilter = `${hiddenV1}scale=${width}:${height}:force_original_aspect_ratio=decrease,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2,setsar=1,tpad=stop_mode=clone:stop=-1${transitionFilter}`;
+        const shotTransform = clip.transform;
+        const transformFilter = v1TransformFilters(shotTransform, width, height);
+        const transformSuffix = transformFilter ? `,${transformFilter}` : "";
+        const scaleFilter = `${hiddenV1}scale=${width}:${height}:force_original_aspect_ratio=decrease,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2${transformSuffix},setsar=1,tpad=stop_mode=clone:stop=-1${transitionFilter}`;
         
         // All inputs must precede output options. Source audio is preserved; narration is
         // mixed WITH the source (never replacing it); a silent base is added only when the
@@ -809,8 +830,11 @@ export async function studioRenderMaster(payload: StudioRenderPayload): Promise<
         const clip = entry.clip;
         const durationSec = Math.max(0.05, clip.durationFrames / fps);
         const startSec = clip.startFrame / fps;
-        const fadeIn = Math.min(clip.fadeInSeconds, durationSec / 4);
-        const fadeOut = Math.min(clip.fadeOutSeconds, durationSec / 4);
+        // A music crossfade may legitimately use up to half of each cue; the
+        // composition already capped it, so the export must not shorten it to
+        // a quarter and turn an audible blend into a late cut.
+        const fadeIn = Math.min(clip.fadeInSeconds, durationSec / 2);
+        const fadeOut = Math.min(clip.fadeOutSeconds, durationSec / 2);
         const delayMs = Math.max(0, Math.round(startSec * 1000));
         const trackGain = composition.tracks[clip.trackId]?.volume ?? 1;
         // A split cue starts from its own in-point, so the bed continues where

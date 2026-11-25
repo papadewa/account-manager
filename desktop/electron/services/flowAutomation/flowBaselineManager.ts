@@ -20,6 +20,7 @@ export interface FlowGenerationBaseline {
     promptFingerprint?: string;
     aspectRatio?: string;
     durationSeconds?: number;
+    videoModel?: string;
     mode?: string;
   };
 }

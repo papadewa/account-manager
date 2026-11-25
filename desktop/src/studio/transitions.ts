@@ -41,6 +41,44 @@ export const TRANSITION_OPTIONS: TransitionOption[] = [
 
 export const TRANSITION_TYPES: ClipTransitionType[] = TRANSITION_OPTIONS.map((option) => option.type);
 
+/**
+ * A boundary between two V1 clips has exactly one owner. The incoming clip's
+ * `transitionIn` wins; the outgoing clip's `transitionOut` only applies when
+ * the next clip enters with a hard cut (or is the last clip). Without this rule
+ * a fade-out followed by a fade-in applied both windows and looked like a
+ * different transition than the inspector reported.
+ */
+export interface ClipTransitionPair {
+  transitionIn?: Partial<ClipTransition> | null;
+  transitionOut?: Partial<ClipTransition> | null;
+}
+
+export function resolveBoundaryTransitions(
+  shots: ClipTransitionPair[]
+): Array<{ in: ClipTransition; out: ClipTransition; outOwner: "self" | "next" | "none" }> {
+  const normalizedIn = shots.map((shot) => normalizeTransition(shot.transitionIn));
+  return shots.map((shot, index) => {
+    const incoming = normalizedIn[index];
+    const next = index + 1 < shots.length ? normalizedIn[index + 1] : null;
+    const outgoing = normalizeTransition(shot.transitionOut);
+    if (next && next.type !== "cut") {
+      return { in: incoming, out: { type: "cut", durationSeconds: 0 }, outOwner: "next" };
+    }
+    // `crossfade` is an incoming-only effect: it blends with the previous clip.
+    // As a leaving transition it would have nothing to blend with, so it reads
+    // as a fade to black instead of silently doing nothing.
+    const safeOut =
+      outgoing.type === "crossfade"
+        ? { type: "fade" as const, durationSeconds: outgoing.durationSeconds }
+        : outgoing;
+    return {
+      in: incoming,
+      out: safeOut,
+      outOwner: safeOut.type === "cut" ? "none" : "self",
+    };
+  });
+}
+
 export function isClipTransitionType(value: unknown): value is ClipTransitionType {
   return typeof value === "string" && (TRANSITION_TYPES as string[]).includes(value);
 }

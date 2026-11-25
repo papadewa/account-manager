@@ -12,6 +12,12 @@ import {
 } from "../../../../shared/directorCharacters.js";
 import { hasStagePatchContent, sliceStagePatch } from "../../../../shared/directorStage.js";
 import {
+  omniFlashDurations,
+  rebalanceOmniFlashDurations,
+  resolveOmniFlashModel,
+  snapOmniFlashDuration,
+} from "../../../../shared/omniFlash.js";
+import {
   DEFAULT_NARRATION_STYLE_ID,
   composeNarration,
   narrationOnly,
@@ -767,7 +773,7 @@ function localEpisode(
   const baseSum = activeShots.reduce((sum, s) => sum + s.baseDuration, 0);
   const factor = target / baseSum;
   let accumulated = 0;
-  const durations = activeShots.map((s, idx) => {
+  const rawDurations = activeShots.map((s, idx) => {
     if (idx === activeShots.length - 1) {
       return Math.max(2, target - accumulated);
     }
@@ -775,6 +781,9 @@ function localEpisode(
     accumulated += d;
     return d;
   });
+  // The local storyboard writes durations for the Omni revision the project
+  // generates with, so its shot menu never has to round a shot afterwards.
+  const durations = rebalanceOmniFlashDurations(input.videoModel, rawDurations, target);
 
   const scenes: DirectorScene[] = activeShots.map((tmpl, index) => {
     const activeChar = allCharacters.find((c) => isSameCharacterName(c.name, tmpl.characters[0])) || allCharacters[0];
@@ -1040,7 +1049,7 @@ export function buildStageInstruction(stage: DirectorStageId, input: DirectorGen
     edit: [
       `TAHAP EDIT — Anda hanya mengatur durasi shot yang ada (shotNumber: ${shotList}). JANGAN mengubah teks, prompt, kamera, atau jumlah shot.`,
       `Balas JSON: {"scenes":[{"shotNumber":1,"durationSeconds":4}],"targetEpisodeSeconds":${target}}`,
-      `durationSeconds tiap shot 1-10 detik. Ritme dinamis: reaksi/insert 1-2 detik, dialog 3-4 detik, pembuka dan penutup 4-5 detik. Total seluruh shot harus dalam rentang ±15% dari ${target} detik.`,
+      `durationSeconds wajib salah satu dari [${omniFlashDurations(input.videoModel).join(", ")}] detik (model ${resolveOmniFlashModel(input.videoModel).label}). Ritme dinamis: reaksi/insert di durasi terpendek, dialog di durasi menengah, pembuka dan penutup di durasi terpanjang. Total seluruh shot harus dalam rentang ±15% dari ${target} detik.`,
     ].join("\n"),
   };
 
@@ -1150,7 +1159,7 @@ export function normalizeStagePayload(
       if (!Number.isFinite(durationSeconds)) return;
       scenes.push({
         shotNumber,
-        durationSeconds: Math.max(1, Math.min(10, Math.round(durationSeconds * 10) / 10)),
+        durationSeconds: snapOmniFlashDuration(input.videoModel, durationSeconds),
       });
       return;
     }

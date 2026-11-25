@@ -12,7 +12,7 @@ export function GroupSidebar({ groups, accounts, selectedId, onSelect, onEdit, o
       <div className="p-4 border-b border-border">
         <div className="flex items-center justify-between">
           <h2 className="font-semibold text-xs tracking-wider text-text-muted">GROUPS</h2>
-          <button onClick={onAdd} className="no-drag w-7 h-7 rounded-lg bg-accent text-sidebar font-bold flex items-center justify-center hover:brightness-110 text-sm shadow-gold-glow">
+          <button onClick={onAdd} className="no-drag w-7 h-7 rounded-lg bg-accent text-accent-ink font-bold flex items-center justify-center hover:brightness-110 text-sm shadow-gold-glow">
             <Plus size={14} />
           </button>
         </div>
@@ -20,7 +20,7 @@ export function GroupSidebar({ groups, accounts, selectedId, onSelect, onEdit, o
       </div>
       <div className="flex-1 overflow-y-auto p-2 space-y-1">
         <button onClick={()=>onSelect(null)} className={`w-full text-left px-3 py-2.5 rounded-xl flex items-center gap-3 border transition-colors ${selectedId===null? "bg-surface border-accent/30 text-text-primary": "border-transparent hover:bg-surface text-text-secondary"}`}>
-          <span className="w-9 h-9 rounded-lg bg-gradient-to-br from-accent to-accent-2 flex items-center justify-center text-sidebar font-bold text-sm">
+          <span className="w-9 h-9 rounded-lg bg-gradient-to-br from-accent to-accent-2 flex items-center justify-center text-accent-ink font-bold text-sm">
             <Layers size={18} />
           </span>
           <span className="flex-1">

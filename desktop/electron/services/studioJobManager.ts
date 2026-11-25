@@ -122,6 +122,8 @@ export interface FlowGenerationJob {
   prompt: string;
   aspectRatio: "16:9" | "9:16" | "1:1";
   durationSeconds: number;
+  /** Omni Flash revision this job was configured with. */
+  videoModel?: string;
   shotNumber?: number;
   referenceImagePath?: string;
   /** Verified attached as a chip in Flow's prompt column, not just requested. */
@@ -172,6 +174,7 @@ export interface FlowGenerationJob {
   verifiedConfig?: {
     aspectRatio?: string;
     durationSeconds?: number;
+    videoModel?: string;
     mode?: string;
     verifiedAt?: number;
     /** Config re-read from the live settings pill after the prompt was typed. */

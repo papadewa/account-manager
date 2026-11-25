@@ -203,7 +203,7 @@ export function FeedbackCard({ onClose, onSubmitted, currentUser }: FeedbackCard
             <button
               type="submit"
               disabled={isSubmitting || rating === 0}
-              className="flex-1 h-9 rounded-input gold-btn-gradient text-sidebar text-xs font-bold shadow-gold-glow hover:brightness-110 flex items-center justify-center gap-1.5 transition-all disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+              className="flex-1 h-9 rounded-input gold-btn-gradient text-accent-ink text-xs font-bold shadow-gold-glow hover:brightness-110 flex items-center justify-center gap-1.5 transition-all disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
             >
               <Send size={12} />
               <span>{isSubmitting ? "Mengirim..." : "Kirim Masukan"}</span>

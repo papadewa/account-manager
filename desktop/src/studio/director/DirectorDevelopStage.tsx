@@ -70,7 +70,7 @@ export const DirectorDevelopStage: React.FC<DirectorDevelopStageProps> = ({
       <div className="v4-brief">
         <div className="v4-brief__head">
           <span className="v4-eyebrow">
-            <Clapperboard size={14} className="text-[#D9AA37]" />
+            <Clapperboard size={14} className="text-accent" />
             <span>Premis &amp; Naskah Cerita</span>
           </span>
           <div className="v4-brief__tools">
@@ -112,7 +112,7 @@ export const DirectorDevelopStage: React.FC<DirectorDevelopStageProps> = ({
         {/* Story Metadata Parameters Grid */}
         <div className="v4-grid mt-3">
           <label className="v4-field">
-            <span className="text-[11px] font-medium text-[#A0A0A0]">Genre Cerita</span>
+            <span className="text-[11px] font-medium text-text-secondary">Genre Cerita</span>
             <input
               value={data.genre}
               onChange={(event) => onPatch({ genre: event.target.value })}
@@ -121,7 +121,7 @@ export const DirectorDevelopStage: React.FC<DirectorDevelopStageProps> = ({
             />
           </label>
           <label className="v4-field">
-            <span className="text-[11px] font-medium text-[#A0A0A0]">Target Durasi Episode</span>
+            <span className="text-[11px] font-medium text-text-secondary">Target Durasi Episode</span>
             <span className="v4-unit">
               <input
                 type="number"
@@ -137,7 +137,7 @@ export const DirectorDevelopStage: React.FC<DirectorDevelopStageProps> = ({
             </span>
           </label>
           <label className="v4-field">
-            <span className="text-[11px] font-medium text-[#A0A0A0]">Tone &amp; Ritme Emosi</span>
+            <span className="text-[11px] font-medium text-text-secondary">Tone &amp; Ritme Emosi</span>
             <input
               value={data.tone}
               onChange={(event) => onPatch({ tone: event.target.value })}
@@ -146,7 +146,7 @@ export const DirectorDevelopStage: React.FC<DirectorDevelopStageProps> = ({
             />
           </label>
           <label className="v4-field">
-            <span className="text-[11px] font-medium text-[#A0A0A0]">Gaya Sinematik Visual</span>
+            <span className="text-[11px] font-medium text-text-secondary">Gaya Sinematik Visual</span>
             <input
               value={data.visualStyle}
               onChange={(event) => onPatch({ visualStyle: event.target.value })}
@@ -170,7 +170,7 @@ export const DirectorDevelopStage: React.FC<DirectorDevelopStageProps> = ({
             </select>
           </label>
           <label className="v4-field">
-            <span className="text-[11px] font-medium text-[#A0A0A0]">Gaya Narasi (Voiceover)</span>
+            <span className="text-[11px] font-medium text-text-secondary">Gaya Narasi (Voiceover)</span>
             <select
               value={data.narrationStyle}
               onChange={(event) => onPatch({ narrationStyle: event.target.value })}
@@ -185,7 +185,7 @@ export const DirectorDevelopStage: React.FC<DirectorDevelopStageProps> = ({
             </select>
           </label>
           <label className="v4-field">
-            <span className="text-[11px] font-medium text-[#A0A0A0]">Target Audience</span>
+            <span className="text-[11px] font-medium text-text-secondary">Target Audience</span>
             <input
               value={data.audience}
               onChange={(event) => onPatch({ audience: event.target.value })}
@@ -195,7 +195,7 @@ export const DirectorDevelopStage: React.FC<DirectorDevelopStageProps> = ({
           </label>
         </div>
 
-        <p className="v4-brief__foot text-[11px] text-[#6E7380] mt-2">
+        <p className="v4-brief__foot text-[11px] text-text-muted mt-2">
           Brief ini menjadi acuan AI Director saat memproduksi naskah adegan berdialog dan membedah shotdeck.
         </p>
 
@@ -204,7 +204,7 @@ export const DirectorDevelopStage: React.FC<DirectorDevelopStageProps> = ({
           <button
             onClick={onGenerate}
             disabled={generating}
-            className="w-full h-10 rounded-xl bg-gradient-to-r from-[#D9AA37] to-[#ECC359] text-[#141519] text-xs font-bold flex items-center justify-center gap-2 cursor-pointer shadow-[0_4px_16px_rgba(217,170,55,0.25)] hover:brightness-110 disabled:opacity-50 transition-all"
+            className="w-full h-10 rounded-xl bg-gradient-to-r from-accent to-accent-hover text-accent-ink text-xs font-bold flex items-center justify-center gap-2 cursor-pointer shadow-[0_4px_16px_rgba(217,170,55,0.25)] hover:brightness-110 disabled:opacity-50 transition-all"
           >
             {generating ? <Loader2 size={15} className="animate-spin" /> : <Wand2 size={15} />}
             <span>{generating ? "Menganalisis naskah & merancang blueprint..." : "Generate Director Blueprint"}</span>
@@ -215,8 +215,8 @@ export const DirectorDevelopStage: React.FC<DirectorDevelopStageProps> = ({
       {/* 2. Character Bible Preview Section */}
       <div className="v4-section">
         <div className="v4-section__head flex items-center justify-between mb-3">
-          <h3 className="text-sm font-semibold text-[#F1F1F1] flex items-center gap-1.5">
-            <Users size={14} className="text-[#D9AA37]" />
+          <h3 className="text-sm font-semibold text-text-primary flex items-center gap-1.5">
+            <Users size={14} className="text-accent" />
             <span>Karakter Terdaftar ({characterBible.length})</span>
           </h3>
           <button
@@ -224,19 +224,19 @@ export const DirectorDevelopStage: React.FC<DirectorDevelopStageProps> = ({
             onClick={onCreateCharacter}
             className="v4-btn-ghost text-xs flex items-center gap-1"
           >
-            <Plus size={11} className="text-[#D9AA37]" />
+            <Plus size={11} className="text-accent" />
             <span>Tambah Karakter</span>
           </button>
         </div>
 
         {characterBible.length === 0 ? (
-          <p className="text-xs text-[#6E7380] text-center py-4 bg-[#141519]/40 rounded-xl border border-dashed border-[#2D3139]">
+          <p className="text-xs text-text-muted text-center py-4 bg-bg-2/40 rounded-xl border border-dashed border-border">
             Belum ada tokoh terdaftar. Tokoh terdeteksi otomatis saat blueprint disusun, atau tambahkan manual agar konsistensi wajah &amp; pakaian terjaga.
           </p>
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
             {characterBible.map(({ character, shotCount }) => (
-              <div key={character.id || character.name} className="v4-charrow p-3 bg-[#141519] border border-[#2D3139] rounded-xl flex flex-col justify-between">
+              <div key={character.id || character.name} className="v4-charrow p-3 bg-bg-2 border border-border rounded-xl flex flex-col justify-between">
                 <div>
                   <div className="flex items-center justify-between mb-1.5">
                     <div className="flex items-center gap-2">
@@ -244,16 +244,16 @@ export const DirectorDevelopStage: React.FC<DirectorDevelopStageProps> = ({
                         <img
                           src={mediaPreview(character.portraitUrl)}
                           alt={character.name}
-                          className="w-9 h-9 rounded-lg object-cover border border-[#D9AA37]/35 shrink-0"
+                          className="w-9 h-9 rounded-lg object-cover border border-accent/35 shrink-0"
                         />
                       ) : (
-                        <span className="w-9 h-9 rounded-lg bg-[#D9AA37]/15 border border-[#D9AA37]/35 text-[#D9AA37] text-xs font-bold flex items-center justify-center shrink-0">
+                        <span className="w-9 h-9 rounded-lg bg-accent/15 border border-accent/35 text-accent text-xs font-bold flex items-center justify-center shrink-0">
                           {character.name?.charAt(0)?.toUpperCase() || "T"}
                         </span>
                       )}
                       <div>
-                        <div className="text-xs font-semibold text-[#F1F1F1]">{character.name}</div>
-                        <div className="text-[10px] text-[#A0A0A0]">{character.role || "Tokoh"} · {shotCount} shot</div>
+                        <div className="text-xs font-semibold text-text-primary">{character.name}</div>
+                        <div className="text-[10px] text-text-secondary">{character.role || "Tokoh"} · {shotCount} shot</div>
                       </div>
                     </div>
                     <button
@@ -266,7 +266,7 @@ export const DirectorDevelopStage: React.FC<DirectorDevelopStageProps> = ({
                     </button>
                   </div>
 
-                  <p className="text-xs text-[#A0A0A0] line-clamp-2 mt-1 leading-relaxed">
+                  <p className="text-xs text-text-secondary line-clamp-2 mt-1 leading-relaxed">
                     {character.visualAnchor || "Anchor visual belum diisi."}
                   </p>
                 </div>
@@ -279,8 +279,8 @@ export const DirectorDevelopStage: React.FC<DirectorDevelopStageProps> = ({
       {/* 3. Environment / Location Bible */}
       <div className="v4-section">
         <div className="v4-section__head flex items-center justify-between mb-3">
-          <h3 className="text-sm font-semibold text-[#F1F1F1] flex items-center gap-1.5">
-            <MapPin size={14} className="text-[#D9AA37]" />
+          <h3 className="text-sm font-semibold text-text-primary flex items-center gap-1.5">
+            <MapPin size={14} className="text-accent" />
             <span>Environment / Lokasi ({locationBible.length})</span>
           </h3>
           <button
@@ -288,18 +288,18 @@ export const DirectorDevelopStage: React.FC<DirectorDevelopStageProps> = ({
             onClick={onCreateLocation}
             className="v4-btn-ghost text-xs flex items-center gap-1"
           >
-            <Plus size={11} className="text-[#D9AA37]" />
+            <Plus size={11} className="text-accent" />
             <span>Tambah Lokasi</span>
           </button>
         </div>
 
-        <p className="text-[11px] text-[#6E7380] mb-2 leading-relaxed">
+        <p className="text-[11px] text-text-muted mb-2 leading-relaxed">
           Lokasi terdeteksi otomatis dari label tempat tiap shot. Unggah foto acuan agar setiap shot di tempat ini
           memakai environment yang sama, termasuk setelah dilempar ke Flow Canvas.
         </p>
 
         {locationBible.length === 0 ? (
-          <p className="text-xs text-[#6E7380] text-center py-4 bg-[#141519]/40 rounded-xl border border-dashed border-[#2D3139]">
+          <p className="text-xs text-text-muted text-center py-4 bg-bg-2/40 rounded-xl border border-dashed border-border">
             Belum ada lokasi. Lokasi muncul saat storyboard memiliki label tempat, atau tambahkan manual.
           </p>
         ) : (
@@ -307,29 +307,29 @@ export const DirectorDevelopStage: React.FC<DirectorDevelopStageProps> = ({
             {locationBible.map(({ location, shotCount }) => (
               <div
                 key={location.id || location.name}
-                className="v4-charrow p-3 bg-[#141519] border border-[#2D3139] rounded-xl flex flex-col justify-between"
+                className="v4-charrow p-3 bg-bg-2 border border-border rounded-xl flex flex-col justify-between"
               >
                 <div className="flex items-start gap-2">
                   {location.referenceImage ? (
                     <img
                       src={mediaPreview(location.referenceImage)}
                       alt={location.name}
-                      className="w-14 h-14 rounded-lg object-cover border border-[#2D3139] shrink-0"
+                      className="w-14 h-14 rounded-lg object-cover border border-border shrink-0"
                     />
                   ) : (
-                    <span className="w-14 h-14 rounded-lg bg-[#D9AA37]/10 border border-dashed border-[#D9AA37]/30 text-[#D9AA37]/70 flex items-center justify-center shrink-0">
+                    <span className="w-14 h-14 rounded-lg bg-accent/10 border border-dashed border-accent/30 text-accent/70 flex items-center justify-center shrink-0">
                       <MapPin size={16} />
                     </span>
                   )}
                   <div className="min-w-0 flex-1">
-                    <div className="text-xs font-semibold text-[#F1F1F1] truncate">{location.name}</div>
-                    <div className="text-[10px] text-[#A0A0A0]">{shotCount} shot</div>
-                    <p className="text-[11px] text-[#A0A0A0] line-clamp-2 mt-0.5 leading-relaxed">
+                    <div className="text-xs font-semibold text-text-primary truncate">{location.name}</div>
+                    <div className="text-[10px] text-text-secondary">{shotCount} shot</div>
+                    <p className="text-[11px] text-text-secondary line-clamp-2 mt-0.5 leading-relaxed">
                       {location.description || "Deskripsi environment belum diisi."}
                     </p>
                   </div>
                 </div>
-                <div className="flex justify-end mt-2 pt-1 border-t border-[#2D3139]/40">
+                <div className="flex justify-end mt-2 pt-1 border-t border-border/40">
                   <button
                     type="button"
                     onClick={() => onOpenLocation(location)}
@@ -348,8 +348,8 @@ export const DirectorDevelopStage: React.FC<DirectorDevelopStageProps> = ({
       {/* 4. Props & Assets Bible */}
       <div className="v4-section">
         <div className="v4-section__head flex items-center justify-between mb-3">
-          <h3 className="text-sm font-semibold text-[#F1F1F1] flex items-center gap-1.5">
-            <Package size={14} className="text-[#D9AA37]" />
+          <h3 className="text-sm font-semibold text-text-primary flex items-center gap-1.5">
+            <Package size={14} className="text-accent" />
             <span>Properti &amp; Aset ({propBible.length})</span>
           </h3>
           <button
@@ -357,18 +357,18 @@ export const DirectorDevelopStage: React.FC<DirectorDevelopStageProps> = ({
             onClick={onCreateProp}
             className="v4-btn-ghost text-xs flex items-center gap-1"
           >
-            <Plus size={11} className="text-[#D9AA37]" />
+            <Plus size={11} className="text-accent" />
             <span>Tambah Properti</span>
           </button>
         </div>
 
-        <p className="text-[11px] text-[#6E7380] mb-2 leading-relaxed">
+        <p className="text-[11px] text-text-muted mb-2 leading-relaxed">
           Benda yang dipegang atau dipakai karakter: cincin, kontrak, senjata, mobil. Satu foto acuan per properti,
           dan setiap shot yang menyebut namanya otomatis memakainya.
         </p>
 
         {propBible.length === 0 ? (
-          <p className="text-xs text-[#6E7380] text-center py-4 bg-[#141519]/40 rounded-xl border border-dashed border-[#2D3139]">
+          <p className="text-xs text-text-muted text-center py-4 bg-bg-2/40 rounded-xl border border-dashed border-border">
             Belum ada properti. Tambahkan benda penting cerita agar bentuk dan warnanya konsisten di semua shot.
           </p>
         ) : (
@@ -376,29 +376,29 @@ export const DirectorDevelopStage: React.FC<DirectorDevelopStageProps> = ({
             {propBible.map(({ prop, shotCount }) => (
               <div
                 key={prop.id || prop.name}
-                className="v4-charrow p-3 bg-[#141519] border border-[#2D3139] rounded-xl flex flex-col justify-between"
+                className="v4-charrow p-3 bg-bg-2 border border-border rounded-xl flex flex-col justify-between"
               >
                 <div className="flex items-start gap-2">
                   {prop.referenceImage ? (
                     <img
                       src={mediaPreview(prop.referenceImage)}
                       alt={prop.name}
-                      className="w-14 h-14 rounded-lg object-cover border border-[#2D3139] shrink-0"
+                      className="w-14 h-14 rounded-lg object-cover border border-border shrink-0"
                     />
                   ) : (
-                    <span className="w-14 h-14 rounded-lg bg-[#D9AA37]/10 border border-dashed border-[#D9AA37]/30 text-[#D9AA37]/70 flex items-center justify-center shrink-0">
+                    <span className="w-14 h-14 rounded-lg bg-accent/10 border border-dashed border-accent/30 text-accent/70 flex items-center justify-center shrink-0">
                       <Package size={16} />
                     </span>
                   )}
                   <div className="min-w-0 flex-1">
-                    <div className="text-xs font-semibold text-[#F1F1F1] truncate">{prop.name}</div>
-                    <div className="text-[10px] text-[#A0A0A0]">{shotCount} shot</div>
-                    <p className="text-[11px] text-[#A0A0A0] line-clamp-2 mt-0.5 leading-relaxed">
+                    <div className="text-xs font-semibold text-text-primary truncate">{prop.name}</div>
+                    <div className="text-[10px] text-text-secondary">{shotCount} shot</div>
+                    <p className="text-[11px] text-text-secondary line-clamp-2 mt-0.5 leading-relaxed">
                       {prop.description || "Deskripsi properti belum diisi."}
                     </p>
                   </div>
                 </div>
-                <div className="flex justify-end mt-2 pt-1 border-t border-[#2D3139]/40">
+                <div className="flex justify-end mt-2 pt-1 border-t border-border/40">
                   <button
                     type="button"
                     onClick={() => onOpenProp(prop)}

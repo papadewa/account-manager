@@ -600,6 +600,32 @@ export function runMigrations(db: Database.Database): { applied: string[]; total
     }).immediate();
     applied.push(downloadsName);
   }
+  const studioQuotaName = '015_studio_quota';
+  if (!appliedSet.has(studioQuotaName)) {
+    db.transaction(() => {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS studio_daily_usage (
+          user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          day_bucket TEXT NOT NULL,
+          hours_used INTEGER NOT NULL DEFAULT 0,
+          session_expires_at INTEGER,
+          updated_at INTEGER NOT NULL,
+          PRIMARY KEY (user_id, day_bucket)
+        );
+        CREATE TABLE IF NOT EXISTS studio_user_streak (
+          user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+          current_streak INTEGER NOT NULL DEFAULT 0,
+          longest_streak INTEGER NOT NULL DEFAULT 0,
+          last_win_day TEXT,
+          skin_unlocked INTEGER NOT NULL DEFAULT 0,
+          updated_at INTEGER NOT NULL
+        );
+      `);
+      db.prepare("INSERT INTO migrations (name, applied_at) VALUES (?, ?)").run(studioQuotaName, Date.now());
+    }).immediate();
+    applied.push(studioQuotaName);
+  }
+
   return { applied, total: appliedSet.size + applied.length };
 }
 
@@ -646,6 +672,8 @@ export function seedDefaultPlans(db: Database.Database): void {
 
 export function rollbackAll(db: Database.Database): void {
   const tables = [
+    "studio_user_streak",
+    "studio_daily_usage",
     "download_events",
     "bug_reports",
     "feedbacks",

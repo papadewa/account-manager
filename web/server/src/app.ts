@@ -59,6 +59,7 @@ import {
   PostgresSalesChannelRepository,
 } from "./db/repositories/licenseInventoryRepository.js";
 import { PostgresResourceRepository } from "./db/repositories/resourceRepository.js";
+import { PostgresStudioUsageRepository } from "./db/repositories/studioUsageRepository.js";
 import { PostgresDeviceCheckInService } from "./db/services/postgresDeviceCheckInService.js";
 import { PostgresDeviceService } from "./db/services/postgresDeviceService.js";
 import { PostgresLicenseStartService } from "./db/services/postgresLicenseStartService.js";
@@ -72,6 +73,10 @@ import { resolvePublicLanguage, trustedCountryFromRequest } from "./localization
 import { bugBodyParser, bugBodyError, createBugRoutes } from "./routes/bugs.routes.js";
 import { BugReportRepository } from "./repositories/bugReportRepository.js";
 import { BugReportService } from "./services/bugReportService.js";
+import { StudioUsageRepository } from "./repositories/studioUsageRepository.js";
+import { StudioQuotaService } from "./services/studioQuotaService.js";
+import { createStudioQuotaRoutes } from "./routes/studioQuota.routes.js";
+import { EntitlementService } from "./services/entitlementService.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -193,6 +198,8 @@ export function createApp(options: CreateAppOptions): Express {
     const pgBatchesRepo = new PostgresLicenseBatchRepository(pg);
     const pgChannelsRepo = new PostgresSalesChannelRepository(pg);
     const pgResourceRepo = new PostgresResourceRepository(pg);
+    const pgStudioUsageRepo = new PostgresStudioUsageRepository(pg);
+    const pgStudioQuotaService = new StudioQuotaService(pgStudioUsageRepo);
 
     const pgDeviceCheckIn = new PostgresDeviceCheckInService(pg, pgDeviceRepo, pgLicenseRepo, pgPlanRepo, pgUserRepo);
     const pgDeviceService = new PostgresDeviceService(pg, pgDeviceRepo, pgLicenseRepo);
@@ -223,6 +230,7 @@ export function createApp(options: CreateAppOptions): Express {
       batchesRepo: pgBatchesRepo,
       channelsRepo: pgChannelsRepo,
       resourceRepo: pgResourceRepo,
+      studioQuotaService: pgStudioQuotaService,
       deviceCheckIn: pgDeviceCheckIn,
       deviceService: pgDeviceService,
       licenseStart: pgLicenseStart,
@@ -250,6 +258,9 @@ export function createApp(options: CreateAppOptions): Express {
     const deviceService = new DeviceService(db, deviceRepo, licenseRepo);
     const portalService = new PortalService(licenseRepo, planRepo, deviceRepo, versionRepo);
     const licenseClaimService = new LicenseClaimService(db, licenseRepo, planRepo, auditRepo);
+    const studioUsageRepo = new StudioUsageRepository(db);
+    const studioQuotaService = new StudioQuotaService(studioUsageRepo);
+    const entitlementService = new EntitlementService(planRepo);
 
     app.locals.userRepo = sqliteUserRepo;
     app.locals.db = db;
@@ -271,6 +282,8 @@ export function createApp(options: CreateAppOptions): Express {
       portalService,
       licenseClaimService,
       feedbackRepo: new FeedbackRepository(db),
+      studioQuotaService,
+      entitlementService,
     };
   }
 
@@ -406,7 +419,7 @@ export function createApp(options: CreateAppOptions): Express {
     const apiV1 = createPostgresApiV1Routes(app.locals._pgServices);
     app.use("/api/v1", apiV1);
   } else {
-    const { db, userRepo, planRepo, licenseRepo, deviceRepo, versionRepo, auditRepo, commerceRepo, notificationRepo, webSessionRepo, webOAuthStateRepo, deviceService, portalService, licenseClaimService, feedbackRepo } = app.locals._sqliteServices;
+    const { db, userRepo, planRepo, licenseRepo, deviceRepo, versionRepo, auditRepo, commerceRepo, notificationRepo, webSessionRepo, webOAuthStateRepo, deviceService, portalService, licenseClaimService, feedbackRepo, studioQuotaService, entitlementService } = app.locals._sqliteServices;
     const apiV1 = express.Router();
     apiV1.use("/bugs", createBugRoutes(new BugReportService(new BugReportRepository(db), deviceRepo)));
     apiV1.use("/health", createHealthRoutes());
@@ -415,6 +428,7 @@ export function createApp(options: CreateAppOptions): Express {
     apiV1.use("/portal", createPortalRoutes(userRepo, webSessionRepo, portalService, deviceService, licenseClaimService));
     apiV1.use("/public", createPublicRoutes(portalService, new CommercePricingService(db), feedbackRepo));
     apiV1.use("/feedback", createFeedbackRoutes(feedbackRepo));
+    apiV1.use("/studio", createStudioQuotaRoutes({ service: studioQuotaService, userRepo, licenseRepo, planRepo, entitlementService }));
     apiV1.use("/users", createUsersRoutes(userRepo));
     apiV1.use("/plans", createPlansRoutes(planRepo));
     apiV1.use("/licenses", createLicensesRoutes(licenseRepo, planRepo, deviceRepo, userRepo, db));

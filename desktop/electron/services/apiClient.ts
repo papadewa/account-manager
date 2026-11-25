@@ -7,7 +7,9 @@ import {
   EntitlementPayload, 
   UpdateManifest, 
   ApiResponse,
-  UserEntity
+  UserEntity,
+  StudioQuotaStatus,
+  StudioSessionStartResponse
 } from "../../../shared/api-types.js";
 import {
   DeviceIdentityService,
@@ -855,6 +857,23 @@ export class ApiClient {
         platform: process.platform,
         app_version: this.defaultAppVersion,
       }),
+    });
+  }
+
+  async startStudioSession(): Promise<StudioSessionStartResponse> {
+    return this.fetchWithTimeout<StudioSessionStartResponse>("/studio/quota/session/start", {
+      method: "POST",
+    });
+  }
+
+  async getStudioQuotaStatus(): Promise<StudioQuotaStatus> {
+    return this.fetchWithTimeout<StudioQuotaStatus>("/studio/quota/status");
+  }
+
+  /** Credits today's winstreak from ordinary app usage (no studio quota used). */
+  async touchStudioStreak(): Promise<StudioQuotaStatus> {
+    return this.fetchWithTimeout<StudioQuotaStatus>("/studio/quota/streak/touch", {
+      method: "POST",
     });
   }
 }

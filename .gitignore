@@ -58,3 +58,8 @@ PRO_Plan_Tahunan.png
 
 # Staged rotation secrets (never commit)
 .rotation-staging
+
+# Generated test/UAT artifacts and temporary logs
+desktop/audits/
+.tmp-uat/
+.tmp-*

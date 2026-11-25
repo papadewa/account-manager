@@ -85,6 +85,41 @@ import {
   musicBrowserNodeId,
 } from "./canvasGraph";
 import { VISUAL_STYLE_PRESETS } from "./visualStylePresets";
+import {
+  OMNI_FLASH_MODELS,
+  rebalanceOmniFlashDurations,
+  resolveOmniFlashModel,
+  snapOmniFlashDuration,
+  stepOmniFlashDuration,
+  type OmniFlashModelId,
+} from "../../../shared/omniFlash";
+
+/**
+ * Applies an Omni revision to a project: the choice is stored on the project and
+ * every shot duration is re-fitted to that model's duration menu, so the
+ * settings sheet never has to round a shot here.
+ */
+function withVideoModel(project: StudioProject, videoModel: string): StudioProject {
+  const model = resolveOmniFlashModel(videoModel);
+  const current = project.shots.map((shot) => Math.max(1, shot.durationSeconds || model.defaultDuration));
+  const snapped = rebalanceOmniFlashDurations(
+    model.id,
+    current,
+    current.reduce((sum, seconds) => sum + seconds, 0)
+  );
+  return {
+    ...project,
+    videoModel: model.id,
+    updatedAt: Date.now(),
+    shots: project.shots.map((shot, index) => {
+      const seconds = snapped[index] ?? shot.durationSeconds;
+      // A shot that already has footage keeps its trimmed source; only the
+      // storyboard duration is rewritten.
+      if (shot.videoUrl) return { ...shot, durationSeconds: seconds };
+      return { ...shot, durationSeconds: seconds, trimEnd: seconds, sourceDuration: seconds };
+    }),
+  };
+}
 
 
 interface TtsVoiceOption {
@@ -302,7 +337,7 @@ function CanvasEdgeComponent({
       <EdgeLabelRenderer>
         <button
           type="button"
-          className="nodrag nopan pointer-events-auto absolute w-5 h-5 rounded-full bg-[#14161C] border border-[#3A404F] text-text-muted hover:text-danger hover:border-danger flex items-center justify-center shadow-md transition-colors"
+          className="nodrag nopan pointer-events-auto absolute w-5 h-5 rounded-full bg-bg-2 border border-border text-text-muted hover:text-danger hover:border-danger flex items-center justify-center shadow-md transition-colors"
           style={{
             transform: `translate(-50%, -50%) translate(${labelX}px, ${labelY}px)`,
             opacity: selected ? 1 : 0.55,
@@ -379,25 +414,25 @@ function CharacterNodeComponent({ data }: { data: any }) {
   };
 
   return (
-    <div className="w-64 rounded-2xl bg-[#14161C] border border-[#2B303B] shadow-2xl p-3.5 text-xs text-text-primary transition-colors duration-200 hover:border-[#D4AF37]/60">
-      <div className="flex items-center justify-between border-b border-[#2B303B]/80 pb-2 mb-2.5">
-        <div className="flex items-center gap-1.5 font-bold text-[#D4AF37]">
+    <div className="w-64 rounded-2xl bg-bg-2 border border-border shadow-2xl p-3.5 text-xs text-text-primary transition-colors duration-200 hover:border-accent/60">
+      <div className="flex items-center justify-between border-b border-border/80 pb-2 mb-2.5">
+        <div className="flex items-center gap-1.5 font-bold text-accent">
           <User size={14} />
           <span>Karakter Ref</span>
         </div>
-        <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-[#D4AF37]/10 text-[#D4AF37] border border-[#D4AF37]/20">
+        <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-accent/10 text-accent border border-accent/20">
           {character.id}
         </span>
       </div>
 
       <div className="space-y-2.5">
         <div className="flex gap-2.5 items-center">
-          <label className="w-16 h-16 rounded-xl border border-dashed border-[#3A404F] bg-[#0D0F12] hover:border-[#D4AF37] flex flex-col items-center justify-center cursor-pointer overflow-hidden shrink-0 group transition-colors">
+          <label className="w-16 h-16 rounded-xl border border-dashed border-border bg-bg hover:border-accent flex flex-col items-center justify-center cursor-pointer overflow-hidden shrink-0 group transition-colors">
             {preview ? (
               <img src={preview} alt={character.name} className="w-full h-full object-cover" />
             ) : (
               <>
-                <Upload size={14} className="text-text-muted group-hover:text-[#D4AF37]" />
+                <Upload size={14} className="text-text-muted group-hover:text-accent" />
                 <span className="text-[9px] text-text-muted mt-1">Upload</span>
               </>
             )}
@@ -410,14 +445,14 @@ function CharacterNodeComponent({ data }: { data: any }) {
               value={character.name}
               onChange={(e) => onUpdate({ ...character, name: e.target.value })}
               placeholder="Nama Karakter..."
-              className="w-full px-2 py-1 rounded bg-[#0D0F12] border border-[#2B303B] text-xs font-semibold focus:border-[#D4AF37] focus:outline-none"
+              className="w-full px-2 py-1 rounded bg-bg border border-border text-xs font-semibold focus:border-accent focus:outline-none"
             />
             <input
               type="text"
               value={character.id}
               onChange={(e) => onUpdate({ ...character, id: e.target.value })}
               placeholder="@tag..."
-              className="w-full px-2 py-0.5 rounded bg-[#0D0F12] border border-[#2B303B] text-[10px] font-mono text-[#D4AF37] focus:border-[#D4AF37] focus:outline-none"
+              className="w-full px-2 py-0.5 rounded bg-bg border border-border text-[10px] font-mono text-accent focus:border-accent focus:outline-none"
             />
           </div>
         </div>
@@ -427,7 +462,7 @@ function CharacterNodeComponent({ data }: { data: any }) {
           value={character.description || ""}
           onChange={(e) => onUpdate({ ...character, description: e.target.value })}
           placeholder="Ciri visual: kostum, rambut, postur..."
-          className="w-full px-2 py-1.5 rounded-lg bg-[#0D0F12] border border-[#2B303B] text-[11px] text-text-secondary focus:border-[#D4AF37] focus:outline-none resize-none leading-relaxed"
+          className="w-full px-2 py-1.5 rounded-lg bg-bg border border-border text-[11px] text-text-secondary focus:border-accent focus:outline-none resize-none leading-relaxed"
         />
 
         <div className="flex justify-between items-center pt-1 text-[10px] text-text-muted">
@@ -451,7 +486,7 @@ function CharacterNodeComponent({ data }: { data: any }) {
         type="source"
         position={Position.Right}
         id="char-out"
-        className="!w-3 !h-3 !bg-[#D4AF37] !border-2 !border-[#0D0F12]"
+        className="!w-3 !h-3 !bg-accent !border-2 !border-bg"
       />
     </div>
   );
@@ -461,9 +496,9 @@ function CharacterNodeComponent({ data }: { data: any }) {
 function TextNodeComponent({ data }: { data: any }) {
   const { node, onUpdate, onRemove } = data;
   return (
-    <div className="w-60 rounded-2xl bg-[#14161C] border border-[#2B303B] shadow-2xl p-3.5 text-xs text-text-primary transition-colors duration-200 hover:border-[#38BDF8]/60">
-      <div className="flex items-center justify-between border-b border-[#2B303B]/80 pb-2 mb-2.5">
-        <div className="flex items-center gap-1.5 font-bold text-[#38BDF8]">
+    <div className="w-60 rounded-2xl bg-bg-2 border border-border shadow-2xl p-3.5 text-xs text-text-primary transition-colors duration-200 hover:border-accent/60">
+      <div className="flex items-center justify-between border-b border-border/80 pb-2 mb-2.5">
+        <div className="flex items-center gap-1.5 font-bold text-accent">
           <Type size={14} />
           <span>Teks / Arahan</span>
         </div>
@@ -480,7 +515,7 @@ function TextNodeComponent({ data }: { data: any }) {
         value={node.text || ""}
         onChange={(e) => onUpdate({ ...node, text: e.target.value })}
         placeholder="Arahan gaya, lighting, mood, atau teks judul..."
-        className="w-full px-2 py-1.5 rounded-lg bg-[#0D0F12] border border-[#2B303B] text-[11px] text-text-secondary focus:border-[#38BDF8] focus:outline-none resize-none leading-relaxed"
+        className="w-full px-2 py-1.5 rounded-lg bg-bg border border-border text-[11px] text-text-secondary focus:border-accent focus:outline-none resize-none leading-relaxed"
       />
       <p className="text-[9px] text-text-muted leading-tight mt-1.5">
         Tersambung ke Shot → teks ini masuk ke prompt shot.
@@ -489,7 +524,7 @@ function TextNodeComponent({ data }: { data: any }) {
         type="source"
         position={Position.Right}
         id="text-out"
-        className="!w-3 !h-3 !bg-[#38BDF8] !border-2 !border-[#0D0F12]"
+        className="!w-3 !h-3 !bg-accent !border-2 !border-bg"
       />
     </div>
   );
@@ -507,9 +542,9 @@ function MediaNodeComponent({ data }: { data: any }) {
       : undefined;
 
   return (
-    <div className="w-64 rounded-2xl bg-[#14161C] border border-[#2B303B] shadow-2xl p-3.5 text-xs text-text-primary transition-colors duration-200 hover:border-[#38BDF8]/60">
-      <div className="flex items-center justify-between border-b border-[#2B303B]/80 pb-2 mb-2.5">
-        <div className="flex items-center gap-1.5 font-bold text-[#38BDF8]">
+    <div className="w-64 rounded-2xl bg-bg-2 border border-border shadow-2xl p-3.5 text-xs text-text-primary transition-colors duration-200 hover:border-accent/60">
+      <div className="flex items-center justify-between border-b border-border/80 pb-2 mb-2.5">
+        <div className="flex items-center gap-1.5 font-bold text-accent">
           {isImage ? <ImageIcon size={14} /> : <Film size={14} />}
           <span>{isImage ? "Gambar Referensi" : "Footage Video"}</span>
         </div>
@@ -522,12 +557,12 @@ function MediaNodeComponent({ data }: { data: any }) {
         </button>
       </div>
 
-      <div className="h-24 rounded-xl border border-dashed border-[#3A404F] bg-[#0D0F12] overflow-hidden flex items-center justify-center mb-2">
+      <div className="h-24 rounded-xl border border-dashed border-border bg-bg overflow-hidden flex items-center justify-center mb-2">
         {isImage && preview ? (
           <img src={preview} alt={node.label} className="w-full h-full object-cover" />
         ) : node.mediaUrl ? (
           <div className="text-center text-text-muted">
-            <Film size={18} className="mx-auto mb-1 text-[#38BDF8]" />
+            <Film size={18} className="mx-auto mb-1 text-accent" />
             <span className="text-[9px] px-2 block truncate">{node.label}</span>
           </div>
         ) : (
@@ -540,12 +575,12 @@ function MediaNodeComponent({ data }: { data: any }) {
         value={node.label || ""}
         onChange={(e) => onUpdate({ ...node, label: e.target.value })}
         placeholder={isImage ? "Nama gambar / moodboard..." : "Nama footage..."}
-        className="w-full px-2 py-1 rounded bg-[#0D0F12] border border-[#2B303B] text-[11px] font-semibold focus:border-[#38BDF8] focus:outline-none mb-1.5"
+        className="w-full px-2 py-1 rounded bg-bg border border-border text-[11px] font-semibold focus:border-accent focus:outline-none mb-1.5"
       />
       <button
         type="button"
         onClick={() => onPickMedia(node.id, node.kind)}
-        className="w-full px-2 py-1 rounded-lg bg-[#0D0F12] border border-[#2B303B] text-[10px] text-text-secondary hover:border-[#38BDF8] hover:text-[#38BDF8] transition-colors mb-1.5"
+        className="w-full px-2 py-1 rounded-lg bg-bg border border-border text-[10px] text-text-secondary hover:border-accent hover:text-accent transition-colors mb-1.5"
       >
         {node.mediaUrl ? "Ganti file..." : "Pilih file..."}
       </button>
@@ -554,7 +589,7 @@ function MediaNodeComponent({ data }: { data: any }) {
         value={node.text || ""}
         onChange={(e) => onUpdate({ ...node, text: e.target.value })}
         placeholder="Deskripsi referensi yang ikut ke prompt..."
-        className="w-full px-2 py-1.5 rounded-lg bg-[#0D0F12] border border-[#2B303B] text-[11px] text-text-secondary focus:border-[#38BDF8] focus:outline-none resize-none leading-relaxed"
+        className="w-full px-2 py-1.5 rounded-lg bg-bg border border-border text-[11px] text-text-secondary focus:border-accent focus:outline-none resize-none leading-relaxed"
       />
       <p className="text-[9px] text-text-muted leading-tight mt-1.5">
         Tersambung ke Shot → tampil sebagai overlay pada durasi shot itu; deskripsinya masuk prompt.
@@ -563,7 +598,7 @@ function MediaNodeComponent({ data }: { data: any }) {
         type="source"
         position={Position.Right}
         id="media-out"
-        className="!w-3 !h-3 !bg-[#38BDF8] !border-2 !border-[#0D0F12]"
+        className="!w-3 !h-3 !bg-accent !border-2 !border-bg"
       />
     </div>
   );
@@ -580,9 +615,9 @@ function PropertyNodeComponent({ data }: { data: any }) {
       : undefined;
 
   return (
-    <div className="w-64 rounded-2xl bg-[#14161C] border border-[#2B303B] shadow-2xl p-3.5 text-xs text-text-primary transition-colors duration-200 hover:border-[#F59E0B]/60">
-      <div className="flex items-center justify-between border-b border-[#2B303B]/80 pb-2 mb-2.5">
-        <div className="flex items-center gap-1.5 font-bold text-[#F59E0B]">
+    <div className="w-64 rounded-2xl bg-bg-2 border border-border shadow-2xl p-3.5 text-xs text-text-primary transition-colors duration-200 hover:border-warning/60">
+      <div className="flex items-center justify-between border-b border-border/80 pb-2 mb-2.5">
+        <div className="flex items-center gap-1.5 font-bold text-warning">
           <Package size={14} />
           <span>Properti / Objek</span>
         </div>
@@ -595,12 +630,12 @@ function PropertyNodeComponent({ data }: { data: any }) {
         </button>
       </div>
 
-      <div className="h-24 rounded-xl border border-dashed border-[#3A404F] bg-[#0D0F12] overflow-hidden flex items-center justify-center mb-2">
+      <div className="h-24 rounded-xl border border-dashed border-border bg-bg overflow-hidden flex items-center justify-center mb-2">
         {preview ? (
           <img src={preview} alt={node.label} className="w-full h-full object-cover" />
         ) : (
           <div className="text-center text-text-muted">
-            <Package size={18} className="mx-auto mb-1 text-[#F59E0B]" />
+            <Package size={18} className="mx-auto mb-1 text-warning" />
             <span className="text-[9px] px-2 block">Belum ada foto properti</span>
           </div>
         )}
@@ -611,12 +646,12 @@ function PropertyNodeComponent({ data }: { data: any }) {
         value={node.label || ""}
         onChange={(e) => onUpdate({ ...node, label: e.target.value })}
         placeholder="Nama properti (mis. Botol parfum)"
-        className="w-full px-2 py-1 rounded bg-[#0D0F12] border border-[#2B303B] text-[11px] font-semibold focus:border-[#F59E0B] focus:outline-none mb-1.5"
+        className="w-full px-2 py-1 rounded bg-bg border border-border text-[11px] font-semibold focus:border-warning focus:outline-none mb-1.5"
       />
       <button
         type="button"
         onClick={() => onPickMedia(node.id, "image")}
-        className="w-full px-2 py-1 rounded-lg bg-[#0D0F12] border border-[#2B303B] text-[10px] text-text-secondary hover:border-[#F59E0B] hover:text-[#F59E0B] transition-colors mb-1.5"
+        className="w-full px-2 py-1 rounded-lg bg-bg border border-border text-[10px] text-text-secondary hover:border-warning hover:text-warning transition-colors mb-1.5"
       >
         {node.mediaUrl ? "Ganti foto properti..." : "Pilih foto properti..."}
       </button>
@@ -625,7 +660,7 @@ function PropertyNodeComponent({ data }: { data: any }) {
         value={node.text || ""}
         onChange={(e) => onUpdate({ ...node, text: e.target.value })}
         placeholder="Deskripsi visual: material, warna, bentuk, logo, tekstur..."
-        className="w-full px-2 py-1.5 rounded-lg bg-[#0D0F12] border border-[#2B303B] text-[11px] text-text-secondary focus:border-[#F59E0B] focus:outline-none resize-none leading-relaxed"
+        className="w-full px-2 py-1.5 rounded-lg bg-bg border border-border text-[11px] text-text-secondary focus:border-warning focus:outline-none resize-none leading-relaxed"
       />
       <p className="text-[9px] text-text-muted leading-tight mt-1.5">
         Sambungkan ke Shot → properti jadi acuan visual; fotonya tampil sebagai overlay.
@@ -634,7 +669,7 @@ function PropertyNodeComponent({ data }: { data: any }) {
         type="source"
         position={Position.Right}
         id="prop-out"
-        className="!w-3 !h-3 !bg-[#F59E0B] !border-2 !border-[#0D0F12]"
+        className="!w-3 !h-3 !bg-warning !border-2 !border-bg"
       />
     </div>
   );
@@ -644,6 +679,7 @@ function PropertyNodeComponent({ data }: { data: any }) {
 function ShotNodeComponent({ data }: { data: any }) {
   const {
     shot,
+    videoModel,
     onUpdate,
     onRemove,
     runState: rawRunState,
@@ -675,6 +711,10 @@ function ShotNodeComponent({ data }: { data: any }) {
     skipped: "bg-surface text-text-muted border-border line-through",
   };
 
+  // The stepper walks the duration menu of the project's Omni revision, so a
+  // 1.1 shot can only ever be 4/6/8/10s.
+  const shotModel = resolveOmniFlashModel(videoModel);
+
   const narrationWords = shot.narration ? shot.narration.trim().split(/\s+/).filter(Boolean).length : 0;
   const estNarrationSec = narrationWords > 0 ? Math.ceil(narrationWords / 2.5) : 0;
 
@@ -690,21 +730,21 @@ function ShotNodeComponent({ data }: { data: any }) {
   };
 
   return (
-    <div className={`w-72 rounded-2xl bg-[#14161C] border shadow-2xl p-3.5 text-xs text-text-primary transition-[border-color,box-shadow] duration-200 hover:border-[#D4AF37]/60 ${
+    <div className={`w-72 rounded-2xl bg-bg-2 border shadow-2xl p-3.5 text-xs text-text-primary transition-[border-color,box-shadow] duration-200 hover:border-accent/60 ${
       runState === "running" || runState === "downloading"
-        ? "border-[#D4AF37] shadow-[0_0_24px_rgba(212,175,55,0.18)]"
-        : "border-[#2B303B]"
+        ? "border-accent shadow-[0_0_24px_rgba(212,175,55,0.18)]"
+        : "border-border"
     }`}>
       <Handle
         type="target"
         position={Position.Left}
         id="shot-in"
-        className="!w-3 !h-3 !bg-[#D4AF37] !border-2 !border-[#0D0F12]"
+        className="!w-3 !h-3 !bg-accent !border-2 !border-bg"
       />
 
-      <div className="flex items-center justify-between border-b border-[#2B303B]/80 pb-2 mb-2.5">
+      <div className="flex items-center justify-between border-b border-border/80 pb-2 mb-2.5">
         <div className="flex items-center gap-2">
-          <span className="w-5 h-5 rounded-md bg-[#D4AF37]/15 text-[#D4AF37] flex items-center justify-center font-bold font-mono text-[11px] border border-[#D4AF37]/30">
+          <span className="w-5 h-5 rounded-md bg-accent/15 text-accent flex items-center justify-center font-bold font-mono text-[11px] border border-accent/30">
             {shot.shotNumber}
           </span>
           <span className="font-semibold text-text-primary">Shot {shot.shotNumber}</span>
@@ -749,7 +789,7 @@ function ShotNodeComponent({ data }: { data: any }) {
             characterRefs.map((character: { id: string; name: string }) => (
               <span
                 key={character.id}
-                className="flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#D4AF37]/10 border border-[#D4AF37]/25 text-[9px] text-[#D4AF37] font-medium"
+                className="flex items-center gap-1 px-1.5 py-0.5 rounded bg-accent/10 border border-accent/25 text-[9px] text-accent font-medium"
                 title={`Deskripsi karakter ${character.name} ikut dikirim ke Google Flow`}
               >
                 <User size={9} />
@@ -758,7 +798,7 @@ function ShotNodeComponent({ data }: { data: any }) {
                   <button
                     type="button"
                     onClick={() => onDetachCharacter(shot.id, character.id)}
-                    className="text-[#D4AF37]/70 hover:text-danger"
+                    className="text-accent/70 hover:text-danger"
                     title="Lepas karakter ini dari shot"
                   >
                     <X size={8} />
@@ -776,7 +816,7 @@ function ShotNodeComponent({ data }: { data: any }) {
           <select
             value={shot.shotType}
             onChange={(e) => onUpdate({ ...shot, shotType: e.target.value })}
-            className="flex-1 px-2 py-1 rounded bg-[#0D0F12] border border-[#2B303B] text-[11px] font-medium text-text-secondary focus:border-[#D4AF37] focus:outline-none"
+            className="flex-1 px-2 py-1 rounded bg-bg border border-border text-[11px] font-medium text-text-secondary focus:border-accent focus:outline-none"
           >
             <option value="Wide">Wide Shot (Landscape)</option>
             <option value="Close-up">Close-up (Face/Detail)</option>
@@ -786,14 +826,14 @@ function ShotNodeComponent({ data }: { data: any }) {
             <option value="Over-the-shoulder">Over-the-shoulder</option>
           </select>
 
-          {/* Stepper with strict bounds min 3s, max 15s */}
-          <div className="flex items-center bg-[#0D0F12] border border-[#2B303B] rounded-lg px-1.5 py-0.5 text-[11px] gap-1 shrink-0">
-            <Clock size={11} className="text-[#D4AF37] shrink-0" />
+          {/* Stepper follows the duration menu of the project's Omni model. */}
+          <div className="flex items-center bg-bg border border-border rounded-lg px-1.5 py-0.5 text-[11px] gap-1 shrink-0">
+            <Clock size={11} className="text-accent shrink-0" />
             <button
               type="button"
-              onClick={() => onUpdate({ ...shot, durationSeconds: Math.max(3, (shot.durationSeconds || 5) - 1) })}
-              className="w-4 h-5 rounded hover:bg-[#1E232E] text-text-muted hover:text-text-primary flex items-center justify-center font-bold text-xs"
-              title="Kurangi 1 detik (min 3s)"
+              onClick={() => onUpdate({ ...shot, durationSeconds: stepOmniFlashDuration(shotModel.id, shot.durationSeconds || 5, -1) })}
+              className="w-4 h-5 rounded hover:bg-surface text-text-muted hover:text-text-primary flex items-center justify-center font-bold text-xs"
+              title={`Durasi sebelumnya (${shotModel.shortLabel}: ${shotModel.durationSummary})`}
             >
               -
             </button>
@@ -802,9 +842,9 @@ function ShotNodeComponent({ data }: { data: any }) {
             </span>
             <button
               type="button"
-              onClick={() => onUpdate({ ...shot, durationSeconds: Math.min(15, (shot.durationSeconds || 5) + 1) })}
-              className="w-4 h-5 rounded hover:bg-[#1E232E] text-text-muted hover:text-text-primary flex items-center justify-center font-bold text-xs"
-              title="Tambah 1 detik (max 15s)"
+              onClick={() => onUpdate({ ...shot, durationSeconds: stepOmniFlashDuration(shotModel.id, shot.durationSeconds || 5, 1) })}
+              className="w-4 h-5 rounded hover:bg-surface text-text-muted hover:text-text-primary flex items-center justify-center font-bold text-xs"
+              title={`Durasi berikutnya (${shotModel.shortLabel}: ${shotModel.durationSummary})`}
             >
               +
             </button>
@@ -817,7 +857,7 @@ function ShotNodeComponent({ data }: { data: any }) {
           <select
             value={shot.musicMood || "auto"}
             onChange={(e) => onUpdate({ ...shot, musicMood: e.target.value === "auto" ? undefined : e.target.value })}
-            className="flex-1 px-2 py-1 rounded bg-[#0D0F12] border border-[#2B303B] text-[11px] text-text-secondary focus:border-[#A855F7] focus:outline-none"
+            className="flex-1 px-2 py-1 rounded bg-bg border border-border text-[11px] text-text-secondary focus:border-[#A855F7] focus:outline-none"
             title="Auto mendeteksi mood dari prompt/narasi. Pilih manual bila hasil scoring belum sesuai."
           >
             <option value="auto">Auto — deteksi dari cerita</option>
@@ -836,19 +876,19 @@ function ShotNodeComponent({ data }: { data: any }) {
             value={shot.visualPrompt}
             onChange={(e) => onUpdate({ ...shot, visualPrompt: e.target.value })}
             placeholder="Deskripsikan aksi kamera, pencahayaan, gerakan objek..."
-            className="w-full px-2 py-1.5 rounded-lg bg-[#0D0F12] border border-[#2B303B] text-[11px] text-text-secondary focus:border-[#D4AF37] focus:outline-none resize-none leading-relaxed"
+            className="w-full px-2 py-1.5 rounded-lg bg-bg border border-border text-[11px] text-text-secondary focus:border-accent focus:outline-none resize-none leading-relaxed"
           />
         </div>
 
-        <div className="rounded-lg border border-[#2B303B] bg-[#0D0F12] p-2 space-y-1.5">
+        <div className="rounded-lg border border-border bg-bg p-2 space-y-1.5">
           <div className="flex items-center gap-1.5 text-[10px] text-text-muted">
-            <ImageIcon size={10} className="text-[#D4AF37]" /> Gambar acuan shot
+            <ImageIcon size={10} className="text-accent" /> Gambar acuan shot
           </div>
           <div className="flex items-center gap-2">
             <button
               type="button"
               onClick={pickReferenceImage}
-              className="px-2 py-1 rounded border border-[#2B303B] text-[10px] text-text-secondary hover:border-[#D4AF37] hover:text-[#D4AF37] transition-colors"
+              className="px-2 py-1 rounded border border-border text-[10px] text-text-secondary hover:border-accent hover:text-accent transition-colors"
             >
               {shot.referenceImage ? "Ganti gambar..." : "Pilih gambar..."}
             </button>
@@ -856,7 +896,7 @@ function ShotNodeComponent({ data }: { data: any }) {
               <img
                 src={referencePreview}
                 alt="Referensi shot"
-                className="w-8 h-8 rounded object-cover border border-[#2B303B]"
+                className="w-8 h-8 rounded object-cover border border-border"
               />
             )}
           </div>
@@ -865,14 +905,14 @@ function ShotNodeComponent({ data }: { data: any }) {
             value={shot.referenceNote || ""}
             onChange={(e) => onUpdate({ ...shot, referenceNote: e.target.value })}
             placeholder="Deskripsi acuan yang ikut ke prompt..."
-            className="w-full px-2 py-1 rounded bg-[#14161C] border border-[#2B303B] text-[10px] text-text-secondary focus:border-[#D4AF37] focus:outline-none"
+            className="w-full px-2 py-1 rounded bg-bg-2 border border-border text-[10px] text-text-secondary focus:border-accent focus:outline-none"
           />
         </div>
 
         <div>
           <div className="flex items-center justify-between text-[10px] text-text-muted mb-1">
             <span className="flex items-center gap-1">
-              <Mic size={10} className="text-[#D4AF37]" /> Narasi Suara (Edge-TTS)
+              <Mic size={10} className="text-accent" /> Narasi Suara (Edge-TTS)
             </span>
             {estNarrationSec > 0 && (
               <span className={`font-mono text-[9px] ${estNarrationSec > shot.durationSeconds ? "text-warning font-semibold" : "text-text-muted"}`}>
@@ -885,7 +925,7 @@ function ShotNodeComponent({ data }: { data: any }) {
             value={shot.narration || ""}
             onChange={(e) => onUpdate({ ...shot, narration: e.target.value })}
             placeholder="Teks naskah yang dibacakan pada adegan ini..."
-            className="w-full px-2 py-1 rounded bg-[#0D0F12] border border-[#2B303B] text-[11px] text-text-secondary focus:border-[#D4AF37] focus:outline-none"
+            className="w-full px-2 py-1 rounded bg-bg border border-border text-[11px] text-text-secondary focus:border-accent focus:outline-none"
           />
         </div>
       </div>
@@ -894,7 +934,7 @@ function ShotNodeComponent({ data }: { data: any }) {
         type="source"
         position={Position.Right}
         id="shot-out"
-        className="!w-3 !h-3 !bg-[#D4AF37] !border-2 !border-[#0D0F12]"
+        className="!w-3 !h-3 !bg-accent !border-2 !border-bg"
       />
     </div>
   );
@@ -935,16 +975,16 @@ function SoundtrackNodeComponent({ data }: { data: any }) {
   );
 
   return (
-    <div className="w-72 rounded-2xl bg-[#14161C] border border-[#2B303B] shadow-2xl p-3.5 text-xs text-text-primary transition-colors duration-200 hover:border-[#D4AF37]/60">
+    <div className="w-72 rounded-2xl bg-bg-2 border border-border shadow-2xl p-3.5 text-xs text-text-primary transition-colors duration-200 hover:border-accent/60">
       <Handle
         type="target"
         position={Position.Left}
         id="audio-in"
-        className="!w-3 !h-3 !bg-[#D4AF37] !border-2 !border-[#0D0F12]"
+        className="!w-3 !h-3 !bg-accent !border-2 !border-bg"
       />
 
-      <div className="flex items-center justify-between border-b border-[#2B303B]/80 pb-2 mb-2.5">
-        <div className="flex items-center gap-1.5 font-bold text-[#D4AF37]">
+      <div className="flex items-center justify-between border-b border-border/80 pb-2 mb-2.5">
+        <div className="flex items-center gap-1.5 font-bold text-accent">
           <Music size={14} />
           <span>Soundtrack & Suara</span>
         </div>
@@ -987,14 +1027,14 @@ function SoundtrackNodeComponent({ data }: { data: any }) {
             value={soundtrack.prompt}
             onChange={(e) => onUpdateSoundtrack({ ...soundtrack, prompt: e.target.value })}
             placeholder="Deskripsi instrumen, mood, tempo..."
-            className="w-full px-2 py-1.5 rounded-lg bg-[#0D0F12] border border-[#2B303B] text-[11px] text-text-secondary focus:border-[#D4AF37] focus:outline-none resize-none leading-relaxed"
+            className="w-full px-2 py-1.5 rounded-lg bg-bg border border-border text-[11px] text-text-secondary focus:border-accent focus:outline-none resize-none leading-relaxed"
           />
           {onRebuildMusic && !musicDisconnected && (
             <button
               type="button"
               onClick={() => onRebuildMusic()}
               disabled={musicRebuilding}
-              className="mt-1.5 w-full flex items-center justify-center gap-1 px-2 py-1 rounded border border-[#D4AF37]/40 bg-[#D4AF37]/10 text-[10px] font-semibold text-[#D4AF37] hover:bg-[#D4AF37]/20 disabled:opacity-50 disabled:cursor-wait transition-colors"
+              className="mt-1.5 w-full flex items-center justify-center gap-1 px-2 py-1 rounded border border-accent/40 bg-accent/10 text-[10px] font-semibold text-accent hover:bg-accent/20 disabled:opacity-50 disabled:cursor-wait transition-colors"
               title="Deteksi mood per shot, pakai ulang library, lalu buat cue yang belum ada"
             >
               <RefreshCw size={10} className={musicRebuilding ? "animate-spin" : ""} />
@@ -1013,14 +1053,14 @@ function SoundtrackNodeComponent({ data }: { data: any }) {
         <div>
           <label className="text-[10px] text-text-muted font-medium mb-1 flex items-center justify-between">
             <span className="flex items-center gap-1">
-              <Mic size={10} className="text-[#D4AF37]" /> Voice Model (TTS)
+              <Mic size={10} className="text-accent" /> Voice Model (TTS)
             </span>
             <span className="text-text-muted font-mono text-[9px]">Dikelompokkan per bahasa</span>
           </label>
           <select
             value={voiceover.voiceName}
             onChange={(e) => onUpdateVoiceover({ ...voiceover, ...voiceSelectionPatch(e.target.value) })}
-            className="w-full px-2 py-1 rounded bg-[#0D0F12] border border-[#2B303B] text-[11px] font-medium text-text-secondary focus:border-[#D4AF37] focus:outline-none"
+            className="w-full px-2 py-1 rounded bg-bg border border-border text-[11px] font-medium text-text-secondary focus:border-accent focus:outline-none"
           >
             <TtsLanguageOptions groups={ttsLanguageGroups} />
           </select>
@@ -1039,7 +1079,7 @@ function SoundtrackNodeComponent({ data }: { data: any }) {
             <button
               type="button"
               onClick={onOpenTtsSettings}
-              className="mt-1 w-full flex items-center justify-center gap-1 px-2 py-1 rounded border border-[#38BDF8]/40 bg-[#38BDF8]/10 text-[10px] font-semibold text-[#38BDF8] hover:bg-[#38BDF8]/20 transition-colors"
+              className="mt-1 w-full flex items-center justify-center gap-1 px-2 py-1 rounded border border-accent/40 bg-accent/10 text-[10px] font-semibold text-accent hover:bg-accent/20 transition-colors"
               title="Buka halaman setelan TTS dan panduan Cartesia"
             >
               <Mic size={10} />
@@ -1048,10 +1088,10 @@ function SoundtrackNodeComponent({ data }: { data: any }) {
           )}
         </div>
 
-        <div className="p-2 rounded-lg bg-[#0D0F12] border border-[#2B303B] text-[10px] space-y-1">
+        <div className="p-2 rounded-lg bg-bg border border-border text-[10px] space-y-1">
           <div className="flex justify-between text-text-muted">
             <span>Auto-Ducking dB:</span>
-            <span className="font-mono text-[#D4AF37] font-bold">-18 dB</span>
+            <span className="font-mono text-accent font-bold">-18 dB</span>
           </div>
           <div className="text-[9px] text-text-muted leading-tight">
             Musik otomatis memelan saat ada naskah narasi aktif.
@@ -1062,7 +1102,7 @@ function SoundtrackNodeComponent({ data }: { data: any }) {
         type="source"
         position={Position.Right}
         id="audio-out"
-        className="!w-3 !h-3 !bg-[#D4AF37] !border-2 !border-[#0D0F12]"
+        className="!w-3 !h-3 !bg-accent !border-2 !border-bg"
       />
     </div>
   );
@@ -1160,11 +1200,11 @@ function GoogleFlowBrowserNodeComponent({ data }: { data: any }) {
   }, [partition, accountId]);
 
   return (
-    <div className="w-[960px] min-w-[960px] rounded-2xl bg-[#14161C] border border-[#2B303B] shadow-2xl text-xs text-text-primary transition-colors duration-200 hover:border-[#D4AF37]/60 overflow-hidden">
-      <Handle type="target" position={Position.Left} id="flow-in" className="!w-3 !h-3 !bg-[#D4AF37] !border-2 !border-[#0D0F12]" />
-      <div className="p-3 bg-[#10131A] border-b border-[#2B303B] flex items-center justify-between">
+    <div className="w-[960px] min-w-[960px] rounded-2xl bg-bg-2 border border-border shadow-2xl text-xs text-text-primary transition-colors duration-200 hover:border-accent/60 overflow-hidden">
+      <Handle type="target" position={Position.Left} id="flow-in" className="!w-3 !h-3 !bg-accent !border-2 !border-bg" />
+      <div className="p-3 bg-bg-2 border-b border-border flex items-center justify-between">
         <div className="flex items-center gap-2">
-          <Film size={14} className="text-[#D4AF37]" />
+          <Film size={14} className="text-accent" />
           <span className="font-bold text-xs text-text-primary">Google Flow (Veo AI Video)</span>
         </div>
         <div className="flex items-center gap-2">
@@ -1177,15 +1217,15 @@ function GoogleFlowBrowserNodeComponent({ data }: { data: any }) {
           }`}>
             {data.runState || "idle"}
           </span>
-          <button onClick={handleOpenOrCreateProject} className="px-2 py-0.5 rounded bg-surface hover:bg-[#202530] text-[10px] text-text-muted hover:text-text-primary border border-border" title="Muat halaman utama Google Flow di node ini">
+          <button onClick={handleOpenOrCreateProject} className="px-2 py-0.5 rounded bg-surface hover:bg-border text-[10px] text-text-muted hover:text-text-primary border border-border" title="Muat halaman utama Google Flow di node ini">
             Muat Flow
           </button>
         </div>
       </div>
-      <div className="px-3 py-2 bg-[#0D0F12] border-b border-[#2B303B] flex items-center justify-between gap-2 text-[10px]">
+      <div className="px-3 py-2 bg-bg border-b border-border flex items-center justify-between gap-2 text-[10px]">
         <div className="min-w-0">
           <span className="text-text-muted">Antrian: </span>
-          <strong className="text-[#D4AF37]">{data.queueCount ?? 0} shot</strong>
+          <strong className="text-accent">{data.queueCount ?? 0} shot</strong>
           {data.activeShotLabel && (
             <span className="ml-2 text-text-secondary truncate" title={data.activeShotLabel}>
               aktif {data.activeShotLabel}
@@ -1200,7 +1240,7 @@ function GoogleFlowBrowserNodeComponent({ data }: { data: any }) {
           Login
         </button>
       </div>
-      <div className="h-[560px] bg-black relative border-b border-[#2B303B] flex flex-col overflow-hidden">
+      <div className="h-[560px] bg-black relative border-b border-border flex flex-col overflow-hidden">
         {/* @ts-ignore */}
         <webview
           key={`flow_wv_${partition || "default"}`}
@@ -1211,10 +1251,10 @@ function GoogleFlowBrowserNodeComponent({ data }: { data: any }) {
           {...({ allowpopups: "true" } as any)}
         />
       </div>
-      <div className="p-2.5 bg-[#10131A] flex items-center justify-between text-[11px] text-text-muted">
+      <div className="p-2.5 bg-bg-2 flex items-center justify-between text-[11px] text-text-muted">
         <span className="truncate" title={statusMsg}>{statusMsg}</span>
       </div>
-      <Handle type="source" position={Position.Right} id="flow-out" className="!w-3 !h-3 !bg-[#D4AF37] !border-2 !border-[#0D0F12]" />
+      <Handle type="source" position={Position.Right} id="flow-out" className="!w-3 !h-3 !bg-accent !border-2 !border-bg" />
     </div>
   );
 }
@@ -1434,9 +1474,9 @@ function FlowMusicBrowserNodeComponent({ data }: { data: any }) {
       : "Memeriksa";
 
   return (
-    <div className="w-[900px] min-w-[900px] rounded-2xl bg-[#14161C] border border-[#2B303B] shadow-2xl text-xs text-text-primary transition-colors duration-200 hover:border-[#D4AF37]/60 overflow-hidden">
-      <Handle type="target" position={Position.Left} id="music-in" className="!w-3 !h-3 !bg-purple-400 !border-2 !border-[#0D0F12]" />
-      <div className="p-3 bg-[#10131A] border-b border-[#2B303B] flex items-center justify-between gap-2">
+    <div className="w-[900px] min-w-[900px] rounded-2xl bg-bg-2 border border-border shadow-2xl text-xs text-text-primary transition-colors duration-200 hover:border-accent/60 overflow-hidden">
+      <Handle type="target" position={Position.Left} id="music-in" className="!w-3 !h-3 !bg-purple-400 !border-2 !border-bg" />
+      <div className="p-3 bg-bg-2 border-b border-border flex items-center justify-between gap-2">
         <div className="flex items-center gap-2 min-w-0">
           <Music size={14} className="text-purple-400 shrink-0" />
           <span className="font-bold text-xs text-text-primary truncate">Google Flow Music (MusicFX)</span>
@@ -1449,21 +1489,21 @@ function FlowMusicBrowserNodeComponent({ data }: { data: any }) {
         <div className="flex items-center gap-1.5 shrink-0">
           <button
             onClick={() => { autoLoginStartedRef.current = true; void runAutoLogin(); }}
-            className="px-2 py-0.5 rounded bg-surface hover:bg-[#202530] text-[10px] text-text-muted hover:text-purple-300 border border-border cursor-pointer transition-all"
+            className="px-2 py-0.5 rounded bg-surface hover:bg-border text-[10px] text-text-muted hover:text-purple-300 border border-border cursor-pointer transition-all"
             title="Login otomatis memakai akun Google yang sedang aktif di node Flow"
           >
             Auto Login
           </button>
           <button
             onClick={handleReloadMusic}
-            className="px-2 py-0.5 rounded bg-surface hover:bg-[#202530] text-[10px] text-text-muted hover:text-text-primary border border-border cursor-pointer transition-all"
+            className="px-2 py-0.5 rounded bg-surface hover:bg-border text-[10px] text-text-muted hover:text-text-primary border border-border cursor-pointer transition-all"
             title="Muat ulang halaman Flow Music"
           >
             Muat Ulang
           </button>
           <button
             onClick={openInBrowserTab}
-            className="px-2 py-0.5 rounded bg-surface hover:bg-[#202530] text-[10px] text-text-muted hover:text-purple-300 border border-border cursor-pointer transition-all"
+            className="px-2 py-0.5 rounded bg-surface hover:bg-border text-[10px] text-text-muted hover:text-purple-300 border border-border cursor-pointer transition-all"
             title="Buka Flow Music di tab browser dengan sesi akun yang sama"
           >
             Buka di Tab
@@ -1500,7 +1540,7 @@ function FlowMusicBrowserNodeComponent({ data }: { data: any }) {
         </div>
       )}
 
-      <div className="h-[520px] bg-[#0E1117] relative border-b border-[#2B303B] flex flex-col overflow-hidden">
+      <div className="h-[520px] bg-[#0E1117] relative border-b border-border flex flex-col overflow-hidden">
         {/* @ts-ignore */}
         <webview
           key={`music_wv_${partition || "default"}_${webviewKey}`}
@@ -1511,13 +1551,13 @@ function FlowMusicBrowserNodeComponent({ data }: { data: any }) {
           {...({ allowpopups: "true" } as any)}
         />
       </div>
-      <div className="p-2.5 bg-[#10131A] flex items-center justify-between text-xs gap-2">
+      <div className="p-2.5 bg-bg-2 flex items-center justify-between text-xs gap-2">
         <span className="text-[11px] text-text-muted truncate" title={statusMsg}>{statusMsg}</span>
         <span className={`text-[9px] font-mono px-1.5 py-0.5 rounded border ${engineAttached ? "border-purple-500/30 bg-purple-500/10 text-purple-300" : "border-border text-text-muted"}`}>
           {data.runState === "running" ? "running" : engineAttached ? "Engine" : "Assisted"}
         </span>
       </div>
-      <Handle type="source" position={Position.Right} id="music-out" className="!w-3 !h-3 !bg-purple-400 !border-2 !border-[#0D0F12]" />
+      <Handle type="source" position={Position.Right} id="music-out" className="!w-3 !h-3 !bg-purple-400 !border-2 !border-bg" />
     </div>
   );
 }
@@ -1532,6 +1572,8 @@ interface AutoPaceConfig {
   targetTotalSeconds?: number;
   customShotSeconds?: number;
   characterTag?: string;
+  /** Omni revision whose duration menu the generated shots must fit. */
+  videoModel?: string;
 }
 
 function autoPaceScriptToShots(
@@ -1541,7 +1583,7 @@ function autoPaceScriptToShots(
   const clean = script.trim();
   if (!clean) return [];
 
-  const { mode, targetTotalSeconds = 30, customShotSeconds = 6, characterTag } = config;
+  const { mode, targetTotalSeconds = 30, customShotSeconds = 6, characterTag, videoModel } = config;
 
   // Split into raw sentences
   const rawSentences = clean
@@ -1610,7 +1652,7 @@ function autoPaceScriptToShots(
         characters: characterTag ? [characterTag] : [],
         visualPrompt: `${shotType} shot, cinematic lighting, ${charPrefix}visualizing: "${narration.slice(0, 75)}...", 4k high detail`,
         narration,
-        durationSeconds: Math.min(15, Math.max(3, customShotSeconds)),
+        durationSeconds: snapOmniFlashDuration(videoModel, customShotSeconds),
         status: "idle",
       };
     });
@@ -2387,6 +2429,7 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
           height: existing?.height,
           data: {
             shot,
+            videoModel: resolveOmniFlashModel(proj.videoModel).id,
             characterRefs,
             flowDisconnected: graphPlan.disconnectedShotIds.includes(shot.id),
             onConnectFlow: (shotId: string) => providerLinkRef.current.connectShot(shotId),
@@ -3609,9 +3652,10 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
       targetTotalSeconds,
       customShotSeconds,
       characterTag: selectedCharForPacing || undefined,
+      videoModel: activeProject?.videoModel,
     });
     setPreviewShots(generated);
-  }, [scriptInput, autoPaceMode, targetTotalSeconds, customShotSeconds, selectedCharForPacing]);
+  }, [scriptInput, autoPaceMode, targetTotalSeconds, customShotSeconds, selectedCharForPacing, activeProject?.videoModel]);
 
   const handleUpdatePreviewShotDuration = (index: number, delta: number) => {
     setPreviewShots((prev) => {
@@ -3982,20 +4026,20 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
   // ---------------------------------------------------------------------------
   if (!activeProject) {
     return (
-      <div className="flex-1 flex flex-col min-h-0 bg-[#0D0F12] text-text-primary overflow-y-auto selection:bg-[#D4AF37]/30 selection:text-white">
+      <div className="flex-1 flex flex-col min-h-0 bg-bg text-text-primary overflow-y-auto selection:bg-accent/30 selection:text-white">
         {/* HERO SECTION MATCHING USER'S SCREENSHOT */}
-        <div className="relative pt-12 pb-16 px-8 border-b border-[#1E222B] overflow-hidden bg-gradient-to-b from-[#14171E] to-[#0D0F12]">
+        <div className="relative pt-12 pb-16 px-8 border-b border-[#1E222B] overflow-hidden bg-gradient-to-b from-[#14171E] to-bg">
           {/* Subtle background nodes & connecting glow wires */}
           <div className="absolute inset-0 pointer-events-none opacity-25">
-            <div className="absolute top-8 right-24 w-80 h-44 rounded-2xl bg-[#181B22] border border-[#2D3340] shadow-2xl p-3 flex flex-col justify-between">
-              <div className="flex items-center justify-between text-[11px] text-[#D4AF37]">
+            <div className="absolute top-8 right-24 w-80 h-44 rounded-2xl bg-surface border border-border shadow-2xl p-3 flex flex-col justify-between">
+              <div className="flex items-center justify-between text-[11px] text-accent">
                 <span className="flex items-center gap-1.5 font-bold">
                   <Film size={12} /> Image Generator 1
                 </span>
                 <span className="w-2 h-2 rounded-full bg-success"></span>
               </div>
               <div className="h-24 rounded-lg bg-gradient-to-tr from-rose-950 via-slate-900 to-amber-950 flex items-center justify-center border border-white/5">
-                <Sparkles size={24} className="text-[#D4AF37]/50" />
+                <Sparkles size={24} className="text-accent/50" />
               </div>
               <div className="flex items-center justify-between text-[10px] text-text-muted">
                 <span>Veo 2.0 • 16:9</span>
@@ -4029,7 +4073,7 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
 
             <div className="mt-2 text-2xl font-bold tracking-tight text-text-primary flex items-center gap-3">
               <span>Account Manager Content Studio</span>
-              <span className="text-xs px-2.5 py-0.5 rounded-full bg-[#D4AF37]/10 text-[#D4AF37] border border-[#D4AF37]/30 font-mono">
+              <span className="text-xs px-2.5 py-0.5 rounded-full bg-accent/10 text-accent border border-accent/30 font-mono">
                 VEOS + FLOW
               </span>
             </div>
@@ -4042,12 +4086,12 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
 
         {/* SUBTABS: MY FLOWS | TEMPLATES */}
         <div className="max-w-5xl mx-auto w-full px-8 pt-8 pb-16 flex-1 flex flex-col">
-          <div className="flex items-center gap-8 border-b border-[#232733] pb-4 mb-6">
+          <div className="flex items-center gap-8 border-b border-border pb-4 mb-6">
             <button
               onClick={() => setHubTab("flows")}
               className={`text-base font-bold transition-all relative pb-2 ${
                 hubTab === "flows"
-                  ? "text-text-primary after:absolute after:bottom-[-16px] after:left-0 after:right-0 after:h-0.5 after:bg-[#D4AF37] after:shadow-[0_0_10px_#D4AF37]"
+                  ? "text-text-primary after:absolute after:bottom-[-16px] after:left-0 after:right-0 after:h-0.5 after:bg-accent after:shadow-[0_0_10px_#D4AF37]"
                   : "text-text-muted hover:text-text-secondary"
               }`}
             >
@@ -4057,7 +4101,7 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
               onClick={() => setHubTab("templates")}
               className={`text-base font-bold transition-all relative pb-2 ${
                 hubTab === "templates"
-                  ? "text-text-primary after:absolute after:bottom-[-16px] after:left-0 after:right-0 after:h-0.5 after:bg-[#D4AF37] after:shadow-[0_0_10px_#D4AF37]"
+                  ? "text-text-primary after:absolute after:bottom-[-16px] after:left-0 after:right-0 after:h-0.5 after:bg-accent after:shadow-[0_0_10px_#D4AF37]"
                   : "text-text-muted hover:text-text-secondary"
               }`}
             >
@@ -4067,7 +4111,7 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
               onClick={() => setHubTab("assets")}
               className={`text-base font-bold transition-all relative pb-2 ${
                 hubTab === "assets"
-                  ? "text-text-primary after:absolute after:bottom-[-16px] after:left-0 after:right-0 after:h-0.5 after:bg-[#D4AF37] after:shadow-[0_0_10px_#D4AF37]"
+                  ? "text-text-primary after:absolute after:bottom-[-16px] after:left-0 after:right-0 after:h-0.5 after:bg-accent after:shadow-[0_0_10px_#D4AF37]"
                   : "text-text-muted hover:text-text-secondary"
               }`}
             >
@@ -4091,8 +4135,8 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
                     }}
                     className={`px-3 py-1.5 rounded-lg border text-xs flex items-center gap-1.5 transition-all cursor-pointer ${
                       isBulkFlowMode
-                        ? "border-[#D4AF37] text-[#D4AF37] bg-[#D4AF37]/10"
-                        : "border-[#2B303C] text-text-muted hover:border-[#D4AF37] hover:text-text-primary"
+                        ? "border-accent text-accent bg-accent/10"
+                        : "border-border text-text-muted hover:border-accent hover:text-text-primary"
                     }`}
                     title="Mode pilih massal flow"
                   >
@@ -4106,7 +4150,7 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
                           const allSelected = projects.length > 0 && projects.every((p) => selectedFlowIds.has(p.id));
                           setSelectedFlowIds(allSelected ? new Set() : new Set(projects.map((p) => p.id)));
                         }}
-                        className="px-3 py-1.5 rounded-lg border border-[#2B303C] hover:border-[#D4AF37] text-xs text-text-muted hover:text-text-primary flex items-center gap-1.5 transition-all cursor-pointer"
+                        className="px-3 py-1.5 rounded-lg border border-border hover:border-accent text-xs text-text-muted hover:text-text-primary flex items-center gap-1.5 transition-all cursor-pointer"
                       >
                         {projects.length > 0 && projects.every((p) => selectedFlowIds.has(p.id)) ? "Batal Semua" : "Pilih Semua"}
                       </button>
@@ -4127,16 +4171,16 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
               {/* Dotted + New Flow card matching user reference image */}
               <button
                 onClick={handleCreateNewFlow}
-                className="group h-56 rounded-2xl border-2 border-dashed border-[#2B303C] hover:border-[#D4AF37] bg-[#101217] hover:bg-[#13161D] p-6 flex flex-col items-center justify-center gap-3 transition-all duration-200 relative overflow-hidden"
+                className="group h-56 rounded-2xl border-2 border-dashed border-border hover:border-accent bg-surface hover:bg-[#13161D] p-6 flex flex-col items-center justify-center gap-3 transition-all duration-200 relative overflow-hidden"
                 style={{
                   backgroundImage: "radial-gradient(#262B37 1px, transparent 1px)",
                   backgroundSize: "16px 16px",
                 }}
               >
-                <div className="w-12 h-12 rounded-full bg-[#181B22] border border-[#2E3442] group-hover:border-[#D4AF37] group-hover:shadow-[0_0_15px_rgba(212,175,55,0.3)] flex items-center justify-center text-text-muted group-hover:text-[#D4AF37] transition-all">
+                <div className="w-12 h-12 rounded-full bg-surface border border-border group-hover:border-accent group-hover:shadow-[0_0_15px_rgba(212,175,55,0.3)] flex items-center justify-center text-text-muted group-hover:text-accent transition-all">
                   <Plus size={22} />
                 </div>
-                <div className="text-sm font-bold text-text-primary group-hover:text-[#D4AF37] transition-colors">
+                <div className="text-sm font-bold text-text-primary group-hover:text-accent transition-colors">
                   New Flow
                 </div>
                 <div className="text-[11px] text-text-muted text-center max-w-[200px]">
@@ -4150,10 +4194,10 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
                 return (
                   <div
                     key={proj.id}
-                    className={`h-56 rounded-2xl bg-[#14161C] border p-5 flex flex-col justify-between transition-all duration-200 group relative ${
+                    className={`h-56 rounded-2xl bg-bg-2 border p-5 flex flex-col justify-between transition-all duration-200 group relative ${
                       isBulkFlowMode && selectedFlowIds.has(proj.id)
-                        ? "border-[#D4AF37] ring-1 ring-[#D4AF37]/40 shadow-lg"
-                        : "border-[#242934] hover:border-[#D4AF37]/60"
+                        ? "border-accent ring-1 ring-accent/40 shadow-lg"
+                        : "border-border hover:border-accent/60"
                     }`}
                   >
                     <div>
@@ -4164,10 +4208,10 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
                               type="checkbox"
                               checked={selectedFlowIds.has(proj.id)}
                               onChange={() => toggleFlowSelection(proj.id)}
-                              className="shrink-0 accent-[#D4AF37] cursor-pointer"
+                              className="shrink-0 accent-accent cursor-pointer"
                             />
                           )}
-                          <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-[#D4AF37]/10 text-[#D4AF37] border border-[#D4AF37]/20 font-bold shrink-0">
+                          <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-accent/10 text-accent border border-accent/20 font-bold shrink-0">
                             {proj.aspectRatio}
                           </span>
                         </div>
@@ -4197,7 +4241,7 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
 
                       <div
                         onClick={() => (isBulkFlowMode ? toggleFlowSelection(proj.id) : onSelectProject(proj))}
-                        className="mt-3 cursor-pointer group-hover:text-[#D4AF37] transition-colors"
+                        className="mt-3 cursor-pointer group-hover:text-accent transition-colors"
                       >
                         <h3 className="font-bold text-sm text-text-primary line-clamp-1">{proj.title}</h3>
                         <p className="text-[11px] text-text-muted mt-1 font-mono">
@@ -4206,20 +4250,20 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
                       </div>
                     </div>
 
-                    <div className="border-t border-[#232733] pt-3 flex items-center justify-between">
+                    <div className="border-t border-border pt-3 flex items-center justify-between">
                       <div className="text-[10px] text-text-muted">
                         Update {new Date(proj.updatedAt).toLocaleDateString()}
                       </div>
                       <div className="flex items-center gap-2">
                         <button
                           onClick={() => onSelectProject(proj)}
-                          className="px-3 py-1.5 rounded-lg bg-surface border border-border text-xs font-semibold text-text-primary hover:border-[#D4AF37] hover:text-[#D4AF37] flex items-center gap-1 transition-all"
+                          className="px-3 py-1.5 rounded-lg bg-surface border border-border text-xs font-semibold text-text-primary hover:border-accent hover:text-accent flex items-center gap-1 transition-all"
                         >
                           <Layers size={12} /> Buka Flow
                         </button>
                         <button
                           onClick={() => onOpenEditor(proj)}
-                          className="px-2.5 py-1.5 rounded-lg bg-[#D4AF37]/15 border border-[#D4AF37]/40 text-[#D4AF37] text-xs font-semibold hover:bg-[#D4AF37] hover:text-sidebar flex items-center gap-1 transition-all"
+                          className="px-2.5 py-1.5 rounded-lg bg-accent/15 border border-accent/40 text-accent text-xs font-semibold hover:bg-accent hover:text-accent-ink flex items-center gap-1 transition-all"
                           title="Buka di Video Editor"
                         >
                           <Film size={12} />
@@ -4250,8 +4294,8 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
                     onClick={() => setTemplateFilter(cat.id)}
                     className={`px-3 py-1.5 rounded-full text-xs font-semibold transition-all ${
                       templateFilter === cat.id
-                        ? "bg-[#D4AF37] text-sidebar shadow-gold-glow"
-                        : "bg-surface border border-border text-text-muted hover:text-text-primary hover:border-[#D4AF37]/40"
+                        ? "bg-accent text-accent-ink shadow-gold-glow"
+                        : "bg-surface border border-border text-text-muted hover:text-text-primary hover:border-accent/40"
                     }`}
                   >
                     {cat.label}
@@ -4264,10 +4308,10 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
                 {filteredTemplates.map((tpl) => (
                   <div
                     key={tpl.id}
-                    className="group rounded-2xl bg-[#14161C] border border-[#242934] hover:border-[#D4AF37]/60 hover:shadow-2xl overflow-hidden flex flex-col justify-between transition-all duration-300"
+                    className="group rounded-2xl bg-bg-2 border border-border hover:border-accent/60 hover:shadow-2xl overflow-hidden flex flex-col justify-between transition-all duration-300"
                   >
                     {/* Thumbnail Preview Banner */}
-                    <div className="relative h-44 w-full bg-[#0D0F12] overflow-hidden">
+                    <div className="relative h-44 w-full bg-bg overflow-hidden">
                       {tpl.thumbnailUrl ? (
                         <img
                           src={tpl.thumbnailUrl}
@@ -4276,21 +4320,21 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
                           loading="lazy"
                         />
                       ) : (
-                        <div className="w-full h-full flex items-center justify-center bg-gradient-to-tr from-slate-900 to-[#14161C]">
-                          <Film size={28} className="text-[#D4AF37]/30" />
+                        <div className="w-full h-full flex items-center justify-center bg-gradient-to-tr from-slate-900 to-bg-2">
+                          <Film size={28} className="text-accent/30" />
                         </div>
                       )}
                       {/* Gradient Overlay for crisp contrast */}
-                      <div className="absolute inset-0 bg-gradient-to-t from-[#14161C] via-[#14161C]/30 to-transparent" />
+                      <div className="absolute inset-0 bg-gradient-to-t from-bg-2 via-bg-2/30 to-transparent" />
 
                       {/* Top Floating Badges */}
                       <div className="absolute top-3 left-3 flex items-center gap-1.5">
-                        <span className="text-[10px] font-mono px-2.5 py-0.5 rounded-full bg-[#14161C]/85 backdrop-blur-md text-[#D4AF37] border border-[#D4AF37]/40 font-bold shadow-md">
+                        <span className="text-[10px] font-mono px-2.5 py-0.5 rounded-full bg-bg-2/85 backdrop-blur-md text-accent border border-accent/40 font-bold shadow-md">
                           {tpl.badge}
                         </span>
                       </div>
                       <div className="absolute top-3 right-3">
-                        <span className="text-[10px] font-mono text-white/95 bg-[#14161C]/85 backdrop-blur-md px-2 py-0.5 rounded-full border border-white/10 font-semibold shadow-md">
+                        <span className="text-[10px] font-mono text-white/95 bg-bg-2/85 backdrop-blur-md px-2 py-0.5 rounded-full border border-white/10 font-semibold shadow-md">
                           {tpl.aspectRatio} • {tpl.estimatedDuration}
                         </span>
                       </div>
@@ -4298,24 +4342,24 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
 
                     <div className="p-5 pt-1 flex-1 flex flex-col justify-between">
                       <div>
-                        <h3 className="font-bold text-sm text-text-primary group-hover:text-[#D4AF37] transition-colors">
+                        <h3 className="font-bold text-sm text-text-primary group-hover:text-accent transition-colors">
                           {tpl.title}
                         </h3>
                         <p className="text-xs text-text-muted mt-1.5 leading-relaxed line-clamp-2">
                           {tpl.description}
                         </p>
 
-                        <div className="mt-3.5 p-2 rounded-lg bg-[#0D0F12] border border-[#232733] text-[10px] text-text-muted">
+                        <div className="mt-3.5 p-2 rounded-lg bg-bg border border-border text-[10px] text-text-muted">
                           <span className="text-text-secondary font-medium">BGM: </span>
                           {tpl.defaultProject.soundtrack?.genreOrMood || "Cinematic"} •{" "}
                           {tpl.defaultProject.shots?.length || 0} Shot Siap Pakai
                         </div>
                       </div>
 
-                      <div className="mt-5 pt-3 border-t border-[#232733] flex justify-end">
+                      <div className="mt-5 pt-3 border-t border-border flex justify-end">
                         <button
                           onClick={() => handleUseTemplate(tpl)}
-                          className="w-full py-2.5 rounded-xl gold-btn-gradient text-sidebar font-bold text-xs shadow-gold-glow flex items-center justify-center gap-1.5 hover:brightness-110 transition-all active:scale-[0.99]"
+                          className="w-full py-2.5 rounded-xl gold-btn-gradient text-accent-ink font-bold text-xs shadow-gold-glow flex items-center justify-center gap-1.5 hover:brightness-110 transition-all active:scale-[0.99]"
                         >
                           <Sparkles size={14} /> Gunakan Template
                         </button>
@@ -4343,8 +4387,8 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
                     }}
                     className={`px-3 py-1.5 rounded-lg border text-xs flex items-center gap-1.5 transition-all cursor-pointer ${
                       isBulkAssetMode
-                        ? "border-[#D4AF37] text-[#D4AF37] bg-[#D4AF37]/10"
-                        : "border-[#2B303C] text-text-muted hover:border-[#D4AF37] hover:text-text-primary"
+                        ? "border-accent text-accent bg-accent/10"
+                        : "border-border text-text-muted hover:border-accent hover:text-text-primary"
                     }`}
                     title="Mode pilih massal"
                   >
@@ -4366,7 +4410,7 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
                             setSelectedAssetIds((prev) => new Set([...prev, ...visibleIds]));
                           }
                         }}
-                        className="px-3 py-1.5 rounded-lg border border-[#2B303C] hover:border-[#D4AF37] text-xs text-text-muted hover:text-text-primary flex items-center gap-1.5 transition-all cursor-pointer"
+                        className="px-3 py-1.5 rounded-lg border border-border hover:border-accent text-xs text-text-muted hover:text-text-primary flex items-center gap-1.5 transition-all cursor-pointer"
                         title={assetTypeFilter === "all" ? "Pilih semua aset" : `Pilih semua aset ${assetTypeFilter}`}
                       >
                         {allFilteredAssetsSelected ? "Batal Semua" : "Pilih Semua"}
@@ -4384,7 +4428,7 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
                   <button
                     onClick={() => loadAssets(true)}
                     disabled={isRefreshingAssets}
-                    className="px-3 py-1.5 rounded-lg border border-[#2B303C] hover:border-[#D4AF37] text-xs text-text-muted hover:text-text-primary flex items-center gap-1.5 transition-all disabled:opacity-50 cursor-pointer"
+                    className="px-3 py-1.5 rounded-lg border border-border hover:border-accent text-xs text-text-muted hover:text-text-primary flex items-center gap-1.5 transition-all disabled:opacity-50 cursor-pointer"
                     title="Segarkan daftar aset"
                   >
                     <RefreshCw size={12} className={isRefreshingAssets ? "animate-spin" : ""} />
@@ -4411,8 +4455,8 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
                       onClick={() => setAssetTypeFilter(filter.id)}
                       className={`px-2.5 py-1 rounded-lg border text-[11px] flex items-center gap-1.5 transition-all cursor-pointer ${
                         active
-                          ? "border-[#D4AF37] text-[#D4AF37] bg-[#D4AF37]/10"
-                          : "border-[#2B303C] text-text-muted hover:border-[#D4AF37] hover:text-text-primary"
+                          ? "border-accent text-accent bg-accent/10"
+                          : "border-border text-text-muted hover:border-accent hover:text-text-primary"
                       }`}
                       title={`Tampilkan aset ${filter.label.toLowerCase()}`}
                     >
@@ -4425,12 +4469,12 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
               </div>
 
               {canonicalAssets.length === 0 ? (
-                <div className="h-64 rounded-2xl border-2 border-dashed border-[#2B303C] bg-[#101217] flex flex-col items-center justify-center gap-2 text-text-muted">
+                <div className="h-64 rounded-2xl border-2 border-dashed border-border bg-surface flex flex-col items-center justify-center gap-2 text-text-muted">
                   <Film size={32} className="opacity-40" />
                   <p className="text-sm">Belum ada aset media terdaftar</p>
                 </div>
               ) : filteredAssets.length === 0 ? (
-                <div className="h-64 rounded-2xl border-2 border-dashed border-[#2B303C] bg-[#101217] flex flex-col items-center justify-center gap-2 text-text-muted">
+                <div className="h-64 rounded-2xl border-2 border-dashed border-border bg-surface flex flex-col items-center justify-center gap-2 text-text-muted">
                   {assetTypeFilter === "video" ? <Film size={32} className="opacity-40" /> : assetTypeFilter === "image" ? <ImageIcon size={32} className="opacity-40" /> : <Music size={32} className="opacity-40" />}
                   <p className="text-sm">Tidak ada aset {assetTypeFilter} terdaftar</p>
                 </div>
@@ -4439,7 +4483,7 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
                   {filteredAssets.map((asset) => (
                     <div
                       key={asset.id}
-                      className="rounded-2xl border border-[#262B37] bg-[#101217] p-5 flex flex-col justify-between gap-4 transition-all hover:border-[#D4AF37]/50"
+                      className="rounded-2xl border border-border bg-surface p-5 flex flex-col justify-between gap-4 transition-all hover:border-accent/50"
                     >
                       <div className="space-y-2">
                                               <div className="flex items-center justify-between gap-2">
@@ -4448,7 +4492,7 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
                             type="checkbox"
                             checked={selectedAssetIds.has(asset.id)}
                             onChange={() => toggleAssetSelection(asset.id)}
-                            className="shrink-0 accent-[#D4AF37] cursor-pointer"
+                            className="shrink-0 accent-accent cursor-pointer"
                           />
                         )}
                         <span className="font-bold text-sm text-text-primary truncate" title={asset.filename}>
@@ -4475,9 +4519,9 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
                           )}
                         </div>
                       </div>
-                      <div className="pt-3 border-t border-[#232733] flex items-center justify-between">
+                      <div className="pt-3 border-t border-border flex items-center justify-between">
                         <span className="text-[10px] text-text-muted flex items-center gap-1.5">
-                          <span className="px-1.5 py-0.5 rounded bg-[#202530] border border-[#2B303C] text-text-secondary font-semibold uppercase">
+                          <span className="px-1.5 py-0.5 rounded bg-border border border-border text-text-secondary font-semibold uppercase">
                             {asset.type === "image" ? "Gambar" : asset.type === "audio" ? "Audio" : asset.type === "subtitle" ? "Subtitle" : "Video"}
                           </span>
                           <span>{asset.provider || "google_flow"}</span>
@@ -4489,7 +4533,7 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
                                 (window as any).api.showItemInFolder(asset.filePath);
                               }
                             }}
-                            className="px-3 py-1.5 rounded-lg bg-surface hover:bg-[#202530] text-xs text-text-muted hover:text-text-primary transition-all cursor-pointer"
+                            className="px-3 py-1.5 rounded-lg bg-surface hover:bg-border text-xs text-text-muted hover:text-text-primary transition-all cursor-pointer"
                           >
                             Buka Berkas
                           </button>
@@ -4513,7 +4557,7 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
         {/* BULK DELETE CONFIRMATION MODAL */}
         {showBulkFlowDeleteConfirm && (
           <div className="fixed inset-0 bg-black/80 backdrop-blur-sm z-50 flex items-center justify-center p-4 animate-fadeIn">
-            <div className="w-full max-w-md rounded-2xl bg-[#14161C] border border-[#2B303C] shadow-2xl p-6 text-text-primary space-y-4">
+            <div className="w-full max-w-md rounded-2xl bg-bg-2 border border-border shadow-2xl p-6 text-text-primary space-y-4">
               <div className="flex items-center gap-3 text-danger">
                 <div className="w-10 h-10 rounded-xl bg-danger/10 border border-danger/30 flex items-center justify-center">
                   <AlertTriangle size={20} />
@@ -4524,7 +4568,7 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
                 </div>
               </div>
 
-              <div className="p-3 rounded-xl bg-[#0D0F12] border border-[#2B303C] text-xs max-h-32 overflow-y-auto space-y-1">
+              <div className="p-3 rounded-xl bg-bg border border-border text-xs max-h-32 overflow-y-auto space-y-1">
                 {projects
                   .filter((p) => selectedFlowIds.has(p.id))
                   .map((p) => (
@@ -4539,7 +4583,7 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
                   type="checkbox"
                   checked={purgeCacheFiles}
                   onChange={(e) => setPurgeCacheFiles(e.target.checked)}
-                  className="mt-0.5 rounded border-[#2B303C] text-[#D4AF37] focus:ring-0"
+                  className="mt-0.5 rounded border-border text-accent focus:ring-0"
                 />
                 <span>Hapus juga file rekaman clip video dan audio cache dari disk</span>
               </label>
@@ -4565,7 +4609,7 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
         {/* DELETE CONFIRMATION MODAL */}
         {deleteConfirmProj && (
           <div className="fixed inset-0 bg-black/80 backdrop-blur-sm z-50 flex items-center justify-center p-4 animate-fadeIn">
-            <div className="w-full max-w-md rounded-2xl bg-[#14161C] border border-[#2B303C] shadow-2xl p-6 text-text-primary space-y-4">
+            <div className="w-full max-w-md rounded-2xl bg-bg-2 border border-border shadow-2xl p-6 text-text-primary space-y-4">
               <div className="flex items-center gap-3 text-danger">
                 <div className="w-10 h-10 rounded-xl bg-danger/10 border border-danger/30 flex items-center justify-center">
                   <AlertTriangle size={20} />
@@ -4576,7 +4620,7 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
                 </div>
               </div>
 
-              <div className="p-3 rounded-xl bg-[#0D0F12] border border-[#2B303C] text-xs">
+              <div className="p-3 rounded-xl bg-bg border border-border text-xs">
                 <span className="text-text-muted">Judul: </span>
                 <span className="font-semibold text-text-primary">{deleteConfirmProj.title}</span>
               </div>
@@ -4587,7 +4631,7 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
                   type="checkbox"
                   checked={purgeCacheFiles}
                   onChange={(e) => setPurgeCacheFiles(e.target.checked)}
-                  className="mt-0.5 rounded border-[#2B303C] text-[#D4AF37] focus:ring-0"
+                  className="mt-0.5 rounded border-border text-accent focus:ring-0"
                 />
                 <span>Hapus juga file rekaman clip video dan audio cache dari disk</span>
               </label>
@@ -4620,19 +4664,19 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
   // RENDER: ACTIVE FLOW CANVAS (REACT FLOW NODE GRAPH)
   // ---------------------------------------------------------------------------
   return (
-    <div className="flex-1 flex flex-col min-h-0 bg-[#0D0F12] text-text-primary relative overflow-hidden">
+    <div className="flex-1 flex flex-col min-h-0 bg-bg text-text-primary relative overflow-hidden">
       {/* CANVAS SUB-HEADER */}
-      <div className="min-h-14 px-3 sm:px-6 py-2 border-b border-[#232733] bg-[#14161C] flex flex-wrap items-center justify-between gap-x-3 gap-y-2 shrink-0 z-10">
+      <div className="min-h-14 px-3 sm:px-6 py-2 border-b border-border bg-bg-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-2 shrink-0 z-10">
         <div className="flex flex-wrap items-center gap-2 min-w-0 flex-1">
           <button
             onClick={() => onSelectProject(null)}
-            className="h-8 px-2.5 rounded-lg bg-surface border border-border hover:border-[#D4AF37] text-text-secondary hover:text-[#D4AF37] flex items-center gap-1.5 text-xs font-medium transition-all shrink-0"
+            className="h-8 px-2.5 rounded-lg bg-surface border border-border hover:border-accent text-text-secondary hover:text-accent flex items-center gap-1.5 text-xs font-medium transition-all shrink-0"
             title="Kembali ke Daftar Flow"
           >
             <ArrowLeft size={14} /> Hub
           </button>
 
-          <div className="h-4 w-[1px] bg-[#2B303B]"></div>
+          <div className="h-4 w-[1px] bg-border"></div>
 
           <input
             type="text"
@@ -4644,19 +4688,19 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
                 updatedAt: Date.now(),
               })
             }
-            className="font-bold text-sm bg-transparent border-b border-transparent hover:border-[#3A404F] focus:border-[#D4AF37] px-1 py-0.5 text-text-primary focus:outline-none min-w-[140px] max-w-[240px] w-[22vw] sm:w-auto sm:min-w-[200px] flex-1 sm:flex-none"
+            className="font-bold text-sm bg-transparent border-b border-transparent hover:border-border focus:border-accent px-1 py-0.5 text-text-primary focus:outline-none min-w-[140px] max-w-[240px] w-[22vw] sm:w-auto sm:min-w-[200px] flex-1 sm:flex-none"
             placeholder="Judul Project..."
           />
 
           {/* Aspect Ratio Selector */}
-          <div className="flex items-center bg-[#0D0F12] border border-[#2B303B] rounded-lg p-0.5 text-[11px] shrink-0">
+          <div className="flex items-center bg-bg border border-border rounded-lg p-0.5 text-[11px] shrink-0">
             {(["16:9", "9:16", "2.39:1", "1:1"] as AspectRatio[]).map((ar) => (
               <button
                 key={ar}
                 onClick={() => onSaveProject({ ...activeProject, aspectRatio: ar })}
                 className={`px-2 py-0.5 rounded font-mono font-bold transition-colors ${
                   activeProject.aspectRatio === ar
-                    ? "bg-[#D4AF37] text-sidebar"
+                    ? "bg-accent text-accent-ink"
                     : "text-text-muted hover:text-text-primary"
                 }`}
               >
@@ -4665,12 +4709,29 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
             ))}
           </div>
 
+          {/* Omni Flash revision: every shot of this project renders with it. */}
+          <div className="flex items-center gap-1 bg-bg border border-border rounded-lg px-1.5 py-0.5 text-[11px] shrink-0">
+            <Sliders size={11} className="text-accent shrink-0" />
+            <select
+              value={resolveOmniFlashModel(activeProject.videoModel).id}
+              onChange={(event) => onSaveProject(withVideoModel(activeProject, event.target.value))}
+              title="Versi Omni Flash untuk semua shot project ini. Durasi shot menyesuaikan menu model (1.1: 4/6/8/10 dtk; 1.2: 3–15 dtk)."
+              className="bg-transparent text-text-secondary font-medium focus:outline-none cursor-pointer max-w-[150px]"
+            >
+              {OMNI_FLASH_MODELS.map((model) => (
+                <option key={model.id} value={model.id} className="bg-bg-2">
+                  {model.label}
+                </option>
+              ))}
+            </select>
+          </div>
+
           {/* Project-wide visual style: every shot prompt inherits it. */}
           <div className="relative min-w-0 shrink">
             <button
               type="button"
               onClick={() => setStylePickerOpen((open) => !open)}
-              className="flex items-center gap-1.5 bg-[#0D0F12] border border-[#2B303B] rounded-lg px-2 py-1 text-[11px] hover:border-[#D4AF37]/60 transition-colors max-w-full"
+              className="flex items-center gap-1.5 bg-bg border border-border rounded-lg px-2 py-1 text-[11px] hover:border-accent/60 transition-colors max-w-full"
               title="Gaya visual ini ditambahkan ke prompt setiap shot agar hasil konsisten"
             >
               {(() => {
@@ -4680,11 +4741,11 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
                     <img
                       src={activePreset.thumbnail}
                       alt=""
-                      className="w-3.5 h-3.5 rounded object-cover shrink-0 border border-[#D4AF37]/50 shadow-xs"
+                      className="w-3.5 h-3.5 rounded object-cover shrink-0 border border-accent/50 shadow-xs"
                     />
                   );
                 }
-                return <Palette size={12} className="text-[#D4AF37] shrink-0" />;
+                return <Palette size={12} className="text-accent shrink-0" />;
               })()}
               <span className="text-text-secondary font-medium truncate max-w-[100px] sm:max-w-[150px]">
                 {VISUAL_STYLE_PRESETS.find((p) => p.value === (activeProject.visualStyle || ""))?.label || "Gaya visual..."}
@@ -4693,14 +4754,14 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
             {stylePickerOpen && (
               <>
                 <div className="fixed inset-0 z-40" onClick={() => { setStylePickerOpen(false); setStyleSearch(""); }} />
-                <div className="absolute top-full left-0 mt-2 z-50 w-[360px] rounded-xl border border-[#2B303B] bg-[#14161C] shadow-2xl overflow-hidden">
-                <div className="p-2 border-b border-[#2B303B]">
+                <div className="absolute top-full left-0 mt-2 z-50 w-[360px] rounded-xl border border-border bg-bg-2 shadow-2xl overflow-hidden">
+                <div className="p-2 border-b border-border">
                   <input
                     type="text"
                     value={styleSearch}
                     onChange={(e) => setStyleSearch(e.target.value)}
                     placeholder="Cari gaya visual..."
-                    className="w-full px-2 py-1.5 rounded-lg bg-[#0D0F12] border border-[#2B303B] text-[11px] text-text-secondary focus:border-[#D4AF37] focus:outline-none"
+                    className="w-full px-2 py-1.5 rounded-lg bg-bg border border-border text-[11px] text-text-secondary focus:border-accent focus:outline-none"
                   />
                 </div>
                 <div className="max-h-[320px] overflow-y-auto p-2 space-y-1">
@@ -4720,11 +4781,11 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
                       }}
                       className={`w-full flex items-center gap-2.5 p-2 rounded-lg border transition-colors text-left ${
                         (activeProject.visualStyle || "") === preset.value
-                          ? "border-[#D4AF37]/60 bg-[#D4AF37]/10"
-                          : "border-transparent hover:bg-[#202530]"
+                          ? "border-accent/60 bg-accent/10"
+                          : "border-transparent hover:bg-border"
                       }`}
                     >
-                      <div className="w-10 h-10 rounded-lg overflow-hidden shrink-0 shadow-md border border-[#2B303B]/80 bg-[#0D0F12] relative group">
+                      <div className="w-10 h-10 rounded-lg overflow-hidden shrink-0 shadow-md border border-border/80 bg-bg relative group">
                         {preset.thumbnail ? (
                           <img
                             src={preset.thumbnail}
@@ -4750,8 +4811,8 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
           </div>
 
           {/* Project-wide TTS voice: mirrors the Soundtrack node voice selector. */}
-          <div className="flex items-center gap-1.5 bg-[#0D0F12] border border-[#2B303B] rounded-lg px-2 py-1 text-[11px] min-w-0 max-w-[220px] shrink" title="Pilih suara TTS berdasarkan bahasa; tersedia Edge-TTS, Google Translate, Cartesia, dan ElevenLabs">
-            <Mic size={12} className="text-[#D4AF37] shrink-0" />
+          <div className="flex items-center gap-1.5 bg-bg border border-border rounded-lg px-2 py-1 text-[11px] min-w-0 max-w-[220px] shrink" title="Pilih suara TTS berdasarkan bahasa; tersedia Edge-TTS, Google Translate, Cartesia, dan ElevenLabs">
+            <Mic size={12} className="text-accent shrink-0" />
             <select
               value={activeProject.voiceover?.voiceName || "id-ID-ArdiNeural"}
               onChange={(e) =>
@@ -4779,7 +4840,7 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
             <button
               type="button"
               onClick={onOpenTtsSettings}
-              className="flex items-center gap-1.5 bg-[#0D0F12] border border-[#38BDF8]/40 rounded-lg px-2 py-1 text-[11px] text-[#38BDF8] hover:bg-[#38BDF8]/10 transition-colors shrink-0"
+              className="flex items-center gap-1.5 bg-bg border border-accent/40 rounded-lg px-2 py-1 text-[11px] text-accent hover:bg-accent/10 transition-colors shrink-0"
               title="Buka halaman setelan TTS (ElevenLabs / Cartesia / Edge-TTS)"
             >
               <Mic size={12} className="shrink-0" />
@@ -4791,13 +4852,13 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
             </button>
           )}
 
-          <div className="h-4 w-[1px] bg-[#2B303B] hidden sm:block"></div>
+          <div className="h-4 w-[1px] bg-border hidden sm:block"></div>
 
           {/* Real-time Total Duration Badge */}
-          <div className="flex items-center gap-2 bg-[#0D0F12] border border-[#2B303B] px-3 py-1 rounded-xl text-xs font-mono shrink-0 whitespace-nowrap">
-            <Clock size={13} className="text-[#D4AF37]" />
+          <div className="flex items-center gap-2 bg-bg border border-border px-3 py-1 rounded-xl text-xs font-mono shrink-0 whitespace-nowrap">
+            <Clock size={13} className="text-accent" />
             <span className="text-text-muted hidden sm:inline">Total:</span>
-            <span className="font-bold text-[#D4AF37]">{formatDurationDisplay(totalDurationSeconds)}</span>
+            <span className="font-bold text-accent">{formatDurationDisplay(totalDurationSeconds)}</span>
             <span className="text-text-muted text-[10px] hidden xl:inline">
               ({activeProject.shots.length} Shot • {totalNarrationWords} kata)
             </span>
@@ -4812,7 +4873,7 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
               setScriptInput(activeProject.scriptPayload || "");
               setShowAutoPaceModal(true);
             }}
-            className="h-8 px-3 rounded-lg bg-[#D4AF37]/15 border border-[#D4AF37]/40 text-[#D4AF37] hover:bg-[#D4AF37] hover:text-sidebar text-xs font-bold flex items-center gap-1.5 shadow-sm transition-all"
+            className="h-8 px-3 rounded-lg bg-accent/15 border border-accent/40 text-accent hover:bg-accent hover:text-accent-ink text-xs font-bold flex items-center gap-1.5 shadow-sm transition-all"
             title="Pecah naskah cerita jadi shot otomatis berdasarkan tempo bicara"
           >
             <Sparkles size={13} />
@@ -4822,7 +4883,7 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
 
           <button
             onClick={() => focusCanvasNode(flowBrowserNodeId(), "Google Flow")}
-            className="h-8 px-3 rounded-lg bg-surface border border-[#D4AF37]/50 text-[#D4AF37] hover:bg-[#D4AF37]/15 text-xs font-semibold flex items-center gap-1.5 transition-all"
+            className="h-8 px-3 rounded-lg bg-surface border border-accent/50 text-accent hover:bg-accent/15 text-xs font-semibold flex items-center gap-1.5 transition-all"
             title="Fokuskan node Google Flow di canvas"
           >
             <Film size={13} />
@@ -4852,12 +4913,12 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
                 ? "bg-[#261C08]/95 border-amber-500/60 text-amber-200"
                 : canvasNotification.type === "success"
                 ? "bg-[#0B2516]/95 border-emerald-500/60 text-emerald-200"
-                : "bg-[#14161C]/95 border-[#D4AF37]/60 text-text-primary"
+                : "bg-bg-2/95 border-accent/60 text-text-primary"
             }`}
           >
             <div className="flex items-start gap-2.5 min-w-0">
               <AlertTriangle size={16} className={`shrink-0 mt-0.5 ${
-                canvasNotification.type === "error" ? "text-rose-400" : canvasNotification.type === "warning" ? "text-amber-400" : "text-[#D4AF37]"
+                canvasNotification.type === "error" ? "text-rose-400" : canvasNotification.type === "warning" ? "text-amber-400" : "text-accent"
               }`} />
               <div className="min-w-0">
                 <p className="font-bold text-xs">{canvasNotification.title}</p>
@@ -4875,8 +4936,8 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
         )}
 
         {(Object.keys(runNodeStatuses).length > 0 || executionHistory.length > 0) && (
-          <div className="absolute top-4 right-4 z-30 w-64 rounded-xl bg-[#14161C]/95 backdrop-blur-md border border-[#2B303B] shadow-2xl p-3 text-[11px] space-y-2">
-            <div className="flex items-center justify-between border-b border-[#2B303B] pb-1.5">
+          <div className="absolute top-4 right-4 z-30 w-64 rounded-xl bg-bg-2/95 backdrop-blur-md border border-border shadow-2xl p-3 text-[11px] space-y-2">
+            <div className="flex items-center justify-between border-b border-border pb-1.5">
               <span className="font-bold text-text-primary">Execution Graph</span>
               <span className="font-mono text-[10px] text-text-muted">
                 {Object.values(runNodeStatuses).filter((s) => s === "completed").length}/
@@ -4887,13 +4948,13 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
               {activeProject.shots.map((shot) => {
                 const status = runNodeStatuses[`shot-${shot.id}`] || "queued";
                 return (
-                  <div key={shot.id} className="flex items-center justify-between gap-2 rounded bg-[#0D0F12] border border-[#232733] px-2 py-1">
+                  <div key={shot.id} className="flex items-center justify-between gap-2 rounded bg-bg border border-border px-2 py-1">
                     <span className="truncate text-text-secondary">Shot #{shot.shotNumber}</span>
                     <span className={`font-mono text-[9px] uppercase ${
                       status === "completed" ? "text-success"
                       : status === "failed" || status === "error" || status === "download_failed" || status === "generation_failed" ? "text-danger"
                       : status === "blocked" ? "text-danger"
-                      : status === "running" || status === "downloading" ? "text-[#D4AF37] animate-pulse"
+                      : status === "running" || status === "downloading" ? "text-accent animate-pulse"
                       : "text-text-muted"
                     }`}>
                       {status}
@@ -4911,23 +4972,23 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
                 const status = runNodeStatuses[item.id];
                 if (!status) return null;
                 return (
-                  <div key={item.id} className="flex items-center justify-between gap-2 rounded bg-[#0D0F12] border border-[#232733] px-2 py-1">
+                  <div key={item.id} className="flex items-center justify-between gap-2 rounded bg-bg border border-border px-2 py-1">
                     <span className="truncate text-text-secondary">{item.label}</span>
                     <span className={`font-mono text-[9px] uppercase ${
                       status === "completed" ? "text-success"
                       : status === "failed" || status === "error" || status === "download_failed" || status === "generation_failed" ? "text-danger"
                       : status === "blocked" ? "text-danger"
-                      : status === "running" ? "text-[#D4AF37] animate-pulse"
+                      : status === "running" ? "text-accent animate-pulse"
                       : "text-text-muted"
                     }`}>{status}</span>
                   </div>
                 );
               })}
               {executionHistory.length > 0 && (
-                <div className="border-t border-[#2B303B] pt-1.5 mt-1 space-y-1">
+                <div className="border-t border-border pt-1.5 mt-1 space-y-1">
                   <div className="text-[9px] uppercase tracking-wider text-text-muted">Riwayat Eksekusi</div>
                   {executionHistory.slice(0, 3).map((run) => (
-                    <div key={run.executionId} className="flex items-center justify-between gap-2 rounded bg-[#0D0F12] border border-[#232733] px-2 py-1">
+                    <div key={run.executionId} className="flex items-center justify-between gap-2 rounded bg-bg border border-border px-2 py-1">
                       <span className="truncate text-text-secondary font-mono text-[9px]" title={run.executionId}>
                         {new Date(run.createdAt).toLocaleTimeString()}
                       </span>
@@ -4944,7 +5005,7 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
                               setAutoPilotProgress((prev) => ({ ...prev, completed: false, error: err?.message || String(err) }));
                             }
                           }}
-                          className="text-[9px] font-bold text-[#D4AF37] hover:text-amber-300"
+                          className="text-[9px] font-bold text-accent hover:text-amber-300"
                         >
                           RETRY
                         </button>
@@ -4960,18 +5021,18 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
         )}
 
         {/* Node palette: adds real canvas cards, not cosmetic chips. */}
-        <div className="absolute left-4 top-24 z-20 flex flex-col items-center gap-1 p-1.5 rounded-2xl bg-[#14161C]/95 backdrop-blur-md border border-[#2B303B] shadow-2xl">
+        <div className="absolute left-4 top-24 z-20 flex flex-col items-center gap-1 p-1.5 rounded-2xl bg-bg-2/95 backdrop-blur-md border border-border shadow-2xl">
           <span className="text-[8px] uppercase tracking-wider text-text-muted pb-0.5">Node</span>
           <div className="relative group">
             <button
               type="button"
               onClick={handleAddCharacter}
               aria-label="Tambah Karakter"
-              className="w-9 h-9 rounded-xl flex items-center justify-center text-text-secondary hover:text-[#D4AF37] hover:bg-[#1E232E] transition-colors"
+              className="w-9 h-9 rounded-xl flex items-center justify-center text-text-secondary hover:text-accent hover:bg-surface transition-colors"
             >
               <User size={16} />
             </button>
-            <span className="pointer-events-none absolute left-full top-1/2 -translate-y-1/2 ml-2 z-30 whitespace-nowrap rounded-lg bg-[#0D0F12]/98 border border-[#2B303B] px-2.5 py-1 text-[10px] font-medium text-text-primary shadow-xl opacity-0 group-hover:opacity-100 transition-opacity duration-150">
+            <span className="pointer-events-none absolute left-full top-1/2 -translate-y-1/2 ml-2 z-30 whitespace-nowrap rounded-lg bg-bg/98 border border-border px-2.5 py-1 text-[10px] font-medium text-text-primary shadow-xl opacity-0 group-hover:opacity-100 transition-opacity duration-150">
               Tambah Karakter
             </span>
           </div>
@@ -4980,11 +5041,11 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
               type="button"
               onClick={() => addCanvasExtraNode("text")}
               aria-label="Tambah node Teks / Arahan"
-              className="w-9 h-9 rounded-xl flex items-center justify-center text-text-secondary hover:text-[#38BDF8] hover:bg-[#1E232E] transition-colors"
+              className="w-9 h-9 rounded-xl flex items-center justify-center text-text-secondary hover:text-accent hover:bg-surface transition-colors"
             >
               <Type size={16} />
             </button>
-            <span className="pointer-events-none absolute left-full top-1/2 -translate-y-1/2 ml-2 z-30 whitespace-nowrap rounded-lg bg-[#0D0F12]/98 border border-[#2B303B] px-2.5 py-1 text-[10px] font-medium text-text-primary shadow-xl opacity-0 group-hover:opacity-100 transition-opacity duration-150">
+            <span className="pointer-events-none absolute left-full top-1/2 -translate-y-1/2 ml-2 z-30 whitespace-nowrap rounded-lg bg-bg/98 border border-border px-2.5 py-1 text-[10px] font-medium text-text-primary shadow-xl opacity-0 group-hover:opacity-100 transition-opacity duration-150">
               Teks / Arahan
             </span>
           </div>
@@ -4993,11 +5054,11 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
               type="button"
               onClick={() => addCanvasExtraNode("image")}
               aria-label="Tambah node Gambar Referensi"
-              className="w-9 h-9 rounded-xl flex items-center justify-center text-text-secondary hover:text-[#38BDF8] hover:bg-[#1E232E] transition-colors"
+              className="w-9 h-9 rounded-xl flex items-center justify-center text-text-secondary hover:text-accent hover:bg-surface transition-colors"
             >
               <ImageIcon size={16} />
             </button>
-            <span className="pointer-events-none absolute left-full top-1/2 -translate-y-1/2 ml-2 z-30 whitespace-nowrap rounded-lg bg-[#0D0F12]/98 border border-[#2B303B] px-2.5 py-1 text-[10px] font-medium text-text-primary shadow-xl opacity-0 group-hover:opacity-100 transition-opacity duration-150">
+            <span className="pointer-events-none absolute left-full top-1/2 -translate-y-1/2 ml-2 z-30 whitespace-nowrap rounded-lg bg-bg/98 border border-border px-2.5 py-1 text-[10px] font-medium text-text-primary shadow-xl opacity-0 group-hover:opacity-100 transition-opacity duration-150">
               Gambar Referensi / Moodboard
             </span>
           </div>
@@ -5006,11 +5067,11 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
               type="button"
               onClick={() => addCanvasExtraNode("property")}
               aria-label="Tambah node Properti / Objek"
-              className="w-9 h-9 rounded-xl flex items-center justify-center text-text-secondary hover:text-[#F59E0B] hover:bg-[#1E232E] transition-colors"
+              className="w-9 h-9 rounded-xl flex items-center justify-center text-text-secondary hover:text-warning hover:bg-surface transition-colors"
             >
               <Package size={16} />
             </button>
-            <span className="pointer-events-none absolute left-full top-1/2 -translate-y-1/2 ml-2 z-30 whitespace-nowrap rounded-lg bg-[#0D0F12]/98 border border-[#2B303B] px-2.5 py-1 text-[10px] font-medium text-text-primary shadow-xl opacity-0 group-hover:opacity-100 transition-opacity duration-150">
+            <span className="pointer-events-none absolute left-full top-1/2 -translate-y-1/2 ml-2 z-30 whitespace-nowrap rounded-lg bg-bg/98 border border-border px-2.5 py-1 text-[10px] font-medium text-text-primary shadow-xl opacity-0 group-hover:opacity-100 transition-opacity duration-150">
               Properti / Objek
             </span>
           </div>
@@ -5019,11 +5080,11 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
               type="button"
               onClick={() => addCanvasExtraNode("video")}
               aria-label="Tambah node Footage Video"
-              className="w-9 h-9 rounded-xl flex items-center justify-center text-text-secondary hover:text-[#38BDF8] hover:bg-[#1E232E] transition-colors"
+              className="w-9 h-9 rounded-xl flex items-center justify-center text-text-secondary hover:text-accent hover:bg-surface transition-colors"
             >
               <Film size={16} />
             </button>
-            <span className="pointer-events-none absolute left-full top-1/2 -translate-y-1/2 ml-2 z-30 whitespace-nowrap rounded-lg bg-[#0D0F12]/98 border border-[#2B303B] px-2.5 py-1 text-[10px] font-medium text-text-primary shadow-xl opacity-0 group-hover:opacity-100 transition-opacity duration-150">
+            <span className="pointer-events-none absolute left-full top-1/2 -translate-y-1/2 ml-2 z-30 whitespace-nowrap rounded-lg bg-bg/98 border border-border px-2.5 py-1 text-[10px] font-medium text-text-primary shadow-xl opacity-0 group-hover:opacity-100 transition-opacity duration-150">
               Footage Video
             </span>
           </div>
@@ -5032,11 +5093,11 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
               type="button"
               onClick={handleAddShot}
               aria-label="Tambah Shot baru"
-              className="w-9 h-9 rounded-xl flex items-center justify-center text-text-secondary hover:text-[#D4AF37] hover:bg-[#1E232E] transition-colors"
+              className="w-9 h-9 rounded-xl flex items-center justify-center text-text-secondary hover:text-accent hover:bg-surface transition-colors"
             >
               <Plus size={16} />
             </button>
-            <span className="pointer-events-none absolute left-full top-1/2 -translate-y-1/2 ml-2 z-30 whitespace-nowrap rounded-lg bg-[#0D0F12]/98 border border-[#2B303B] px-2.5 py-1 text-[10px] font-medium text-text-primary shadow-xl opacity-0 group-hover:opacity-100 transition-opacity duration-150">
+            <span className="pointer-events-none absolute left-full top-1/2 -translate-y-1/2 ml-2 z-30 whitespace-nowrap rounded-lg bg-bg/98 border border-border px-2.5 py-1 text-[10px] font-medium text-text-primary shadow-xl opacity-0 group-hover:opacity-100 transition-opacity duration-150">
               Shot Baru
             </span>
           </div>
@@ -5059,19 +5120,19 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
           maxZoom={4}
           fitView
           fitViewOptions={{ padding: 0.12, minZoom: 0.4, maxZoom: 2 }}
-          className="bg-[#0A0C0F]"
+          className="bg-bg"
         >
           <Background color="#1E232E" gap={24} size={1.5} />
-          <Controls className="!bg-[#14161C] !border !border-[#2B303B] !rounded-xl overflow-hidden [&>button]:!bg-[#14161C] [&>button]:!border-b [&>button]:!border-[#2B303B] [&>button]:!text-text-secondary hover:[&>button]:!text-[#D4AF37]" />
+          <Controls className="!bg-bg-2 !border !border-border !rounded-xl overflow-hidden [&>button]:!bg-bg-2 [&>button]:!border-b [&>button]:!border-border [&>button]:!text-text-secondary hover:[&>button]:!text-accent" />
         </ReactFlow>
 
         {/* FLOATING BOTTOM ACTION BAR — wraps into stacked rows on narrow windows
             so no label is clipped and the Flow account stays readable. */}
         <div className="absolute bottom-4 left-0 right-0 z-20 flex justify-center px-3 pointer-events-none">
-          <div className="pointer-events-auto flex flex-wrap items-stretch justify-center gap-2 p-2 w-full max-w-[820px] rounded-2xl bg-[#14161C]/95 backdrop-blur-md border border-[#2B303B] shadow-[0_10px_35px_rgba(0,0,0,0.7)]">
+          <div className="pointer-events-auto flex flex-wrap items-stretch justify-center gap-2 p-2 w-full max-w-[820px] rounded-2xl bg-bg-2/95 backdrop-blur-md border border-border shadow-[0_10px_35px_rgba(0,0,0,0.7)]">
             {/* Session status + owning Flow account, in one labelled block */}
             <div
-              className="flex items-center gap-2 min-w-0 flex-1 basis-[228px] max-w-[340px] pl-2.5 pr-1.5 py-1.5 rounded-xl bg-[#0D0F12] border border-[#2B303B]"
+              className="flex items-center gap-2 min-w-0 flex-1 basis-[228px] max-w-[340px] pl-2.5 pr-1.5 py-1.5 rounded-xl bg-bg border border-border"
               title={
                 flowSessionReady
                   ? "Google Flow terhubung & siap generasi. Klik untuk periksa ulang status."
@@ -5119,13 +5180,13 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
                   </button>
                 </div>
                 <div className="flex items-center gap-1 min-w-0">
-                  <User size={11} className="text-[#D4AF37] shrink-0" />
+                  <User size={11} className="text-accent shrink-0" />
                   <select
                     value={selectedAccountId || ""}
                     onChange={(e) => onSelectAccount?.(e.target.value)}
                     disabled={!availableAccounts.length}
                     title={`Akun Google Flow yang dipakai Canvas & Auto-Pilot: ${flowAccountLabel}`}
-                    className="bg-transparent min-w-0 flex-1 truncate text-[11.5px] font-semibold text-text-primary outline-none focus:text-[#D4AF37] disabled:cursor-not-allowed disabled:text-text-muted [&>option]:bg-[#14161C] [&>option]:text-text-primary"
+                    className="bg-transparent min-w-0 flex-1 truncate text-[11.5px] font-semibold text-text-primary outline-none focus:text-accent disabled:cursor-not-allowed disabled:text-text-muted [&>option]:bg-bg-2 [&>option]:text-text-primary"
                   >
                     {availableAccounts.length > 0 ? (
                       availableAccounts.map((acc) => (
@@ -5141,7 +5202,7 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
                     <button
                       type="button"
                       onClick={() => onOpenAccountTab(selectedAccountId)}
-                      className="h-5 w-5 rounded-md text-text-muted hover:text-[#D4AF37] hover:bg-white/5 flex items-center justify-center shrink-0 transition-colors"
+                      className="h-5 w-5 rounded-md text-text-muted hover:text-accent hover:bg-white/5 flex items-center justify-center shrink-0 transition-colors"
                       title="Buka Tab Google Flow langsung di browser app"
                     >
                       <Monitor size={11} />
@@ -5157,8 +5218,8 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
                 onClick={() => setShowAssetDrawer(!showAssetDrawer)}
                 className={`h-9 px-3 rounded-xl border text-[11.5px] font-semibold whitespace-nowrap flex items-center gap-1.5 transition-all ${
                   showAssetDrawer
-                    ? "bg-[#D4AF37]/20 border-[#D4AF37] text-[#D4AF37]"
-                    : "bg-surface border-border text-text-muted hover:text-text-primary hover:border-[#3A4150]"
+                    ? "bg-accent/20 border-accent text-accent"
+                    : "bg-surface border-border text-text-muted hover:text-text-primary hover:border-border"
                 }`}
                 title="Buka panel kelola aset & pulihkan video"
               >
@@ -5196,7 +5257,7 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
 
               <button
                 onClick={() => onOpenEditor(activeProject)}
-                className="h-9 px-3.5 rounded-xl bg-surface border border-[#D4AF37]/50 text-[#D4AF37] hover:bg-[#D4AF37] hover:text-sidebar font-bold text-[11.5px] whitespace-nowrap shadow-md transition-all flex items-center gap-1.5"
+                className="h-9 px-3.5 rounded-xl bg-surface border border-accent/50 text-accent hover:bg-accent hover:text-accent-ink font-bold text-[11.5px] whitespace-nowrap shadow-md transition-all flex items-center gap-1.5"
               >
                 <span>Buka di Video Editor</span>
                 <ArrowRight size={13} />
@@ -5213,12 +5274,12 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
         (autoPilotProgress.progressPercent ?? 0) > 0) &&
         !progressPanelDismissed && (
         <aside
-          className="w-[340px] shrink-0 h-full overflow-y-auto border-l border-[#2B303B] bg-[#0F1116] text-text-primary animate-in slide-in-from-right-4 duration-200"
+          className="w-[340px] shrink-0 h-full overflow-y-auto border-l border-border bg-[#0F1116] text-text-primary animate-in slide-in-from-right-4 duration-200"
           aria-label="Auto-Pilot progress"
         >
           <div className="p-4 space-y-4">
             <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2 text-[#D4AF37] font-bold text-base">
+              <div className="flex items-center gap-2 text-accent font-bold text-base">
                 <Zap size={18} className="fill-current" />
                 <span>
                   {autoPilotProgress.error
@@ -5258,7 +5319,7 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
             </div>
 
             {/* Progress Bar */}
-            <div className="w-full h-2 rounded-full bg-[#0D0F12] border border-[#2B303B] overflow-hidden">
+            <div className="w-full h-2 rounded-full bg-bg border border-border overflow-hidden">
               <div
                 className="h-full bg-gradient-to-r from-amber-500 to-yellow-400 transition-all duration-500 rounded-full"
                 style={{
@@ -5275,10 +5336,10 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
             </div>
 
             {executionLogs.length > 0 && (
-              <div className="max-h-28 overflow-y-auto rounded-xl bg-[#0A0C0F] border border-[#232733] p-2.5 space-y-1">
+              <div className="max-h-28 overflow-y-auto rounded-xl bg-bg border border-border p-2.5 space-y-1">
                 {executionLogs.map((entry) => (
                   <div key={entry.id} className="text-[10px] text-text-muted leading-relaxed flex gap-2">
-                    <span className="font-mono text-[9px] text-[#D4AF37] shrink-0">
+                    <span className="font-mono text-[9px] text-accent shrink-0">
                       {new Date(entry.at).toLocaleTimeString()}
                     </span>
                     <span className="truncate" title={entry.message}>{entry.message}</span>
@@ -5288,11 +5349,11 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
             )}
 
             {/* Current Action Banner */}
-            <div className="p-3.5 rounded-xl bg-[#0D0F12] border border-[#2B303B] flex items-center gap-3">
+            <div className="p-3.5 rounded-xl bg-bg border border-border flex items-center gap-3">
               {autoPilotProgress.error ? (
                 <AlertTriangle size={20} className="text-danger shrink-0" />
               ) : !autoPilotProgress.completed ? (
-                <div className="w-5 h-5 border-2 border-[#D4AF37] border-t-transparent rounded-full animate-spin shrink-0"></div>
+                <div className="w-5 h-5 border-2 border-accent border-t-transparent rounded-full animate-spin shrink-0"></div>
               ) : (
                 <CheckCircle2 size={20} className="text-success shrink-0" />
               )}
@@ -5324,7 +5385,7 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
                     }}
                     disabled={!autoPilotProgress.finalVideoUrl}
                     title="Buka folder tempat master video dirender"
-                    className="px-4 py-2.5 rounded-xl bg-surface border border-border text-xs font-semibold text-text-primary hover:border-[#D4AF37] hover:text-[#D4AF37] flex items-center gap-1.5 disabled:opacity-40"
+                    className="px-4 py-2.5 rounded-xl bg-surface border border-border text-xs font-semibold text-text-primary hover:border-accent hover:text-accent flex items-center gap-1.5 disabled:opacity-40"
                   >
                     <FolderOpen size={14} /> Buka Folder Hasil Render
                   </button>
@@ -5340,7 +5401,7 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
                       }
                       if (latest) onOpenEditor(latest);
                     }}
-                    className="px-4 py-2.5 rounded-xl bg-surface border border-border text-xs font-semibold text-text-primary hover:border-[#D4AF37] hover:text-[#D4AF37] flex items-center gap-1.5"
+                    className="px-4 py-2.5 rounded-xl bg-surface border border-border text-xs font-semibold text-text-primary hover:border-accent hover:text-accent flex items-center gap-1.5"
                   >
                     <Film size={14} /> Buka di Video Editor untuk Edit Detail
                   </button>
@@ -5349,7 +5410,7 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
                       setIsAutoPiloting(false);
                       setProgressPanelDismissed(true);
                     }}
-                    className="px-4 py-2.5 rounded-xl gold-btn-gradient text-sidebar text-xs font-bold shadow-gold-glow hover:brightness-110"
+                    className="px-4 py-2.5 rounded-xl gold-btn-gradient text-accent-ink text-xs font-bold shadow-gold-glow hover:brightness-110"
                   >
                     Selesai & Simpan
                   </button>
@@ -5385,7 +5446,7 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
                       }
                       await startAutoPilot();
                     }}
-                    className="px-4 py-2 rounded-xl bg-[#D4AF37] text-sidebar text-xs font-bold"
+                    className="px-4 py-2 rounded-xl bg-accent text-accent-ink text-xs font-bold"
                   >
                     Coba Lagi
                   </button>
@@ -5399,12 +5460,12 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
 
       {/* SLIDE-OVER ASSET MANAGER DRAWER */}
       {showAssetDrawer && (
-        <div className="absolute right-4 top-16 bottom-20 w-96 bg-[#14161C]/95 backdrop-blur-md border border-[#2B303B] rounded-2xl shadow-2xl z-40 p-4 flex flex-col justify-between animate-fadeIn">
-          <div className="flex items-center justify-between border-b border-[#2B303B] pb-2.5">
+        <div className="absolute right-4 top-16 bottom-20 w-96 bg-bg-2/95 backdrop-blur-md border border-border rounded-2xl shadow-2xl z-40 p-4 flex flex-col justify-between animate-fadeIn">
+          <div className="flex items-center justify-between border-b border-border pb-2.5">
             <div className="flex items-center gap-2">
-              <Film size={14} className="text-[#D4AF37]" />
+              <Film size={14} className="text-accent" />
               <span className="font-bold text-xs text-text-primary">Asset Manager</span>
-              <span className="text-[10px] px-1.5 py-0.5 rounded bg-[#202530] text-text-muted">{canonicalAssets.length} Berkas</span>
+              <span className="text-[10px] px-1.5 py-0.5 rounded bg-border text-text-muted">{canonicalAssets.length} Berkas</span>
             </div>
             <button
               onClick={() => setShowAssetDrawer(false)}
@@ -5421,7 +5482,7 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
               </div>
             ) : (
               canonicalAssets.map((asset) => (
-                <div key={asset.id} className="p-2.5 rounded-xl bg-[#0D0F12] border border-[#232733] text-[11px] space-y-1.5">
+                <div key={asset.id} className="p-2.5 rounded-xl bg-bg border border-border text-[11px] space-y-1.5">
                   <div className="flex items-center justify-between">
                     <span className="font-semibold text-text-primary truncate max-w-[180px]" title={asset.filename}>
                       {asset.filename}
@@ -5450,7 +5511,7 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
                           }
                         }}
                         defaultValue=""
-                        className="flex-1 bg-[#151821] border border-[#2A2E3D] rounded px-2 py-1 text-[10px] text-text-primary cursor-pointer"
+                        className="flex-1 bg-[#151821] border border-border rounded px-2 py-1 text-[10px] text-text-primary cursor-pointer"
                       >
                         <option value="" disabled>Tautkan ke Shot...</option>
                         {activeProject.shots.map((s) => (
@@ -5465,7 +5526,7 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
                             (window as any).api.showItemInFolder(asset.filePath);
                           }
                         }}
-                        className="px-2 py-1 rounded bg-surface hover:bg-[#202530] text-text-muted hover:text-text-primary text-[10px] cursor-pointer"
+                        className="px-2 py-1 rounded bg-surface hover:bg-border text-text-muted hover:text-text-primary text-[10px] cursor-pointer"
                         title="Buka lokasi berkas"
                       >
                         Buka
@@ -5484,12 +5545,12 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
             )}
           </div>
 
-          <div className="pt-2 border-t border-[#2B303B] flex items-center justify-between text-[11px] text-text-muted">
+          <div className="pt-2 border-t border-border flex items-center justify-between text-[11px] text-text-muted">
             <span>Canonical Storage</span>
             <button
               onClick={() => loadAssets(true)}
               disabled={isRefreshingAssets}
-              className="flex items-center gap-1.5 text-[#D4AF37] hover:underline disabled:opacity-50 cursor-pointer"
+              className="flex items-center gap-1.5 text-accent hover:underline disabled:opacity-50 cursor-pointer"
               title="Segarkan daftar aset"
             >
               <RefreshCw size={12} className={isRefreshingAssets ? "animate-spin" : ""} />
@@ -5502,10 +5563,10 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
       {/* AUTO-PACE SCRIPT MODAL */}
       {showAutoPaceModal && (
         <div className="fixed inset-0 bg-black/85 backdrop-blur-md z-50 flex items-center justify-center p-4 animate-fadeIn">
-          <div className="w-full max-w-xl rounded-2xl bg-[#14161C] border border-[#2B303C] shadow-2xl p-6 text-text-primary space-y-5">
-            <div className="flex items-center justify-between border-b border-[#232733] pb-3">
-              <div className="flex items-center gap-2.5 text-[#D4AF37]">
-                <div className="w-8 h-8 rounded-lg bg-[#D4AF37]/10 border border-[#D4AF37]/30 flex items-center justify-center">
+          <div className="w-full max-w-xl rounded-2xl bg-bg-2 border border-border shadow-2xl p-6 text-text-primary space-y-5">
+            <div className="flex items-center justify-between border-b border-border pb-3">
+              <div className="flex items-center gap-2.5 text-accent">
+                <div className="w-8 h-8 rounded-lg bg-accent/10 border border-accent/30 flex items-center justify-center">
                   <Sparkles size={18} />
                 </div>
                 <div>
@@ -5555,8 +5616,8 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
                     onClick={() => setAutoPaceMode(m.id as AutoPaceMode)}
                     className={`p-2.5 rounded-xl border text-left transition-all ${
                       autoPaceMode === m.id
-                        ? "bg-[#D4AF37]/15 border-[#D4AF37] text-text-primary shadow-sm"
-                        : "bg-[#0D0F12] border-[#2B303B] text-text-muted hover:border-[#3A404F]"
+                        ? "bg-accent/15 border-accent text-text-primary shadow-sm"
+                        : "bg-bg border-border text-text-muted hover:border-border"
                     }`}
                   >
                     <div className="font-bold text-xs text-text-primary">{m.title}</div>
@@ -5567,8 +5628,8 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
 
               {/* Dynamic Sub-Controls Based on Selected Mode */}
               {autoPaceMode === "ai_dynamic" && (
-                <div className="p-2.5 rounded-xl bg-[#D4AF37]/10 border border-[#D4AF37]/30 text-xs text-text-secondary flex items-center gap-2">
-                  <Sparkles size={14} className="text-[#D4AF37] shrink-0" />
+                <div className="p-2.5 rounded-xl bg-accent/10 border border-accent/30 text-xs text-text-secondary flex items-center gap-2">
+                  <Sparkles size={14} className="text-accent shrink-0" />
                   <span>
                     <strong>Mode Otomatis Cerdas:</strong> Durasi tiap adegan bervariasi secara alami (3s–15s) sesuai panjang kalimat dan jeda nafas tanda baca.
                   </span>
@@ -5576,7 +5637,7 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
               )}
 
               {autoPaceMode === "target_total" && (
-                <div className="p-3 rounded-xl bg-[#0D0F12] border border-[#2B303B] flex flex-wrap items-center justify-between gap-3 text-xs">
+                <div className="p-3 rounded-xl bg-bg border border-border flex flex-wrap items-center justify-between gap-3 text-xs">
                   <span className="text-text-muted">Target Durasi Total Video:</span>
                   <div className="flex items-center gap-2">
                     {[30, 45, 60, 90].map((sec) => (
@@ -5586,14 +5647,14 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
                         onClick={() => setTargetTotalSeconds(sec)}
                         className={`px-2.5 py-1 rounded-lg text-xs font-mono font-bold transition-all ${
                           targetTotalSeconds === sec
-                            ? "bg-[#D4AF37] text-sidebar"
-                            : "bg-[#14161C] border border-[#2B303B] text-text-secondary hover:text-text-primary"
+                            ? "bg-accent text-accent-ink"
+                            : "bg-bg-2 border border-border text-text-secondary hover:text-text-primary"
                         }`}
                       >
                         {sec}s
                       </button>
                     ))}
-                    <div className="flex items-center gap-1 bg-[#14161C] border border-[#2B303B] px-2 py-0.5 rounded-lg">
+                    <div className="flex items-center gap-1 bg-bg-2 border border-border px-2 py-0.5 rounded-lg">
                       <input
                         type="number"
                         min={15}
@@ -5609,7 +5670,7 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
               )}
 
               {autoPaceMode === "custom_shot" && (
-                <div className="p-3 rounded-xl bg-[#0D0F12] border border-[#2B303B] flex items-center justify-between gap-4 text-xs">
+                <div className="p-3 rounded-xl bg-bg border border-border flex items-center justify-between gap-4 text-xs">
                   <span className="text-text-muted">Durasi Tiap Shot (Seragam):</span>
                   <div className="flex items-center gap-3 flex-1 max-w-xs">
                     <input
@@ -5619,9 +5680,9 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
                       step={1}
                       value={customShotSeconds}
                       onChange={(e) => setCustomShotSeconds(Number(e.target.value))}
-                      className="flex-1 accent-[#D4AF37] cursor-pointer"
+                      className="flex-1 accent-accent cursor-pointer"
                     />
-                    <span className="font-mono font-bold text-[#D4AF37] bg-[#14161C] border border-[#2B303B] px-2.5 py-1 rounded-lg min-w-[42px] text-center">
+                    <span className="font-mono font-bold text-accent bg-bg-2 border border-border px-2.5 py-1 rounded-lg min-w-[42px] text-center">
                       {customShotSeconds}s
                     </span>
                   </div>
@@ -5629,7 +5690,7 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
               )}
 
               {autoPaceMode === "natural_sentence" && (
-                <div className="p-2.5 rounded-xl bg-[#0D0F12] border border-[#2B303B] text-xs text-text-muted flex items-center gap-2">
+                <div className="p-2.5 rounded-xl bg-bg border border-border text-xs text-text-muted flex items-center gap-2">
                   <span>✍️ <strong>Jeda Alami:</strong> Setiap tanda baca titik (.), tanda tanya (?), atau tanda seru (!) langsung menjadi batas 1 adegan shot.</span>
                 </div>
               )}
@@ -5637,12 +5698,12 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
 
             {/* Character Association (Optional) */}
             {activeProject.characters.length > 0 && (
-              <div className="flex items-center justify-between text-xs bg-[#0D0F12] border border-[#2B303B] p-2.5 rounded-xl">
+              <div className="flex items-center justify-between text-xs bg-bg border border-border p-2.5 rounded-xl">
                 <span className="text-text-muted">Kaitkan Karakter Utama ke Visual Prompt:</span>
                 <select
                   value={selectedCharForPacing}
                   onChange={(e) => setSelectedCharForPacing(e.target.value)}
-                  className="bg-[#14161C] border border-[#2B303B] text-text-primary rounded-lg px-2 py-1 text-xs focus:outline-none"
+                  className="bg-bg-2 border border-border text-text-primary rounded-lg px-2 py-1 text-xs focus:outline-none"
                 >
                   <option value="">Tanpa Karakter Spesifik</option>
                   {activeProject.characters.map((c) => (
@@ -5667,7 +5728,7 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
                 value={scriptInput}
                 onChange={(e) => setScriptInput(e.target.value)}
                 placeholder="Tempelkan naskah cerita lengkap di sini... Contoh: Di kedalaman samudra yang gelap, terdapat makhluk bercahaya misterius. Tekanan air di sini mampu meremukkan kapal selam baja. Namun peneliti baru saja menemukan sinyal aneh yang belum pernah terdengar sebelumnya..."
-                className="w-full px-3 py-2.5 rounded-xl bg-[#0D0F12] border border-[#2B303B] text-xs text-text-secondary focus:border-[#D4AF37] focus:outline-none resize-none leading-relaxed font-sans"
+                className="w-full px-3 py-2.5 rounded-xl bg-bg border border-border text-xs text-text-secondary focus:border-accent focus:outline-none resize-none leading-relaxed font-sans"
               />
             </div>
 
@@ -5676,22 +5737,22 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
               <div className="space-y-2">
                 <div className="flex items-center justify-between text-xs px-1">
                   <span className="font-semibold text-text-primary flex items-center gap-1.5">
-                    <CheckCircle2 size={13} className="text-[#D4AF37]" />
+                    <CheckCircle2 size={13} className="text-accent" />
                     Pratinjau Hasil Pembagian ({previewShots.length} Shot):
                   </span>
-                  <span className="font-mono text-[#D4AF37] font-bold">
+                  <span className="font-mono text-accent font-bold">
                     Total: {formatDurationDisplay(previewShots.reduce((a, s) => a + s.durationSeconds, 0))}
                   </span>
                 </div>
 
-                <div className="max-h-40 overflow-y-auto space-y-1.5 pr-1 border border-[#2B303B] rounded-xl p-2 bg-[#0D0F12]">
+                <div className="max-h-40 overflow-y-auto space-y-1.5 pr-1 border border-border rounded-xl p-2 bg-bg">
                   {previewShots.map((shot, idx) => (
                     <div
                       key={idx}
-                      className="flex items-center justify-between gap-3 p-2 rounded-lg bg-[#14161C] border border-[#232733] text-xs"
+                      className="flex items-center justify-between gap-3 p-2 rounded-lg bg-bg-2 border border-border text-xs"
                     >
                       <div className="flex items-center gap-2 min-w-0 flex-1">
-                        <span className="font-mono font-bold text-[10px] px-1.5 py-0.5 rounded bg-[#D4AF37]/15 text-[#D4AF37] border border-[#D4AF37]/30 shrink-0">
+                        <span className="font-mono font-bold text-[10px] px-1.5 py-0.5 rounded bg-accent/15 text-accent border border-accent/30 shrink-0">
                           Shot {shot.shotNumber} ({shot.shotType})
                         </span>
                         <span className="text-text-secondary truncate text-[11px]">
@@ -5700,11 +5761,11 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
                       </div>
 
                       {/* Stepper to fine tune specific preview shot */}
-                      <div className="flex items-center bg-[#0D0F12] border border-[#2B303B] rounded-lg px-1 py-0.5 text-[11px] gap-1 shrink-0">
+                      <div className="flex items-center bg-bg border border-border rounded-lg px-1 py-0.5 text-[11px] gap-1 shrink-0">
                         <button
                           type="button"
                           onClick={() => handleUpdatePreviewShotDuration(idx, -1)}
-                          className="w-4 h-4 rounded hover:bg-[#1E232E] text-text-muted hover:text-text-primary flex items-center justify-center font-bold text-xs"
+                          className="w-4 h-4 rounded hover:bg-surface text-text-muted hover:text-text-primary flex items-center justify-center font-bold text-xs"
                           title="Kurangi 1 detik"
                         >
                           -
@@ -5715,7 +5776,7 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
                         <button
                           type="button"
                           onClick={() => handleUpdatePreviewShotDuration(idx, 1)}
-                          className="w-4 h-4 rounded hover:bg-[#1E232E] text-text-muted hover:text-text-primary flex items-center justify-center font-bold text-xs"
+                          className="w-4 h-4 rounded hover:bg-surface text-text-muted hover:text-text-primary flex items-center justify-center font-bold text-xs"
                           title="Tambah 1 detik"
                         >
                           +
@@ -5733,7 +5794,7 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
                 type="checkbox"
                 checked={autoPaceAppend}
                 onChange={(e) => setAutoPaceAppend(e.target.checked)}
-                className="mt-0.5 rounded border-[#2B303B] text-[#D4AF37] focus:ring-0"
+                className="mt-0.5 rounded border-border text-accent focus:ring-0"
               />
               <span>
                 Tambahkan ke shot yang sudah ada. Jika tidak dicentang, shot lama akan diganti.
@@ -5751,7 +5812,7 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
                 type="button"
                 disabled={previewShots.length === 0}
                 onClick={handleApplyAutoPacedShots}
-                className="px-5 py-2.5 rounded-xl gold-btn-gradient text-sidebar font-bold text-xs shadow-gold-glow flex items-center gap-1.5 hover:brightness-110 disabled:opacity-50 transition-all"
+                className="px-5 py-2.5 rounded-xl gold-btn-gradient text-accent-ink font-bold text-xs shadow-gold-glow flex items-center gap-1.5 hover:brightness-110 disabled:opacity-50 transition-all"
               >
                 <Sparkles size={14} />
                 <span>Terapkan {previewShots.length > 0 ? `(${previewShots.length} Shot)` : ""} ke Canvas</span>

@@ -11,6 +11,7 @@ import { musicAutomationController } from "../flowAutomation/musicAutomationCont
 import { normalizeFlowAspectRatio } from "../flowAutomation/flowConfig.js";
 import { buildMultitrackTimeline, reconcileTimeline } from "../studioTimelineBuilder.js";
 import { studioRenderMaster } from "../studioService.js";
+import { buildRenderContract } from "../../../src/studio/renderContract.js";
 import { applyValidatedShotReplacement, markTimelineRevision } from "./projectMutations.js";
 import { synthesizeVoiceover } from "../ttsService.js";
 import type { WorkflowNode, WorkflowExecutionContext } from "./workflowTypes.js";
@@ -607,6 +608,7 @@ export class WorkflowExecutors {
           timelineRevision,
           executionId: hooks.executionId,
           renderedAt: Date.now(),
+          contract: buildRenderContract(current, { at: Date.now() }),
           history: [
             ...history,
             {

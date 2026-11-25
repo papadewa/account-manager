@@ -749,6 +749,25 @@ export class SqliteJobStore {
     `).run(evtId, jobId, eventType, payloadStr, now);
   }
 
+  /**
+   * Removes old terminal jobs and their checkpoints/events. Active work is never
+   * touched: only completed, cancelled, failed and needs-user-action rows older
+   * than the cut-off are deleted. Returns counts for the UI receipt.
+   */
+  public pruneTerminalJobs(olderThanMs: number): { deleted: number; keptActive: number; cutoff: number } {
+    const db = this.getDb();
+    const cutoff = Date.now() - Math.max(0, olderThanMs);
+    const terminal: JobStatus[] = ["COMPLETED", "CANCELLED", "FAILED", "NEEDS_USER_ACTION"];
+    const placeholders = terminal.map(() => "?").join(",");
+    const activeCount = (db.prepare(
+      `SELECT COUNT(*) AS count FROM jobs WHERE status NOT IN (${placeholders})`
+    ).get(...terminal) as { count: number }).count;
+    const result = db.prepare(
+      `DELETE FROM jobs WHERE status IN (${placeholders}) AND updatedAt < ?`
+    ).run(...terminal, cutoff);
+    return { deleted: result.changes, keptActive: activeCount, cutoff };
+  }
+
   public getEvents(jobId: string): JobEventEntity[] {
     const db = this.getDb();
     return db.prepare("SELECT * FROM job_events WHERE jobId = ? ORDER BY createdAt ASC, rowid ASC").all(jobId) as JobEventEntity[];

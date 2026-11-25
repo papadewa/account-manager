@@ -218,7 +218,7 @@ export const ManageExtensionsModal: React.FC<ManageExtensionsModalProps> = ({
               className={`h-8 px-3 rounded-lg font-semibold text-xs flex items-center gap-1.5 transition-colors shadow-sm ${
                 !isPro
                   ? "bg-surface-2 text-text-muted hover:text-text-primary border border-border"
-                  : "bg-accent hover:bg-accent-hover text-sidebar"
+                  : "bg-accent hover:bg-accent-hover text-accent-ink"
               }`}
             >
               <Plus size={14} />
@@ -559,7 +559,7 @@ export const ManageExtensionsModal: React.FC<ManageExtensionsModalProps> = ({
               <button
                 onClick={handleConfirmInstall}
                 disabled={!globalConfirmed || loading}
-                className="h-8 px-4 rounded-lg bg-accent hover:bg-accent-hover text-sidebar font-semibold text-xs disabled:opacity-50 transition-colors shadow-sm"
+                className="h-8 px-4 rounded-lg bg-accent hover:bg-accent-hover text-accent-ink font-semibold text-xs disabled:opacity-50 transition-colors shadow-sm"
               >
                 {loading ? "Installing..." : "Install Extension"}
               </button>

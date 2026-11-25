@@ -80,6 +80,13 @@ import {
   normalizeCharacterName,
 } from "../../../../shared/directorCharacters.js";
 import { narrationWordBudget } from "../../../../shared/narration.js";
+import {
+  OMNI_FLASH_MODELS,
+  rebalanceOmniFlashDurations,
+  resolveOmniFlashModel,
+  snapOmniFlashDuration,
+  type OmniFlashModelId,
+} from "../../../../shared/omniFlash.js";
 import { dedupePropRecords, propsForScene } from "../../../../shared/directorProps.js";
 
 const SHOT_TYPES: DirectorShotType[] = ["Wide", "Close-up", "Medium", "Drone", "POV", "Over-the-shoulder"];
@@ -160,6 +167,13 @@ function StageShell({
     </section>
   );
 }
+
+/**
+ * Director storyboards are written, prompted and handed off in portrait. The
+ * handoff (directorBridge) writes 9:16 onto the studio project, so every shot
+ * this tab produces is vertical regardless of the project's stored ratio.
+ */
+const DIRECTOR_OUTPUT_ASPECT = "9:16";
 
 export const DirectorView: React.FC<DirectorViewProps> = ({
   project,
@@ -507,6 +521,34 @@ export const DirectorView: React.FC<DirectorViewProps> = ({
   );
 
   const patchData = (patch: Partial<DirectorData>) => commit({ ...data, ...patch });
+
+  /**
+   * Switching the Omni revision rewrites storyboard durations to that model's
+   * menu (1.1 only renders 4/6/8/10s) and stores the choice on the project so
+   * the Flow Canvas and the automation submit the same model.
+   */
+  const changeVideoModel = (videoModel: OmniFlashModelId) => {
+    const nextData: DirectorData = {
+      ...data,
+      videoModel,
+      episodes: data.episodes.map((item) => {
+        const snapped = rebalanceOmniFlashDurations(
+          videoModel,
+          item.scenes.map((scene) => scene.durationSeconds),
+          item.scenes.reduce((sum, scene) => sum + (scene.durationSeconds || 0), 0)
+        );
+        return {
+          ...item,
+          scenes: item.scenes.map((scene, index) => ({
+            ...scene,
+            durationSeconds: snapped[index] ?? scene.durationSeconds,
+          })),
+        };
+      }),
+    };
+    setData(nextData);
+    onUpdateProject({ ...project, videoModel, directorData: nextData, updatedAt: Date.now() });
+  };
 
   const patchEpisode = (patch: Partial<DirectorEpisode>) => {
     commit({
@@ -1172,6 +1214,7 @@ FORMAT JSON YANG DIHARAPKAN:
         tone: data.tone,
         visualStyle: data.visualStyle,
         narrationStyle: data.narrationStyle,
+        videoModel: resolveOmniFlashModel(data.videoModel || project.videoModel).id,
         episodeCount: Math.max(1, data.episodes.length),
         targetEpisodeSeconds: data.targetEpisodeSeconds,
         skills: data.skills,
@@ -1264,6 +1307,7 @@ FORMAT JSON YANG DIHARAPKAN:
         tone: current.tone,
         visualStyle: current.visualStyle,
         narrationStyle: current.narrationStyle,
+        videoModel: resolveOmniFlashModel(current.videoModel || project.videoModel).id,
         episodeCount: Math.max(1, current.episodes.length),
         targetEpisodeSeconds: current.targetEpisodeSeconds,
         skills: current.skills,
@@ -1373,7 +1417,7 @@ FORMAT JSON YANG DIHARAPKAN:
   return (
     <div
       id="director-root"
-      className="flex-1 min-h-0 flex flex-col bg-[#141519] text-[#F1F1F1] overflow-hidden"
+      className="flex-1 min-h-0 flex flex-col bg-bg-2 text-text-primary overflow-hidden"
     >
       {/* =========================================================================
           AREA A: GLOBAL SUB-BAR (Director Context & Quick Controls)
@@ -1381,13 +1425,16 @@ FORMAT JSON YANG DIHARAPKAN:
       <div className="v4-topbar">
         {/* Left: Project selector & quick save */}
         <div className="v4-topbar__id">
-          <Film size={15} className="text-[#D9AA37] shrink-0" />
+          <Film size={15} className="text-accent shrink-0" />
           <div className="flex items-center gap-1.5 min-w-0">
             <span className="v4-topbar__title font-semibold text-sm">
               {project.title || "Projek Video"}
             </span>
-            <span className="text-[10px] px-1.5 py-0.5 rounded bg-[#292D32] border border-[#2D3139] text-[#A0A0A0] font-mono">
-              {project.aspectRatio}
+            <span
+              className="text-[10px] px-1.5 py-0.5 rounded bg-surface-2 border border-border text-text-secondary font-mono"
+              title="Format output Director (vertikal). Handoff ke Flow Canvas menyetel projek ke 9:16."
+            >
+              {DIRECTOR_OUTPUT_ASPECT}
             </span>
           </div>
 
@@ -1406,21 +1453,21 @@ FORMAT JSON YANG DIHARAPKAN:
             onClick={() => setAiAssistantOpen((prev) => !prev)}
             className={`h-7 px-3 rounded-lg border text-xs font-semibold flex items-center gap-1.5 transition-all cursor-pointer ${
               aiAssistantOpen
-                ? "bg-[#D9AA37] text-[#141519] border-[#D9AA37] shadow-[0_0_12px_rgba(217,170,55,0.35)]"
-                : "bg-[#202127] border-[#2D3139] text-[#A0A0A0] hover:text-[#D9AA37] hover:border-[#D9AA37]"
+                ? "bg-accent text-accent-ink border-accent shadow-[0_0_12px_rgba(217,170,55,0.35)]"
+                : "bg-surface border-border text-text-secondary hover:text-accent hover:border-accent"
             }`}
             title="Buka Contextual AI Assistant & Konfigurasi LLM"
           >
-            <Sparkles size={13} className={aiAssistantOpen ? "text-[#141519]" : "text-[#D9AA37]"} />
+            <Sparkles size={13} className={aiAssistantOpen ? "text-accent-ink" : "text-accent"} />
             <span>AI Assistant</span>
             <span
               className={`w-1.5 h-1.5 rounded-full ${
-                sessionReady ? "bg-[#4ADE80]" : "bg-[#F59E0B]"
+                sessionReady ? "bg-success" : "bg-warning"
               }`}
             />
           </button>
 
-          <div className="w-[1px] h-4 bg-[#2D3139] mx-1" />
+          <div className="w-[1px] h-4 bg-border mx-1" />
 
           {/* Toggle Left Sidebar */}
           <button
@@ -1460,18 +1507,18 @@ FORMAT JSON YANG DIHARAPKAN:
             {/* 1. Project Management Section */}
             <div className="v4-reel__block">
               <div className="flex items-center justify-between mb-2">
-                <span className="flex items-center gap-1.5 font-semibold text-xs text-[#F1F1F1]">
-                  <FolderOpen size={13} className="text-[#D9AA37]" />
+                <span className="flex items-center gap-1.5 font-semibold text-xs text-text-primary">
+                  <FolderOpen size={13} className="text-accent" />
                   <span>Projek Video</span>
                 </span>
                 {onCreateProject && (
                   <button
                     type="button"
                     onClick={onCreateProject}
-                    className="h-6 px-2 rounded-md bg-[#292D32] border border-[#2D3139] text-[11px] text-[#A0A0A0] hover:text-[#D9AA37] hover:border-[#D9AA37] flex items-center gap-1 transition-all"
+                    className="h-6 px-2 rounded-md bg-surface-2 border border-border text-[11px] text-text-secondary hover:text-accent hover:border-accent flex items-center gap-1 transition-all"
                     title="Buat projek video baru"
                   >
-                    <Plus size={11} className="text-[#D9AA37]" />
+                    <Plus size={11} className="text-accent" />
                     <span>Baru</span>
                   </button>
                 )}
@@ -1521,15 +1568,15 @@ FORMAT JSON YANG DIHARAPKAN:
                   }}
                   title={savedJustNow ? "Tersimpan" : "Simpan nama projek"}
                 >
-                  {savedJustNow ? <Check size={13} className="text-[#4ADE80]" /> : <Save size={13} />}
+                  {savedJustNow ? <Check size={13} className="text-success" /> : <Save size={13} />}
                 </button>
               </div>
             </div>
 
             {/* 2. Episode & Shot List Hierarchy */}
             <div className="v4-reel__top">
-              <span className="flex items-center gap-1.5 text-xs text-[#F1F1F1]">
-                <Film size={12} className="text-[#D9AA37]" />
+              <span className="flex items-center gap-1.5 text-xs text-text-primary">
+                <Film size={12} className="text-accent" />
                 <span>Episode &amp; Shot</span>
               </span>
               <span className="v4-reel__count">{data.episodes.length} ep</span>
@@ -1561,7 +1608,7 @@ FORMAT JSON YANG DIHARAPKAN:
                         <button
                           type="button"
                           onClick={() => toggleEpisodeExpand(item.id)}
-                          className="w-5 h-5 rounded hover:bg-[#202127] text-[#A0A0A0] hover:text-[#F1F1F1] flex items-center justify-center transition-colors"
+                          className="w-5 h-5 rounded hover:bg-surface text-text-secondary hover:text-text-primary flex items-center justify-center transition-colors"
                           title={isExpanded ? "Tutup shot list" : "Buka shot list"}
                         >
                           {isExpanded ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
@@ -1582,7 +1629,7 @@ FORMAT JSON YANG DIHARAPKAN:
 
                     {/* Expandable Shots List */}
                     {isExpanded && item.scenes.length > 0 && (
-                      <div className="flex flex-col gap-0.5 pb-1 border-t border-[#2D3139]/40 bg-[#141519]/40">
+                      <div className="flex flex-col gap-0.5 pb-1 border-t border-border/40 bg-bg-2/40">
                         {item.scenes.map((sc, idx) => {
                           const isEpisodeActive = data.activeEpisodeId === item.id;
                           const isShotActive = isEpisodeActive && (
@@ -1603,7 +1650,7 @@ FORMAT JSON YANG DIHARAPKAN:
                                 #{String(idx + 1).padStart(2, "0")}
                               </span>
                               <span className="truncate flex-1 font-medium">{sc.shotType}</span>
-                              <span className="font-mono text-[10px] text-[#A0A0A0]">{sc.durationSeconds}s</span>
+                              <span className="font-mono text-[10px] text-text-secondary">{sc.durationSeconds}s</span>
                             </div>
                           );
                         })}
@@ -1618,15 +1665,15 @@ FORMAT JSON YANG DIHARAPKAN:
                 className="v4-btn-ghost w-full mt-1.5 flex items-center justify-center gap-1.5 text-xs"
                 title="Tambah episode baru"
               >
-                <Plus size={11} className="text-[#D9AA37]" />
+                <Plus size={11} className="text-accent" />
                 <span>Tambah Episode</span>
               </button>
             </div>
 
             {/* 3. Character Bible Section */}
-            <div className="v4-reel__top border-t border-[#2D3139]/50 mt-1 pt-3">
-              <span className="flex items-center gap-1.5 text-xs text-[#F1F1F1]">
-                <Users size={12} className="text-[#D9AA37]" />
+            <div className="v4-reel__top border-t border-border/50 mt-1 pt-3">
+              <span className="flex items-center gap-1.5 text-xs text-text-primary">
+                <Users size={12} className="text-accent" />
                 <span>Character Bible</span>
               </span>
               <span className="v4-reel__count">{characterBible.length} tokoh</span>
@@ -1647,7 +1694,7 @@ FORMAT JSON YANG DIHARAPKAN:
                 className="v4-btn-ghost w-full mb-2 flex items-center justify-center gap-1.5 text-xs"
                 title="Tambah profil tokoh baru"
               >
-                <Plus size={11} className="text-[#D9AA37]" />
+                <Plus size={11} className="text-accent" />
                 <span>Tambah Tokoh</span>
               </button>
 
@@ -1660,10 +1707,10 @@ FORMAT JSON YANG DIHARAPKAN:
                           <img
                             src={mediaPreview(char.portraitUrl)}
                             alt={char.name}
-                            className="w-6 h-6 rounded-md object-cover border border-[#D9AA37]/30 shrink-0"
+                            className="w-6 h-6 rounded-md object-cover border border-accent/30 shrink-0"
                           />
                         ) : (
-                          <span className="w-6 h-6 rounded-md bg-[#D9AA37]/15 border border-[#D9AA37]/30 text-[#D9AA37] text-xs font-bold flex items-center justify-center shrink-0">
+                          <span className="w-6 h-6 rounded-md bg-accent/15 border border-accent/30 text-accent text-xs font-bold flex items-center justify-center shrink-0">
                             {char.name?.charAt(0)?.toUpperCase() || "T"}
                           </span>
                         )}
@@ -1676,10 +1723,10 @@ FORMAT JSON YANG DIHARAPKAN:
                         </div>
                       </div>
 
-                      <div className="flex items-center justify-end gap-2 mt-2 pt-1 border-t border-[#2D3139]/40">
+                      <div className="flex items-center justify-end gap-2 mt-2 pt-1 border-t border-border/40">
                         <button
                           onClick={() => addCharacterToScene(char.name)}
-                          className="text-[11px] text-[#A0A0A0] hover:text-[#D9AA37] flex items-center gap-0.5 cursor-pointer"
+                          className="text-[11px] text-text-secondary hover:text-accent flex items-center gap-0.5 cursor-pointer"
                           title="Tag karakter ke shot pertama"
                         >
                           <Plus size={10} /> <span>Tag</span>
@@ -1689,7 +1736,7 @@ FORMAT JSON YANG DIHARAPKAN:
                             setEditingCharacter(char);
                             setCharacterForm({ ...char });
                           }}
-                          className="text-[11px] text-[#A0A0A0] hover:text-[#D9AA37] flex items-center gap-0.5 cursor-pointer"
+                          className="text-[11px] text-text-secondary hover:text-accent flex items-center gap-0.5 cursor-pointer"
                           title="Edit profil lengkap karakter"
                         >
                           <Edit2 size={10} /> <span>Edit</span>
@@ -1698,23 +1745,36 @@ FORMAT JSON YANG DIHARAPKAN:
                     </div>
                   ))
                 ) : (
-                  <p className="text-xs text-[#6E7380] text-center py-2">
+                  <p className="text-xs text-text-muted text-center py-2">
                     Belum ada tokoh tersimpan.
                   </p>
                 )}
               </div>
             </div>
 
-            {/* 4. Specs & Production Assets Overview */}
-            <div className="mt-auto p-3 border-t border-[#2D3139]/60 text-xs text-[#A0A0A0] space-y-1.5 bg-[#141519]/30">
-              <div className="flex items-center justify-between text-[11px]">
-                <span>Format Video</span>
-                <span className="font-semibold text-[#D9AA37]">{project.aspectRatio}</span>
+            {/* 4. Omni Flash revision picker — sticky so it stays reachable
+                while the navigator list scrolls. Only the model lives here; the
+                project's aspect ratio and episode target are not model props. */}
+            <div className="sticky bottom-0 z-10 mt-auto p-3 border-t border-border/60 text-xs text-text-secondary space-y-1 bg-bg-2 shadow-[0_-10px_18px_rgba(0,0,0,0.35)]">
+              <div className="flex items-center justify-between text-[11px] gap-2">
+                <span className="shrink-0">Versi Omni Flash</span>
+                <select
+                  value={resolveOmniFlashModel(data.videoModel || project.videoModel).id}
+                  onChange={(event) => changeVideoModel(event.target.value as OmniFlashModelId)}
+                  title="Versi Omni Flash yang dipakai saat handoff ke Flow Canvas dan saat Auto-Pilot mengirim shot"
+                  className="min-w-0 flex-1 px-1.5 py-1 rounded bg-bg border border-border text-[11px] text-text-primary focus:border-accent focus:outline-none cursor-pointer"
+                >
+                  {OMNI_FLASH_MODELS.map((model) => (
+                    <option key={model.id} value={model.id}>
+                      {model.label} — {model.durationSummary}
+                    </option>
+                  ))}
+                </select>
               </div>
-              <div className="flex items-center justify-between text-[11px]">
-                <span>Target Durasi</span>
-                <span className="font-mono text-[#F1F1F1]">{data.targetEpisodeSeconds}s</span>
-              </div>
+              <p className="text-[9px] leading-snug text-text-muted">
+                Menu durasi shot mengikuti versi ini. Handoff ke Flow Canvas dan Auto-Pilot
+                memakai versi yang sama.
+              </p>
             </div>
           </aside>
         )}
@@ -1727,12 +1787,12 @@ FORMAT JSON YANG DIHARAPKAN:
             <>
               {/* Previous Episode Cliffhanger Notice */}
               {prevEpisode && prevEpisode.handoffState && (
-                <div className="px-4 py-2 bg-[#1a1b21] border-b border-[#2D3139] flex items-center justify-between text-xs text-[#A0A0A0]">
+                <div className="px-4 py-2 bg-bg-2 border-b border-border flex items-center justify-between text-xs text-text-secondary">
                   <span className="flex items-center gap-1.5">
-                    <Link2 size={12} className="text-[#D9AA37]" />
+                    <Link2 size={12} className="text-accent" />
                     <span>Anchor Handoff: <em>"{prevEpisode.handoffState}"</em></span>
                   </span>
-                  <span className="font-mono text-[10px] text-[#D9AA37]">
+                  <span className="font-mono text-[10px] text-accent">
                     EP {prevEpisode.number} → Shot 1
                   </span>
                 </div>
@@ -1744,15 +1804,15 @@ FORMAT JSON YANG DIHARAPKAN:
                   const active = stage === meta.id;
                   const stageIcon =
                     meta.id === "develop" ? (
-                      <Users size={13} className={active ? "text-[#D9AA37]" : "text-[#A0A0A0]"} />
+                      <Users size={13} className={active ? "text-accent" : "text-text-secondary"} />
                     ) : meta.id === "write" ? (
-                      <FileText size={13} className={active ? "text-[#D9AA37]" : "text-[#A0A0A0]"} />
+                      <FileText size={13} className={active ? "text-accent" : "text-text-secondary"} />
                     ) : meta.id === "storyboard" ? (
-                      <Film size={13} className={active ? "text-[#D9AA37]" : "text-[#A0A0A0]"} />
+                      <Film size={13} className={active ? "text-accent" : "text-text-secondary"} />
                     ) : meta.id === "prompts" ? (
-                      <Sparkles size={13} className={active ? "text-[#D9AA37]" : "text-[#A0A0A0]"} />
+                      <Sparkles size={13} className={active ? "text-accent" : "text-text-secondary"} />
                     ) : (
-                      <Zap size={13} className={active ? "text-[#D9AA37]" : "text-[#A0A0A0]"} />
+                      <Zap size={13} className={active ? "text-accent" : "text-text-secondary"} />
                     );
 
                   return (
@@ -1839,14 +1899,14 @@ FORMAT JSON YANG DIHARAPKAN:
 
                   {/* STEP 2: NASKAH (SCREENPLAY) */}
                   {stage === "write" && (
-                    <div className="rounded-xl border border-[#2D3139] bg-[#202127] p-4 space-y-3">
-                      <div className="flex items-center justify-between border-b border-[#2D3139] pb-3">
+                    <div className="rounded-xl border border-border bg-surface p-4 space-y-3">
+                      <div className="flex items-center justify-between border-b border-border pb-3">
                         <div>
-                          <h3 className="text-sm font-semibold text-[#F1F1F1] flex items-center gap-1.5">
-                            <FileText size={15} className="text-[#D9AA37]" />
+                          <h3 className="text-sm font-semibold text-text-primary flex items-center gap-1.5">
+                            <FileText size={15} className="text-accent" />
                             Naskah Adegan Berdialog
                           </h3>
-                          <p className="text-xs text-[#A0A0A0] mt-0.5">
+                          <p className="text-xs text-text-secondary mt-0.5">
                             Naskah adegan berdialog lengkap dengan aksi fisik konkret, subteks dramaturgi, dan petunjuk shot.
                           </p>
                         </div>
@@ -1873,7 +1933,7 @@ FORMAT JSON YANG DIHARAPKAN:
                           <button
                             type="button"
                             onClick={handleDecomposeScreenplayToStoryboard}
-                            className="h-8 px-3.5 rounded-lg bg-gradient-to-r from-[#D9AA37] to-[#ECC359] text-[#141519] text-xs font-semibold flex items-center gap-1.5 cursor-pointer shadow-[0_2px_10px_rgba(217,170,55,0.25)] hover:brightness-110"
+                            className="h-8 px-3.5 rounded-lg bg-gradient-to-r from-accent to-accent-hover text-accent-ink text-xs font-semibold flex items-center gap-1.5 cursor-pointer shadow-[0_2px_10px_rgba(217,170,55,0.25)] hover:brightness-110"
                           >
                             <Wand2 size={13} />
                             <span>Bedah Menjadi Shot Deck</span>
@@ -1886,19 +1946,19 @@ FORMAT JSON YANG DIHARAPKAN:
                           value={episode.screenplay || ""}
                           onChange={(e) => patchEpisode({ screenplay: e.target.value })}
                           placeholder={`[SCENE: Ruang Kerja Mewah - Malam]\n[KARAKTER: Satrio, Maya]\n\n[SHOT 1 | KAMERA: 35mm wide follow | DURASI: 3s]\nAKSI: Satrio melempar dokumen restrukturisasi ke atas meja kaca dengan tatapan dingin tanpa berkedip.\nDIALOG: "Kamu pikir aku tidak tahu siapa yang membocorkan tender ini?"\nSFX: Gebrakan map dokumen menghantam kaca meja yang berdering nyaring.\n\n[SHOT 2 | KAMERA: 85mm extreme close up | DURASI: 2s]\nAKSI: Pupil mata Maya melebar, senyum sinisnya membeku seketika.\nDIALOG: "Buktikan kalau kamu bisa, Mas Satrio."\nSFX: Detak jam dinding melambat, hening tegang.`}
-                          className="w-full h-[520px] rounded-xl bg-[#141519] border border-[#2D3139] p-4 text-[13px] font-mono text-[#F1F1F1] outline-none focus:border-[#D9AA37] leading-relaxed resize-y select-text"
+                          className="w-full h-[520px] rounded-xl bg-bg-2 border border-border p-4 text-[13px] font-mono text-text-primary outline-none focus:border-accent leading-relaxed resize-y select-text"
                         />
                         {!episode.screenplay && (
-                          <div className="absolute inset-0 flex flex-col items-center justify-center p-6 bg-[#141519]/90 backdrop-blur-[2px] rounded-xl border border-dashed border-[#2D3139] pointer-events-none text-center">
-                            <FileText size={36} className="text-[#D9AA37]/50 mb-2" />
-                            <div className="text-sm font-semibold text-[#F1F1F1]">Naskah Adegan Belum Tersedia</div>
-                            <p className="text-xs text-[#A0A0A0] max-w-md mt-1 mb-4 leading-relaxed">
+                          <div className="absolute inset-0 flex flex-col items-center justify-center p-6 bg-bg-2/90 backdrop-blur-[2px] rounded-xl border border-dashed border-border pointer-events-none text-center">
+                            <FileText size={36} className="text-accent/50 mb-2" />
+                            <div className="text-sm font-semibold text-text-primary">Naskah Adegan Belum Tersedia</div>
+                            <p className="text-xs text-text-secondary max-w-md mt-1 mb-4 leading-relaxed">
                               Klik <strong>Susun blueprint</strong> di tahap Develop untuk memproduksi naskah adegan berdialog lengkap secara otomatis oleh AI Director, atau tempel naskah yang Anda miliki.
                             </p>
                             <button
                               type="button"
                               onClick={() => void generateBlueprint()}
-                              className="pointer-events-auto h-8 px-4 rounded-xl bg-gradient-to-r from-[#D9AA37] to-[#ECC359] text-[#141519] text-xs font-semibold flex items-center gap-2 cursor-pointer"
+                              className="pointer-events-auto h-8 px-4 rounded-xl bg-gradient-to-r from-accent to-accent-hover text-accent-ink text-xs font-semibold flex items-center gap-2 cursor-pointer"
                             >
                               <Wand2 size={13} />
                               <span>Tulis naskah otomatis</span>
@@ -1907,12 +1967,12 @@ FORMAT JSON YANG DIHARAPKAN:
                         )}
                       </div>
 
-                      <div className="p-3 rounded-xl bg-[#141519] border border-[#2D3139] flex items-center justify-between text-xs text-[#A0A0A0]">
+                      <div className="p-3 rounded-xl bg-bg-2 border border-border flex items-center justify-between text-xs text-text-secondary">
                         <span><strong>Tips short drama:</strong> Strukturkan naskah dengan blok [SHOT # | KAMERA: ...] agar saat dibedah otomatis terisi lensa dan durasinya.</span>
                         <button
                           type="button"
                           onClick={handleDecomposeScreenplayToStoryboard}
-                          className="text-[#D9AA37] hover:underline font-semibold flex items-center gap-1 cursor-pointer"
+                          className="text-accent hover:underline font-semibold flex items-center gap-1 cursor-pointer"
                         >
                           <span>Konversi Otomatis ke Storyboard →</span>
                         </button>
@@ -1925,8 +1985,8 @@ FORMAT JSON YANG DIHARAPKAN:
                     <div className="space-y-3">
                       <div className="flex items-center justify-between px-1">
                         <div className="flex items-center gap-2">
-                          <Video size={15} className="text-[#D9AA37]" />
-                          <span className="text-xs font-semibold text-[#F1F1F1]">
+                          <Video size={15} className="text-accent" />
+                          <span className="text-xs font-semibold text-text-primary">
                             Shot Deck ({episode.scenes.length})
                           </span>
                         </div>
@@ -1934,7 +1994,7 @@ FORMAT JSON YANG DIHARAPKAN:
                           onClick={addScene}
                           className="v4-btn-ghost text-xs"
                         >
-                          <Plus size={12} className="text-[#D9AA37]" />
+                          <Plus size={12} className="text-accent" />
                           <span>Tambah Shot</span>
                         </button>
                       </div>
@@ -1959,14 +2019,14 @@ FORMAT JSON YANG DIHARAPKAN:
                                 title={`Shot ${index + 1} · ${scene.shotType} · ${scene.durationSeconds}s`}
                                 className={`shrink-0 w-16 rounded-lg border px-2 py-1.5 text-left transition-all cursor-pointer ${
                                   active
-                                    ? "border-[#D9AA37] bg-[#D9AA37]/15 shadow-[0_0_10px_rgba(217,170,55,0.15)]"
-                                    : "border-[#2D3139] bg-[#202127] hover:border-[#6E7380]"
+                                    ? "border-accent bg-accent/15 shadow-[0_0_10px_rgba(217,170,55,0.15)]"
+                                    : "border-border bg-surface hover:border-text-muted"
                                 }`}
                               >
-                                <span className={`block font-mono text-xs font-semibold ${active ? "text-[#D9AA37]" : "text-[#F1F1F1]"}`}>
+                                <span className={`block font-mono text-xs font-semibold ${active ? "text-accent" : "text-text-primary"}`}>
                                   {String(index + 1).padStart(2, "0")}
                                 </span>
-                                <span className="block font-mono text-[10px] text-[#A0A0A0] truncate">
+                                <span className="block font-mono text-[10px] text-text-secondary truncate">
                                   {scene.durationSeconds}s
                                 </span>
                               </button>
@@ -1977,13 +2037,13 @@ FORMAT JSON YANG DIHARAPKAN:
 
                       {/* Empty state if no scenes */}
                       {episode.scenes.length === 0 ? (
-                        <div className="rounded-xl border border-dashed border-[#2D3139] bg-[#202127]/60 p-8 text-center space-y-4">
-                          <div className="w-12 h-12 rounded-xl bg-[#D9AA37]/10 border border-[#D9AA37]/30 flex items-center justify-center mx-auto text-[#D9AA37]">
+                        <div className="rounded-xl border border-dashed border-border bg-surface/60 p-8 text-center space-y-4">
+                          <div className="w-12 h-12 rounded-xl bg-accent/10 border border-accent/30 flex items-center justify-center mx-auto text-accent">
                             <Film size={24} />
                           </div>
                           <div>
-                            <div className="text-sm font-semibold text-[#F1F1F1]">Belum Ada Shot di Episode Ini</div>
-                            <p className="text-xs text-[#A0A0A0] max-w-md mx-auto mt-1 leading-relaxed">
+                            <div className="text-sm font-semibold text-text-primary">Belum Ada Shot di Episode Ini</div>
+                            <p className="text-xs text-text-secondary max-w-md mx-auto mt-1 leading-relaxed">
                               Susun blueprint di tahap Develop atau tambahkan adegan shot pertama secara manual.
                             </p>
                           </div>
@@ -2017,28 +2077,28 @@ FORMAT JSON YANG DIHARAPKAN:
                               onDrop={(e) => handleDrop(e, index)}
                               className={`rounded-xl border p-4 space-y-3 transition-all ${
                                 draggedSceneIndex === index
-                                  ? "opacity-30 border-dashed border-[#D9AA37] bg-[#202127]"
+                                  ? "opacity-30 border-dashed border-accent bg-surface"
                                   : dragOverSceneIndex === index
-                                  ? "border-[#D9AA37] ring-2 ring-[#D9AA37]/40 bg-[#292D32]"
+                                  ? "border-accent ring-2 ring-accent/40 bg-surface-2"
                                   : focusedScene?.id === scene.id
-                                  ? "bg-[#202127] border-[#D9AA37]/60 shadow-[0_4px_20px_rgba(0,0,0,0.3)]"
-                                  : "bg-[#202127] border-[#2D3139] hover:border-[#6E7380]"
+                                  ? "bg-surface border-accent/60 shadow-[0_4px_20px_rgba(0,0,0,0.3)]"
+                                  : "bg-surface border-border hover:border-text-muted"
                               }`}
                             >
                               {/* Shot Header Meta */}
-                              <div className="space-y-2 border-b border-[#2D3139] pb-2.5">
+                              <div className="space-y-2 border-b border-border pb-2.5">
                                 <div className="flex items-center justify-between gap-2">
                                   <div className="flex items-center gap-2 flex-wrap">
                                     <div
                                       draggable
                                       onDragStart={(e) => handleDragStart(e, index)}
                                       onDragEnd={handleDragEnd}
-                                      className="p-1 -ml-1 text-[#6E7380] hover:text-[#D9AA37] cursor-grab active:cursor-grabbing transition-colors rounded hover:bg-[#D9AA37]/10"
+                                      className="p-1 -ml-1 text-text-muted hover:text-accent cursor-grab active:cursor-grabbing transition-colors rounded hover:bg-accent/10"
                                       title="Tahan dan geser (drag & drop) untuk mengatur urutan shot"
                                     >
                                       <GripVertical size={16} />
                                     </div>
-                                    <span className="w-6 h-6 rounded-lg bg-[#D9AA37] text-[#141519] text-xs font-bold flex items-center justify-center shrink-0">
+                                    <span className="w-6 h-6 rounded-lg bg-accent text-accent-ink text-xs font-bold flex items-center justify-center shrink-0">
                                       {index + 1}
                                     </span>
                                     <select
@@ -2046,10 +2106,10 @@ FORMAT JSON YANG DIHARAPKAN:
                                       onChange={(event) =>
                                         patchScene(scene.id, { shotType: event.target.value as DirectorShotType })
                                       }
-                                      className="v4-input text-xs font-semibold text-[#D9AA37] cursor-pointer"
+                                      className="v4-input text-xs font-semibold text-accent cursor-pointer"
                                     >
                                       {SHOT_TYPES.map((type) => (
-                                        <option key={type} value={type} className="bg-[#202127] text-[#F1F1F1]">
+                                        <option key={type} value={type} className="bg-surface text-text-primary">
                                           {type}
                                         </option>
                                       ))}
@@ -2077,7 +2137,7 @@ FORMAT JSON YANG DIHARAPKAN:
                                       <Copy size={12} />
                                       <span className="hidden sm:inline">Duplikat</span>
                                     </button>
-                                    <div className="flex items-center gap-1 bg-[#141519] border border-[#2D3139] rounded-lg px-2 h-7">
+                                    <div className="flex items-center gap-1 bg-bg-2 border border-border rounded-lg px-2 h-7">
                                       <input
                                         type="number"
                                         min={1}
@@ -2086,13 +2146,21 @@ FORMAT JSON YANG DIHARAPKAN:
                                         onChange={(event) =>
                                           patchScene(scene.id, { durationSeconds: Number(event.target.value) || 1 })
                                         }
-                                        className="w-7 bg-transparent text-xs text-[#F1F1F1] outline-none text-center font-semibold"
+                                        onBlur={() =>
+                                          patchScene(scene.id, {
+                                            durationSeconds: snapOmniFlashDuration(
+                                              data.videoModel || project.videoModel,
+                                              scene.durationSeconds
+                                            ),
+                                          })
+                                        }
+                                        className="w-7 bg-transparent text-xs text-text-primary outline-none text-center font-semibold"
                                       />
-                                      <span className="text-[10px] text-[#A0A0A0]">dtk</span>
+                                      <span className="text-[10px] text-text-secondary">dtk</span>
                                     </div>
                                     <button
                                       onClick={() => removeScene(scene.id)}
-                                      className="w-7 h-7 rounded-lg text-[#6E7380] hover:text-[#EF4444] hover:bg-[#EF4444]/10 flex items-center justify-center transition-all cursor-pointer"
+                                      className="w-7 h-7 rounded-lg text-text-muted hover:text-danger hover:bg-danger/10 flex items-center justify-center transition-all cursor-pointer"
                                       title="Hapus shot ini"
                                     >
                                       <Trash2 size={13} />
@@ -2101,8 +2169,8 @@ FORMAT JSON YANG DIHARAPKAN:
                                 </div>
 
                                 {/* 1-Click Lens Presets */}
-                                <div className="flex flex-wrap items-center gap-1 pt-1 border-t border-[#2D3139]/50">
-                                  <span className="text-[11px] text-[#A0A0A0] font-medium mr-1">Lensa:</span>
+                                <div className="flex flex-wrap items-center gap-1 pt-1 border-t border-border/50">
+                                  <span className="text-[11px] text-text-secondary font-medium mr-1">Lensa:</span>
                                   {CAMERA_PRESETS.map((p) => (
                                     <button
                                       key={p.label}
@@ -2110,8 +2178,8 @@ FORMAT JSON YANG DIHARAPKAN:
                                       onClick={() => patchScene(scene.id, { camera: p.val })}
                                       className={`px-1.5 py-0.5 rounded text-[11px] border transition-all cursor-pointer ${
                                         scene.camera === p.val
-                                          ? "bg-[#D9AA37]/20 border-[#D9AA37] text-[#D9AA37] font-semibold"
-                                          : "bg-[#141519] border-[#2D3139] text-[#A0A0A0] hover:text-[#F1F1F1] hover:border-[#6E7380]"
+                                          ? "bg-accent/20 border-accent text-accent font-semibold"
+                                          : "bg-bg-2 border-border text-text-secondary hover:text-text-primary hover:border-text-muted"
                                       }`}
                                       title={`Terapkan setelan kamera: ${p.val}`}
                                     >
@@ -2125,7 +2193,7 @@ FORMAT JSON YANG DIHARAPKAN:
                               <div className="space-y-2">
                                 <div>
                                   <div className="flex items-center justify-between mb-1">
-                                    <label className="text-xs text-[#A0A0A0] font-medium block">
+                                    <label className="text-xs text-text-secondary font-medium block">
                                       Aksi Adegan
                                     </label>
                                     <button
@@ -2136,7 +2204,7 @@ FORMAT JSON YANG DIHARAPKAN:
                                           if (text) patchScene(scene.id, { action: text });
                                         } catch {}
                                       }}
-                                      className="text-[11px] text-[#A0A0A0] hover:text-[#D9AA37] flex items-center gap-1 transition-colors cursor-pointer"
+                                      className="text-[11px] text-text-secondary hover:text-accent flex items-center gap-1 transition-colors cursor-pointer"
                                     >
                                       <ClipboardPaste size={10} /> Tempel
                                     </button>
@@ -2145,15 +2213,15 @@ FORMAT JSON YANG DIHARAPKAN:
                                     value={scene.action}
                                     onChange={(event) => patchScene(scene.id, { action: event.target.value })}
                                     placeholder="Deskripsi aksi karakter: titik awal gerakan → konfrontasi → titik henti..."
-                                    className="w-full h-14 resize-none rounded-lg bg-[#141519] border border-[#2D3139] p-2 text-xs text-[#F1F1F1] outline-none focus:border-[#D9AA37] leading-relaxed select-text"
+                                    className="w-full h-14 resize-none rounded-lg bg-bg-2 border border-border p-2 text-xs text-text-primary outline-none focus:border-accent leading-relaxed select-text"
                                   />
                                 </div>
 
                                 {/* Dialogue spoken in the video (not the narrator) */}
                                 <div>
-                                  <label className="text-[11px] text-[#A0A0A0] font-medium flex items-center gap-1 mb-1">
-                                    <MessageSquare size={11} className="text-[#D9AA37]" /> Dialog Karakter
-                                    <span className="text-[10px] font-normal text-[#6E7380] ml-auto">
+                                  <label className="text-[11px] text-text-secondary font-medium flex items-center gap-1 mb-1">
+                                    <MessageSquare size={11} className="text-accent" /> Dialog Karakter
+                                    <span className="text-[10px] font-normal text-text-muted ml-auto">
                                       kosongkan bila shot bisu
                                     </span>
                                   </label>
@@ -2168,9 +2236,9 @@ FORMAT JSON YANG DIHARAPKAN:
                                 {/* Voiceover, SFX, BGM */}
                                 <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
                                   <div>
-                                    <label className="text-[11px] text-[#A0A0A0] font-medium flex items-center gap-1 mb-1">
-                                      <Mic size={11} className="text-[#D9AA37]" /> Voiceover Narator (TTS)
-                                      <span className="text-[10px] font-normal text-[#6E7380] ml-auto">
+                                    <label className="text-[11px] text-text-secondary font-medium flex items-center gap-1 mb-1">
+                                      <Mic size={11} className="text-accent" /> Voiceover Narator (TTS)
+                                      <span className="text-[10px] font-normal text-text-muted ml-auto">
                                         maks ~{narrationWordBudget(scene.durationSeconds)} kata
                                       </span>
                                     </label>
@@ -2182,8 +2250,8 @@ FORMAT JSON YANG DIHARAPKAN:
                                     />
                                   </div>
                                   <div>
-                                    <label className="text-[11px] text-[#A0A0A0] font-medium flex items-center gap-1 mb-1">
-                                      <Volume2 size={11} className="text-[#D9AA37]" /> SFX Cue
+                                    <label className="text-[11px] text-text-secondary font-medium flex items-center gap-1 mb-1">
+                                      <Volume2 size={11} className="text-accent" /> SFX Cue
                                     </label>
                                     <input
                                       value={scene.sfxCue || ""}
@@ -2193,8 +2261,8 @@ FORMAT JSON YANG DIHARAPKAN:
                                     />
                                   </div>
                                   <div>
-                                    <label className="text-[11px] text-[#A0A0A0] font-medium flex items-center gap-1 mb-1">
-                                      <Layers size={11} className="text-[#F59E0B]" /> BGM Mood &amp; Ducking
+                                    <label className="text-[11px] text-text-secondary font-medium flex items-center gap-1 mb-1">
+                                      <Layers size={11} className="text-warning" /> BGM Mood &amp; Ducking
                                     </label>
                                     <input
                                       value={scene.bgmCue || ""}
@@ -2207,17 +2275,17 @@ FORMAT JSON YANG DIHARAPKAN:
 
                                 {/* Props used in this shot */}
                                 <div>
-                                  <label className="text-[11px] text-[#A0A0A0] font-medium flex items-center gap-1 mb-1">
-                                    <Package size={11} className="text-[#D9AA37]" /> Properti Terlibat
-                                    <span className="text-[10px] text-[#6E7380] font-normal ml-1">
+                                  <label className="text-[11px] text-text-secondary font-medium flex items-center gap-1 mb-1">
+                                    <Package size={11} className="text-accent" /> Properti Terlibat
+                                    <span className="text-[10px] text-text-muted font-normal ml-1">
                                       (terdeteksi dari aksi/narasi, bisa diatur manual)
                                     </span>
                                   </label>
-                                  <div className="flex flex-wrap items-center gap-1 min-h-[32px] p-1 rounded-lg bg-[#141519] border border-[#2D3139]">
+                                  <div className="flex flex-wrap items-center gap-1 min-h-[32px] p-1 rounded-lg bg-bg-2 border border-border">
                                     {propsForScene(dedupePropRecords(data.props || []), scene).map((prop) => (
                                       <span
                                         key={prop.id || prop.name}
-                                        className="inline-flex items-center gap-1 pl-1 pr-1.5 py-0.5 rounded bg-[#D9AA37]/15 border border-[#D9AA37]/40 text-[#D9AA37] text-[11px] font-semibold"
+                                        className="inline-flex items-center gap-1 pl-1 pr-1.5 py-0.5 rounded bg-accent/15 border border-accent/40 text-accent text-[11px] font-semibold"
                                       >
                                         {prop.referenceImage && (
                                           <img
@@ -2230,7 +2298,7 @@ FORMAT JSON YANG DIHARAPKAN:
                                         <button
                                           type="button"
                                           onClick={() => togglePropInScene(scene.id, prop.name)}
-                                          className="hover:text-[#EF4444] cursor-pointer text-[#A0A0A0]"
+                                          className="hover:text-danger cursor-pointer text-text-secondary"
                                           title={`Lepas ${prop.name} dari shot ini`}
                                         >
                                           <X size={10} />
@@ -2250,14 +2318,14 @@ FORMAT JSON YANG DIHARAPKAN:
                                           key={prop.id || prop.name}
                                           type="button"
                                           onClick={() => togglePropInScene(scene.id, prop.name)}
-                                          className="text-[10px] text-[#A0A0A0] hover:text-[#D9AA37] px-1 py-0.5 rounded border border-dashed border-[#2D3139] hover:border-[#D9AA37] transition-colors cursor-pointer"
+                                          className="text-[10px] text-text-secondary hover:text-accent px-1 py-0.5 rounded border border-dashed border-border hover:border-accent transition-colors cursor-pointer"
                                           title={`Tambahkan ${prop.name} ke shot ini`}
                                         >
                                           + {prop.name}
                                         </button>
                                       ))}
                                     {propBible.length === 0 && (
-                                      <span className="text-[10px] text-[#6E7380] px-1">
+                                      <span className="text-[10px] text-text-muted px-1">
                                         Belum ada properti di Prop &amp; Asset Bible.
                                       </span>
                                     )}
@@ -2268,13 +2336,13 @@ FORMAT JSON YANG DIHARAPKAN:
                                 <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
                                   <div className="md:col-span-2">
                                     <div className="flex items-center justify-between mb-1">
-                                      <label className="text-[11px] text-[#A0A0A0] font-medium flex items-center gap-1">
-                                        <Sparkles size={11} className="text-[#D9AA37]" /> AI Video Prompt
+                                      <label className="text-[11px] text-text-secondary font-medium flex items-center gap-1">
+                                        <Sparkles size={11} className="text-accent" /> AI Video Prompt
                                       </label>
                                       <button
                                         type="button"
                                         onClick={() => handlePolishShotPrompt(scene.id)}
-                                        className="text-[11px] px-2 py-0.5 rounded bg-[#D9AA37]/15 border border-[#D9AA37]/40 text-[#D9AA37] hover:bg-[#D9AA37]/25 flex items-center gap-1 font-semibold transition-all cursor-pointer"
+                                        className="text-[11px] px-2 py-0.5 rounded bg-accent/15 border border-accent/40 text-accent hover:bg-accent/25 flex items-center gap-1 font-semibold transition-all cursor-pointer"
                                         title="Poles prompt shot ini dengan Character Bible, anchor visual, dan framing sinematik 9:16 vertikal"
                                       >
                                         <Sparkles size={10} />
@@ -2289,20 +2357,20 @@ FORMAT JSON YANG DIHARAPKAN:
                                     />
                                   </div>
                                   <div>
-                                    <label className="text-[11px] text-[#A0A0A0] font-medium flex items-center gap-1 mb-1">
-                                      <Users size={11} className="text-[#D9AA37]" /> Tokoh Terlibat ({scene.characters.length})
+                                    <label className="text-[11px] text-text-secondary font-medium flex items-center gap-1 mb-1">
+                                      <Users size={11} className="text-accent" /> Tokoh Terlibat ({scene.characters.length})
                                     </label>
-                                    <div className="flex flex-wrap items-center gap-1 min-h-[32px] p-1 rounded-lg bg-[#141519] border border-[#2D3139]">
+                                    <div className="flex flex-wrap items-center gap-1 min-h-[32px] p-1 rounded-lg bg-bg-2 border border-border">
                                       {scene.characters.map((charName) => (
                                         <span
                                           key={charName}
-                                          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#D9AA37]/15 border border-[#D9AA37]/40 text-[#D9AA37] text-[11px] font-semibold"
+                                          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-accent/15 border border-accent/40 text-accent text-[11px] font-semibold"
                                         >
                                           {charName}
                                           <button
                                             type="button"
                                             onClick={() => toggleCharacterInScene(scene.id, charName)}
-                                            className="hover:text-[#EF4444] cursor-pointer text-[#A0A0A0]"
+                                            className="hover:text-danger cursor-pointer text-text-secondary"
                                             title={`Hapus ${charName} dari shot ini`}
                                           >
                                             <X size={10} />
@@ -2320,7 +2388,7 @@ FORMAT JSON YANG DIHARAPKAN:
                                             key={character.id || character.name}
                                             type="button"
                                             onClick={() => toggleCharacterInScene(scene.id, character.name)}
-                                            className="text-[10px] text-[#A0A0A0] hover:text-[#D9AA37] px-1 py-0.5 rounded border border-dashed border-[#2D3139] hover:border-[#D9AA37] transition-colors cursor-pointer"
+                                            className="text-[10px] text-text-secondary hover:text-accent px-1 py-0.5 rounded border border-dashed border-border hover:border-accent transition-colors cursor-pointer"
                                             title={`Tambahkan ${character.name} ke shot ini`}
                                           >
                                             + {character.name}
@@ -2380,7 +2448,7 @@ FORMAT JSON YANG DIHARAPKAN:
                       <div className="v4-editgrid">
                         <div className="v4-editcol">
                           <h3>
-                            <Zap size={12} className="text-[#D9AA37] inline mr-1" />
+                            <Zap size={12} className="text-accent inline mr-1" />
                             Hook 0–3 Detik
                           </h3>
                           <p>Tangkap perhatian sebelum penonton scrolling.</p>
@@ -2429,7 +2497,7 @@ FORMAT JSON YANG DIHARAPKAN:
               </div>
             </>
           ) : (
-            <div className="h-full flex items-center justify-center text-xs text-[#A0A0A0]">
+            <div className="h-full flex items-center justify-center text-xs text-text-secondary">
               Belum ada episode yang dipilih.
             </div>
           )}
@@ -2442,8 +2510,8 @@ FORMAT JSON YANG DIHARAPKAN:
           <aside className="v4-inspector">
             {/* Inspector Header with Shot Navigation */}
             <div className="v4-monitor__head">
-              <span className="flex items-center gap-1.5 text-xs font-semibold text-[#F1F1F1]">
-                <Clapperboard size={13} className="text-[#D9AA37]" />
+              <span className="flex items-center gap-1.5 text-xs font-semibold text-text-primary">
+                <Clapperboard size={13} className="text-accent" />
                 <span>Preview &amp; Inspector</span>
               </span>
               <span className="v4-monitor__live">
@@ -2477,25 +2545,25 @@ FORMAT JSON YANG DIHARAPKAN:
               {/* Center Slate */}
               <div className="relative flex-1 flex flex-col items-center justify-center p-3 text-center">
                 {!focusedReference && (
-                  <div className="w-10 h-10 rounded-full bg-[#D9AA37]/15 border border-[#D9AA37]/40 flex items-center justify-center text-[#D9AA37] mb-2 shadow-[0_0_15px_rgba(217,170,55,0.2)]">
+                  <div className="w-10 h-10 rounded-full bg-accent/15 border border-accent/40 flex items-center justify-center text-accent mb-2 shadow-[0_0_15px_rgba(217,170,55,0.2)]">
                     <Film size={18} />
                   </div>
                 )}
-                <div className="text-xs font-semibold text-[#F1F1F1] line-clamp-2 px-1 drop-shadow">
+                <div className="text-xs font-semibold text-text-primary line-clamp-2 px-1 drop-shadow">
                   {focusedScene?.action || "Aksi Shot"}
                 </div>
                 {focusedScene?.narration && (
-                  <div className="text-[10px] text-[#D3D6DC] italic mt-1.5 line-clamp-1 flex items-center gap-1">
-                    <Mic size={10} className="text-[#D9AA37] shrink-0" />
+                  <div className="text-[10px] text-text-primary italic mt-1.5 line-clamp-1 flex items-center gap-1">
+                    <Mic size={10} className="text-accent shrink-0" />
                     <span>"{focusedScene.narration}"</span>
                   </div>
                 )}
                 {focusedReference ? (
-                  <span className="mt-2 px-1.5 py-0.5 rounded bg-black/65 border border-[#D9AA37]/35 text-[9px] text-[#D9AA37] tracking-wider uppercase">
+                  <span className="mt-2 px-1.5 py-0.5 rounded bg-black/65 border border-accent/35 text-[9px] text-accent tracking-wider uppercase">
                     {focusedLocation?.name || focusedScene?.location || "Referensi visual"}
                   </span>
                 ) : (
-                  <span className="mt-2 px-1.5 py-0.5 rounded bg-black/55 border border-[#2D3139] text-[9px] text-[#A0A0A0] leading-tight">
+                  <span className="mt-2 px-1.5 py-0.5 rounded bg-black/55 border border-border text-[9px] text-text-secondary leading-tight">
                     Pratinjau konsep — belum dirender
                   </span>
                 )}
@@ -2513,9 +2581,9 @@ FORMAT JSON YANG DIHARAPKAN:
 
             {/* Cast & Environment that will travel to Flow Canvas */}
             {focusedScene && (
-              <div className="mx-3.5 mb-2 p-2 rounded-lg bg-[#1a1b21] border border-[#2D3139] space-y-1.5">
-                <div className="flex items-center gap-1.5 text-[10px] text-[#A0A0A0] uppercase tracking-wider">
-                  <Users size={11} className="text-[#D9AA37]" />
+              <div className="mx-3.5 mb-2 p-2 rounded-lg bg-bg-2 border border-border space-y-1.5">
+                <div className="flex items-center gap-1.5 text-[10px] text-text-secondary uppercase tracking-wider">
+                  <Users size={11} className="text-accent" />
                   <span>Cast · Environment · Properti</span>
                 </div>
                 <div className="flex items-center gap-1.5 flex-wrap">
@@ -2523,7 +2591,7 @@ FORMAT JSON YANG DIHARAPKAN:
                     focusedCast.map((character) => (
                       <span
                         key={character.id}
-                        className="flex items-center gap-1 pl-0.5 pr-1.5 py-0.5 rounded-full bg-[#141519] border border-[#2D3139] text-[10px] text-[#F1F1F1]"
+                        className="flex items-center gap-1 pl-0.5 pr-1.5 py-0.5 rounded-full bg-bg-2 border border-border text-[10px] text-text-primary"
                         title={character.visualAnchor || character.name}
                       >
                         {character.portraitUrl ? (
@@ -2533,7 +2601,7 @@ FORMAT JSON YANG DIHARAPKAN:
                             className="w-4 h-4 rounded-full object-cover"
                           />
                         ) : (
-                          <span className="w-4 h-4 rounded-full bg-[#D9AA37]/20 text-[#D9AA37] text-[9px] font-bold flex items-center justify-center">
+                          <span className="w-4 h-4 rounded-full bg-accent/20 text-accent text-[9px] font-bold flex items-center justify-center">
                             {character.name.charAt(0).toUpperCase()}
                           </span>
                         )}
@@ -2541,7 +2609,7 @@ FORMAT JSON YANG DIHARAPKAN:
                       </span>
                     ))
                   ) : (
-                    <span className="text-[10px] text-[#6E7380]">Belum ada tokoh ter-tag.</span>
+                    <span className="text-[10px] text-text-muted">Belum ada tokoh ter-tag.</span>
                   )}
                 </div>
                 {focusedProps.length > 0 && (
@@ -2549,7 +2617,7 @@ FORMAT JSON YANG DIHARAPKAN:
                     {focusedProps.map((prop) => (
                       <span
                         key={prop.id || prop.name}
-                        className="flex items-center gap-1 pl-0.5 pr-1.5 py-0.5 rounded-full bg-[#141519] border border-[#2D3139] text-[10px] text-[#F1F1F1]"
+                        className="flex items-center gap-1 pl-0.5 pr-1.5 py-0.5 rounded-full bg-bg-2 border border-border text-[10px] text-text-primary"
                         title={prop.description || prop.name}
                       >
                         {prop.referenceImage ? (
@@ -2559,7 +2627,7 @@ FORMAT JSON YANG DIHARAPKAN:
                             className="w-4 h-4 rounded-full object-cover"
                           />
                         ) : (
-                          <span className="w-4 h-4 rounded-full bg-[#D9AA37]/20 text-[#D9AA37] flex items-center justify-center">
+                          <span className="w-4 h-4 rounded-full bg-accent/20 text-accent flex items-center justify-center">
                             <Package size={9} />
                           </span>
                         )}
@@ -2582,17 +2650,17 @@ FORMAT JSON YANG DIHARAPKAN:
                       setIsCreatingLocation(true);
                     }
                   }}
-                  className="flex items-center gap-1.5 text-[10px] text-[#A0A0A0] hover:text-[#D9AA37] cursor-pointer w-full text-left"
+                  className="flex items-center gap-1.5 text-[10px] text-text-secondary hover:text-accent cursor-pointer w-full text-left"
                   title="Buka Environment Bible untuk lokasi shot ini"
                 >
                   {focusedLocation?.referenceImage ? (
                     <img
                       src={mediaPreview(focusedLocation.referenceImage)}
                       alt={focusedLocation.name}
-                      className="w-7 h-7 rounded object-cover border border-[#2D3139] shrink-0"
+                      className="w-7 h-7 rounded object-cover border border-border shrink-0"
                     />
                   ) : (
-                    <span className="w-7 h-7 rounded bg-[#D9AA37]/10 border border-dashed border-[#D9AA37]/30 text-[#D9AA37]/70 flex items-center justify-center shrink-0">
+                    <span className="w-7 h-7 rounded bg-accent/10 border border-dashed border-accent/30 text-accent/70 flex items-center justify-center shrink-0">
                       <MapPin size={11} />
                     </span>
                   )}
@@ -2605,24 +2673,24 @@ FORMAT JSON YANG DIHARAPKAN:
             )}
 
             {/* Prev / Next Shot Navigation Bar */}
-            <div className="flex items-center justify-between px-3 py-1 bg-[#1a1b21] rounded-lg border border-[#2D3139] mx-3 mb-2">
+            <div className="flex items-center justify-between px-3 py-1 bg-bg-2 rounded-lg border border-border mx-3 mb-2">
               <button
                 type="button"
                 disabled={currentShotIndex <= 0}
                 onClick={goToPrevShot}
-                className="h-6 px-2 rounded text-xs text-[#A0A0A0] hover:text-[#F1F1F1] disabled:opacity-30 disabled:pointer-events-none flex items-center gap-1 cursor-pointer"
+                className="h-6 px-2 rounded text-xs text-text-secondary hover:text-text-primary disabled:opacity-30 disabled:pointer-events-none flex items-center gap-1 cursor-pointer"
               >
                 <ChevronLeft size={13} />
                 <span>Prev</span>
               </button>
-              <span className="text-xs font-mono font-semibold text-[#D9AA37]">
+              <span className="text-xs font-mono font-semibold text-accent">
                 Shot {currentShotIndex + 1} / {episode?.scenes.length || 0}
               </span>
               <button
                 type="button"
                 disabled={!episode || currentShotIndex >= episode.scenes.length - 1}
                 onClick={goToNextShot}
-                className="h-6 px-2 rounded text-xs text-[#A0A0A0] hover:text-[#F1F1F1] disabled:opacity-30 disabled:pointer-events-none flex items-center gap-1 cursor-pointer"
+                className="h-6 px-2 rounded text-xs text-text-secondary hover:text-text-primary disabled:opacity-30 disabled:pointer-events-none flex items-center gap-1 cursor-pointer"
               >
                 <span>Next</span>
                 <ChevronRight size={13} />
@@ -2634,7 +2702,7 @@ FORMAT JSON YANG DIHARAPKAN:
               <>
                 <dl className="v4-shotmeta">
                   <dt>Durasi</dt>
-                  <dd className="font-mono text-[#F1F1F1]">{focusedScene.durationSeconds}s</dd>
+                  <dd className="font-mono text-text-primary">{focusedScene.durationSeconds}s</dd>
                   <dt>Kamera</dt>
                   <dd>{focusedScene.camera || "—"}</dd>
                   <dt>Lokasi</dt>
@@ -2645,7 +2713,7 @@ FORMAT JSON YANG DIHARAPKAN:
 
                 {/* Prompt Inspector */}
                 <div className="flex items-center justify-between mx-3.5 mt-2">
-                  <span className="text-[11px] font-semibold text-[#A0A0A0] uppercase tracking-wider">
+                  <span className="text-[11px] font-semibold text-text-secondary uppercase tracking-wider">
                     AI Video Prompt
                   </span>
                   {focusedScene.visualPrompt && (
@@ -2657,7 +2725,7 @@ FORMAT JSON YANG DIHARAPKAN:
                           setNotice("✓ Prompt video shot disalin ke clipboard.");
                         } catch {}
                       }}
-                      className="text-[11px] text-[#A0A0A0] hover:text-[#D9AA37] flex items-center gap-1 cursor-pointer"
+                      className="text-[11px] text-text-secondary hover:text-accent flex items-center gap-1 cursor-pointer"
                       title="Salin prompt video"
                     >
                       <Copy size={11} /> <span>Salin</span>
@@ -2670,7 +2738,7 @@ FORMAT JSON YANG DIHARAPKAN:
 
                 {/* Narration & Sound Cue */}
                 <div className="mx-3.5 mt-2">
-                  <span className="text-[11px] font-semibold text-[#A0A0A0] uppercase tracking-wider">
+                  <span className="text-[11px] font-semibold text-text-secondary uppercase tracking-wider">
                     Voiceover Narator &amp; SFX
                   </span>
                 </div>
@@ -2680,7 +2748,7 @@ FORMAT JSON YANG DIHARAPKAN:
                 </p>
               </>
             ) : (
-              <div className="p-4 text-center text-xs text-[#6E7380]">
+              <div className="p-4 text-center text-xs text-text-muted">
                 Belum ada shot yang dipilih.
               </div>
             )}
@@ -2697,10 +2765,10 @@ FORMAT JSON YANG DIHARAPKAN:
               <button
                 type="button"
                 onClick={() => sendToStudio(false, "canvas")}
-                className="w-full h-8 rounded-lg border border-[#2D3139] bg-[#292D32] text-xs font-semibold text-[#F1F1F1] hover:border-[#D9AA37] hover:text-[#D9AA37] flex items-center justify-center gap-2 transition-all cursor-pointer"
+                className="w-full h-8 rounded-lg border border-border bg-surface-2 text-xs font-semibold text-text-primary hover:border-accent hover:text-accent flex items-center justify-center gap-2 transition-all cursor-pointer"
                 title="Buka episode ini langsung di Flow Canvas"
               >
-                <Layers size={13} className="text-[#D9AA37]" />
+                <Layers size={13} className="text-accent" />
                 <span>Buka di Flow Canvas</span>
               </button>
 
@@ -2732,15 +2800,15 @@ FORMAT JSON YANG DIHARAPKAN:
             {/* Slide-over Drawer */}
             <div className="v4-ai-drawer">
               {/* Header */}
-              <div className="p-4 border-b border-[#2D3139] flex items-center justify-between bg-[#202127]">
+              <div className="p-4 border-b border-border flex items-center justify-between bg-surface">
                 <div className="flex items-center gap-2">
-                  <div className="w-7 h-7 rounded-lg bg-[#D9AA37]/15 border border-[#D9AA37]/40 flex items-center justify-center text-[#D9AA37]">
+                  <div className="w-7 h-7 rounded-lg bg-accent/15 border border-accent/40 flex items-center justify-center text-accent">
                     <Sparkles size={14} />
                   </div>
                   <div>
-                    <h3 className="text-sm font-semibold text-[#F1F1F1]">AI Director Studio</h3>
-                    <p className="text-[11px] text-[#A0A0A0] flex items-center gap-1.5">
-                      <span className={`w-1.5 h-1.5 rounded-full ${sessionReady ? "bg-[#4ADE80]" : "bg-[#F59E0B]"}`} />
+                    <h3 className="text-sm font-semibold text-text-primary">AI Director Studio</h3>
+                    <p className="text-[11px] text-text-secondary flex items-center gap-1.5">
+                      <span className={`w-1.5 h-1.5 rounded-full ${sessionReady ? "bg-success" : "bg-warning"}`} />
                       <span>{sessionReady ? "Sesi Web Siap" : "Offline / Local Rules"}</span>
                     </p>
                   </div>
@@ -2748,7 +2816,7 @@ FORMAT JSON YANG DIHARAPKAN:
                 <button
                   type="button"
                   onClick={() => setAiAssistantOpen(false)}
-                  className="w-7 h-7 rounded-lg text-[#A0A0A0] hover:text-[#F1F1F1] hover:bg-[#292D32] flex items-center justify-center cursor-pointer transition-colors"
+                  className="w-7 h-7 rounded-lg text-text-secondary hover:text-text-primary hover:bg-surface-2 flex items-center justify-center cursor-pointer transition-colors"
                 >
                   <X size={15} />
                 </button>
@@ -2757,12 +2825,12 @@ FORMAT JSON YANG DIHARAPKAN:
               {/* Drawer Content: Saran & Asisten + Konfigurasi Mesin dalam satu halaman */}
               <div className="p-4 flex-1 overflow-y-auto space-y-4">
                     {/* Contextual Suggestion Card for Active Stage */}
-                    <div className="p-3.5 rounded-xl bg-[#202127] border border-[#2D3139] space-y-2">
-                      <div className="text-xs font-semibold text-[#D9AA37] flex items-center gap-1.5">
+                    <div className="p-3.5 rounded-xl bg-surface border border-border space-y-2">
+                      <div className="text-xs font-semibold text-accent flex items-center gap-1.5">
                         <Wand2 size={13} />
                         <span>Saran Tahap {stageLabel(stage)}</span>
                       </div>
-                      <p className="text-xs text-[#A0A0A0] leading-relaxed">
+                      <p className="text-xs text-text-secondary leading-relaxed">
                         {stage === "develop"
                           ? "Kembangkan premis cerita menjadi naskah utuh. Gunakan tombol 'Generate Director Blueprint' untuk membuat naskah adegan berdialog dan membedah 6 shot secara otomatis."
                           : stage === "write"
@@ -2781,7 +2849,7 @@ FORMAT JSON YANG DIHARAPKAN:
                         type="button"
                         onClick={() => void generateBlueprint()}
                         disabled={generating}
-                        className="w-full h-9 rounded-lg bg-gradient-to-r from-[#D9AA37] to-[#ECC359] text-[#141519] text-xs font-bold flex items-center justify-center gap-2 cursor-pointer shadow-[0_2px_12px_rgba(217,170,55,0.25)] hover:brightness-110 disabled:opacity-50"
+                        className="w-full h-9 rounded-lg bg-gradient-to-r from-accent to-accent-hover text-accent-ink text-xs font-bold flex items-center justify-center gap-2 cursor-pointer shadow-[0_2px_12px_rgba(217,170,55,0.25)] hover:brightness-110 disabled:opacity-50"
                       >
                         {generating ? <Loader2 size={14} className="animate-spin" /> : <Wand2 size={14} />}
                         <span>{generating ? "Menganalisis & Menyusun..." : "Generate Director Blueprint"}</span>
@@ -2790,7 +2858,7 @@ FORMAT JSON YANG DIHARAPKAN:
                       <button
                         type="button"
                         onClick={handleCopyPrompt}
-                        className="w-full h-8 rounded-lg border border-[#2D3139] bg-[#202127] text-xs text-[#A0A0A0] hover:text-[#D9AA37] hover:border-[#D9AA37] flex items-center justify-center gap-1.5 cursor-pointer transition-all"
+                        className="w-full h-8 rounded-lg border border-border bg-surface text-xs text-text-secondary hover:text-accent hover:border-accent flex items-center justify-center gap-1.5 cursor-pointer transition-all"
                       >
                         <ClipboardPaste size={12} />
                         <span>Salin Prompt Sutradara Lengkap</span>
@@ -2800,7 +2868,7 @@ FORMAT JSON YANG DIHARAPKAN:
                         <button
                           type="button"
                           onClick={() => onOpenAccountTab(activeLlmAccount.id)}
-                          className="w-full h-8 rounded-lg border border-[#2D3139] bg-[#202127] text-xs text-[#D9AA37] hover:bg-[#D9AA37]/10 flex items-center justify-center gap-1.5 cursor-pointer transition-all"
+                          className="w-full h-8 rounded-lg border border-border bg-surface text-xs text-accent hover:bg-accent/10 flex items-center justify-center gap-1.5 cursor-pointer transition-all"
                         >
                           <span>Buka Tab Web Chat Profil ({activeLlmAccount.name})</span>
                           <ExternalLink size={11} />
@@ -2810,21 +2878,21 @@ FORMAT JSON YANG DIHARAPKAN:
 
                     {/* Execution Error Banner if any */}
                     {data.lastGeneration?.sessionError && (
-                      <div className="p-3 rounded-lg bg-[#292D32] border border-[#F59E0B]/40 text-xs text-[#F59E0B] space-y-1">
+                      <div className="p-3 rounded-lg bg-surface-2 border border-warning/40 text-xs text-warning space-y-1">
                         <div className="font-semibold flex items-center gap-1">
                           <span>Catatan Sesi Otomatis:</span>
                         </div>
-                        <p className="text-[11px] leading-relaxed text-[#A0A0A0]">
+                        <p className="text-[11px] leading-relaxed text-text-secondary">
                           Sesi browser ke {activeLlmAccount?.name || "LLM"} dialihkan ke Local Rules Agent ({data.lastGeneration.sessionError}). Blueprint tetap berhasil disusun.
                         </p>
                       </div>
                     )}
                 {/* Konfigurasi Mesin */}
-                <div className="border-t border-[#2D3139] pt-4">
+                <div className="border-t border-border pt-4">
                     <div className="space-y-3">
                       <div>
-                        <label className="text-xs font-semibold text-[#F1F1F1] block mb-1.5 flex items-center gap-1.5">
-                          <Globe size={13} className="text-[#D9AA37]" />
+                        <label className="text-xs font-semibold text-text-primary block mb-1.5 flex items-center gap-1.5">
+                          <Globe size={13} className="text-accent" />
                           <span>Akun / Mesin LLM</span>
                         </label>
                         <select
@@ -2842,29 +2910,29 @@ FORMAT JSON YANG DIHARAPKAN:
                               const grp = groups.find((g) => g.id === acc.groupId);
                               const prefix = grp?.name ? `${grp.name} · ` : "";
                               return (
-                                <option key={acc.id} value={acc.id} className="bg-[#202127] text-[#F1F1F1]">
+                                <option key={acc.id} value={acc.id} className="bg-surface text-text-primary">
                                   Sesi LLM: {prefix}{acc.name}
                                 </option>
                               );
                             })
                           ) : (
-                            <option disabled value="" className="bg-[#202127] text-[#6E7380]">
+                            <option disabled value="" className="bg-surface text-text-muted">
                               (Tidak ada akun LLM terdeteksi)
                             </option>
                           )}
-                          <option value="local" className="bg-[#202127] text-[#D9AA37]">
+                          <option value="local" className="bg-surface text-accent">
                             Local Agent (Offline / Aturan Deterministik)
                           </option>
                         </select>
                       </div>
 
-                      <label className="flex items-start gap-2 p-3 rounded-lg bg-[#202127] border border-[#2D3139] cursor-pointer text-xs text-[#A0A0A0] hover:text-[#F1F1F1]">
+                      <label className="flex items-start gap-2 p-3 rounded-lg bg-surface border border-border cursor-pointer text-xs text-text-secondary hover:text-text-primary">
                         <input
                           type="checkbox"
                           checked={useSession}
                           onChange={(event) => setUseSession(event.target.checked)}
                           disabled={currentAccountId === "local"}
-                          className="mt-0.5 accent-[#D9AA37]"
+                          className="mt-0.5 accent-accent"
                         />
                         <span>
                           Gunakan sesi web browser tersimpan (tanpa API key). Fallback ke rule lokal jika sesi web belum siap.
@@ -2872,14 +2940,14 @@ FORMAT JSON YANG DIHARAPKAN:
                       </label>
 
                       {activeLlmAccount && (
-                        <div className="p-3 rounded-lg bg-[#202127] border border-[#2D3139] text-xs text-[#A0A0A0] space-y-1">
-                          <div className="text-[11px] text-[#6E7380] uppercase tracking-wider font-semibold">
+                        <div className="p-3 rounded-lg bg-surface border border-border text-xs text-text-secondary space-y-1">
+                          <div className="text-[11px] text-text-muted uppercase tracking-wider font-semibold">
                             Info Profil Aktif
                           </div>
-                          <div className="font-semibold text-[#F1F1F1]">
+                          <div className="font-semibold text-text-primary">
                             {activeLlmGroup?.name ? `${activeLlmGroup.name} · ` : ""}{activeLlmAccount.name}
                           </div>
-                          <div className="text-[11px] text-[#6E7380]">
+                          <div className="text-[11px] text-text-muted">
                             Isolated Session ID: persist:{activeLlmAccount.profileId}
                           </div>
                         </div>
@@ -2897,17 +2965,17 @@ FORMAT JSON YANG DIHARAPKAN:
       ========================================================================= */}
       {(editingCharacter || isCreatingCharacter) && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm">
-          <div className="w-full max-w-lg rounded-xl border border-[#D9AA37]/50 bg-[#202127] shadow-2xl p-5 space-y-4 text-[#F1F1F1]">
-            <div className="flex items-center justify-between border-b border-[#2D3139] pb-3">
+          <div className="w-full max-w-lg rounded-xl border border-accent/50 bg-surface shadow-2xl p-5 space-y-4 text-text-primary">
+            <div className="flex items-center justify-between border-b border-border pb-3">
               <div className="flex items-center gap-2">
-                <span className="w-8 h-8 rounded-xl bg-[#D9AA37]/20 border border-[#D9AA37]/40 text-[#D9AA37] font-semibold flex items-center justify-center text-sm">
+                <span className="w-8 h-8 rounded-xl bg-accent/20 border border-accent/40 text-accent font-semibold flex items-center justify-center text-sm">
                   {characterForm.name?.charAt(0)?.toUpperCase() || "T"}
                 </span>
                 <div>
-                  <h3 className="text-sm font-semibold text-[#F1F1F1]">
+                  <h3 className="text-sm font-semibold text-text-primary">
                     {isCreatingCharacter ? "Tambah Tokoh Baru" : `Edit Profil: ${characterForm.name || "Karakter"}`}
                   </h3>
-                  <p className="text-xs text-[#A0A0A0]">
+                  <p className="text-xs text-text-secondary">
                     Kunci konsistensi identitas fisik dan wajah untuk AI Video Generator
                   </p>
                 </div>
@@ -2919,7 +2987,7 @@ FORMAT JSON YANG DIHARAPKAN:
                   setIsCreatingCharacter(false);
                   setCharacterForm({});
                 }}
-                className="w-7 h-7 rounded-lg text-[#A0A0A0] hover:text-[#F1F1F1] hover:bg-[#292D32] flex items-center justify-center cursor-pointer transition-colors"
+                className="w-7 h-7 rounded-lg text-text-secondary hover:text-text-primary hover:bg-surface-2 flex items-center justify-center cursor-pointer transition-colors"
                 title="Tutup editor karakter"
               >
                 <X size={15} />
@@ -2929,7 +2997,7 @@ FORMAT JSON YANG DIHARAPKAN:
             <div className="space-y-3 max-h-[65vh] overflow-y-auto pr-1">
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="text-xs text-[#A0A0A0] font-medium block mb-1">
+                  <label className="text-xs text-text-secondary font-medium block mb-1">
                     Nama Tokoh
                   </label>
                   <input
@@ -2940,7 +3008,7 @@ FORMAT JSON YANG DIHARAPKAN:
                   />
                 </div>
                 <div>
-                  <label className="text-xs text-[#A0A0A0] font-medium block mb-1">
+                  <label className="text-xs text-text-secondary font-medium block mb-1">
                     Peran / Role
                   </label>
                   <select
@@ -2959,9 +3027,9 @@ FORMAT JSON YANG DIHARAPKAN:
               </div>
 
               <div>
-                <label className="text-xs text-[#A0A0A0] font-medium flex items-center justify-between mb-1">
+                <label className="text-xs text-text-secondary font-medium flex items-center justify-between mb-1">
                   <span>Visual Anchor (Deskripsi Fisik Pengunci Wajah &amp; Tubuh)</span>
-                  <span className="text-[11px] text-[#D9AA37]">Penting untuk Konsistensi AI</span>
+                  <span className="text-[11px] text-accent">Penting untuk Konsistensi AI</span>
                 </label>
                 <textarea
                   value={characterForm.visualAnchor || ""}
@@ -2969,13 +3037,13 @@ FORMAT JSON YANG DIHARAPKAN:
                   placeholder="misal: Wanita 27 tahun, wajah oval, rambut hitam lurus sebahu, tatapan tajam dan dingin, kulit sawo matang bersih..."
                   className="v4-textarea w-full h-20 text-xs resize-none"
                 />
-                <p className="text-[11px] text-[#6E7380] mt-0.5">
+                <p className="text-[11px] text-text-muted mt-0.5">
                   Deskripsi ini otomatis disuntikkan ke AI Video Prompt agar wajah tokoh tidak berubah-ubah antar shot.
                 </p>
               </div>
 
               <div>
-                <label className="text-xs text-[#A0A0A0] font-medium block mb-1">
+                <label className="text-xs text-text-secondary font-medium block mb-1">
                   Pakaian Khas (Wardrobe Continuity)
                 </label>
                 <input
@@ -2987,7 +3055,7 @@ FORMAT JSON YANG DIHARAPKAN:
               </div>
 
               <div>
-                <label className="text-xs text-[#A0A0A0] font-medium block mb-1">
+                <label className="text-xs text-text-secondary font-medium block mb-1">
                   Watak &amp; Motivasi Karakter
                 </label>
                 <input
@@ -2998,20 +3066,20 @@ FORMAT JSON YANG DIHARAPKAN:
                 />
               </div>
 
-              <div className="rounded-lg border border-[#2D3139] bg-[#141519] p-2.5">
-                <label className="text-xs text-[#A0A0A0] font-medium flex items-center justify-between mb-1.5">
+              <div className="rounded-lg border border-border bg-bg-2 p-2.5">
+                <label className="text-xs text-text-secondary font-medium flex items-center justify-between mb-1.5">
                   <span>Character Sheet — Foto Wajah Acuan</span>
-                  <span className="text-[10px] text-[#D9AA37]">Dipakai Flow Canvas</span>
+                  <span className="text-[10px] text-accent">Dipakai Flow Canvas</span>
                 </label>
                 <div className="flex items-center gap-2.5">
                   {characterForm.portraitUrl ? (
                     <img
                       src={mediaPreview(characterForm.portraitUrl)}
                       alt={characterForm.name || "Karakter"}
-                      className="w-16 h-16 rounded-lg object-cover border border-[#D9AA37]/35 shrink-0"
+                      className="w-16 h-16 rounded-lg object-cover border border-accent/35 shrink-0"
                     />
                   ) : (
-                    <span className="w-16 h-16 rounded-lg bg-[#D9AA37]/10 border border-dashed border-[#D9AA37]/35 text-[#D9AA37]/70 flex flex-col items-center justify-center shrink-0">
+                    <span className="w-16 h-16 rounded-lg bg-accent/10 border border-dashed border-accent/35 text-accent/70 flex flex-col items-center justify-center shrink-0">
                       <Upload size={14} />
                       <span className="text-[9px] mt-0.5">Belum ada</span>
                     </span>
@@ -3031,7 +3099,7 @@ FORMAT JSON YANG DIHARAPKAN:
                         <button
                           type="button"
                           onClick={() => setCharacterForm((prev) => ({ ...prev, portraitUrl: undefined }))}
-                          className="text-[11px] text-[#A0A0A0] hover:text-[#F87171] flex items-center gap-0.5 cursor-pointer"
+                          className="text-[11px] text-text-secondary hover:text-danger flex items-center gap-0.5 cursor-pointer"
                           title="Hapus foto acuan"
                         >
                           <Trash2 size={10} /> Hapus
@@ -3053,19 +3121,19 @@ FORMAT JSON YANG DIHARAPKAN:
                     />
                   </div>
                 </div>
-                <p className="text-[11px] text-[#6E7380] mt-1.5">
+                <p className="text-[11px] text-text-muted mt-1.5">
                   Foto ini ikut terbawa ke Flow Canvas sebagai gambar pada node Karakter, jadi wajah tokoh sudah terkunci
                   sebelum shot dibuat.
                 </p>
               </div>
             </div>
 
-            <div className="flex items-center justify-between gap-2 pt-3 border-t border-[#2D3139]">
+            <div className="flex items-center justify-between gap-2 pt-3 border-t border-border">
               {editingCharacter ? (
                 <button
                   type="button"
                   onClick={() => handleDeleteCharacter(editingCharacter)}
-                  className="text-[11px] text-[#A0A0A0] hover:text-[#F87171] flex items-center gap-1 cursor-pointer"
+                  className="text-[11px] text-text-secondary hover:text-danger flex items-center gap-1 cursor-pointer"
                   title="Hapus karakter dari Character Bible"
                 >
                   <Trash2 size={11} /> Hapus Karakter
@@ -3105,17 +3173,17 @@ FORMAT JSON YANG DIHARAPKAN:
       ========================================================================= */}
       {(editingLocation || isCreatingLocation) && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm">
-          <div className="w-full max-w-lg rounded-xl border border-[#D9AA37]/50 bg-[#202127] shadow-2xl p-5 space-y-4 text-[#F1F1F1]">
-            <div className="flex items-center justify-between border-b border-[#2D3139] pb-3">
+          <div className="w-full max-w-lg rounded-xl border border-accent/50 bg-surface shadow-2xl p-5 space-y-4 text-text-primary">
+            <div className="flex items-center justify-between border-b border-border pb-3">
               <div className="flex items-center gap-2">
-                <span className="w-8 h-8 rounded-xl bg-[#D9AA37]/20 border border-[#D9AA37]/40 text-[#D9AA37] flex items-center justify-center">
+                <span className="w-8 h-8 rounded-xl bg-accent/20 border border-accent/40 text-accent flex items-center justify-center">
                   <MapPin size={15} />
                 </span>
                 <div>
-                  <h3 className="text-sm font-semibold text-[#F1F1F1]">
+                  <h3 className="text-sm font-semibold text-text-primary">
                     {isCreatingLocation ? "Tambah Lokasi" : `Environment: ${locationForm.name || "Lokasi"}`}
                   </h3>
-                  <p className="text-xs text-[#A0A0A0]">
+                  <p className="text-xs text-text-secondary">
                     Foto acuan tempat agar environment konsisten di setiap shot dan di Flow Canvas
                   </p>
                 </div>
@@ -3127,7 +3195,7 @@ FORMAT JSON YANG DIHARAPKAN:
                   setIsCreatingLocation(false);
                   setLocationForm({});
                 }}
-                className="w-7 h-7 rounded-lg text-[#A0A0A0] hover:text-[#F1F1F1] hover:bg-[#292D32] flex items-center justify-center cursor-pointer transition-colors"
+                className="w-7 h-7 rounded-lg text-text-secondary hover:text-text-primary hover:bg-surface-2 flex items-center justify-center cursor-pointer transition-colors"
                 title="Tutup editor lokasi"
               >
                 <X size={15} />
@@ -3136,20 +3204,20 @@ FORMAT JSON YANG DIHARAPKAN:
 
             <div className="space-y-3 max-h-[65vh] overflow-y-auto pr-1">
               <div>
-                <label className="text-xs text-[#A0A0A0] font-medium block mb-1">Nama Lokasi</label>
+                <label className="text-xs text-text-secondary font-medium block mb-1">Nama Lokasi</label>
                 <input
                   value={locationForm.name || ""}
                   onChange={(e) => setLocationForm((prev) => ({ ...prev, name: e.target.value }))}
                   placeholder="misal: Ruang Kerja Satrio"
                   className="v4-input w-full text-xs"
                 />
-                <p className="text-[11px] text-[#6E7380] mt-0.5">
+                <p className="text-[11px] text-text-muted mt-0.5">
                   Harus sama dengan label Lokasi pada shot agar dikenali otomatis.
                 </p>
               </div>
 
               <div>
-                <label className="text-xs text-[#A0A0A0] font-medium block mb-1">
+                <label className="text-xs text-text-secondary font-medium block mb-1">
                   Deskripsi Environment
                 </label>
                 <textarea
@@ -3158,25 +3226,25 @@ FORMAT JSON YANG DIHARAPKAN:
                   placeholder="misal: Kantor direksi lantai 32, kaca panorama malam, meja kayu gelap..."
                   className="v4-textarea w-full h-20 text-xs resize-none"
                 />
-                <p className="text-[11px] text-[#6E7380] mt-0.5">
+                <p className="text-[11px] text-text-muted mt-0.5">
                   Deskripsi disuntikkan ke prompt shot sebagai [Lokasi: ...], sehingga tempat tidak berubah antar shot.
                 </p>
               </div>
 
-              <div className="rounded-lg border border-[#2D3139] bg-[#141519] p-2.5">
-                <label className="text-xs text-[#A0A0A0] font-medium flex items-center justify-between mb-1.5">
+              <div className="rounded-lg border border-border bg-bg-2 p-2.5">
+                <label className="text-xs text-text-secondary font-medium flex items-center justify-between mb-1.5">
                   <span>Foto Acuan Environment</span>
-                  <span className="text-[10px] text-[#D9AA37]">Referensi visual shot</span>
+                  <span className="text-[10px] text-accent">Referensi visual shot</span>
                 </label>
                 <div className="flex items-center gap-2.5">
                   {locationForm.referenceImage ? (
                     <img
                       src={mediaPreview(locationForm.referenceImage)}
                       alt={locationForm.name || "Lokasi"}
-                      className="w-20 h-14 rounded-lg object-cover border border-[#D9AA37]/35 shrink-0"
+                      className="w-20 h-14 rounded-lg object-cover border border-accent/35 shrink-0"
                     />
                   ) : (
-                    <span className="w-20 h-14 rounded-lg bg-[#D9AA37]/10 border border-dashed border-[#D9AA37]/35 text-[#D9AA37]/70 flex flex-col items-center justify-center shrink-0">
+                    <span className="w-20 h-14 rounded-lg bg-accent/10 border border-dashed border-accent/35 text-accent/70 flex flex-col items-center justify-center shrink-0">
                       <MapPin size={15} />
                       <span className="text-[9px] mt-0.5">Belum ada</span>
                     </span>
@@ -3196,7 +3264,7 @@ FORMAT JSON YANG DIHARAPKAN:
                         <button
                           type="button"
                           onClick={() => setLocationForm((prev) => ({ ...prev, referenceImage: undefined }))}
-                          className="text-[11px] text-[#A0A0A0] hover:text-[#F87171] flex items-center gap-0.5 cursor-pointer"
+                          className="text-[11px] text-text-secondary hover:text-danger flex items-center gap-0.5 cursor-pointer"
                           title="Hapus foto acuan"
                         >
                           <Trash2 size={10} /> Hapus
@@ -3218,18 +3286,18 @@ FORMAT JSON YANG DIHARAPKAN:
                     />
                   </div>
                 </div>
-                <p className="text-[11px] text-[#6E7380] mt-1.5">
+                <p className="text-[11px] text-text-muted mt-1.5">
                   Foto ini menjadi gambar acuan shot yang memakai lokasi ini saat dilempar ke Flow Canvas.
                 </p>
               </div>
             </div>
 
-            <div className="flex items-center justify-between gap-2 pt-3 border-t border-[#2D3139]">
+            <div className="flex items-center justify-between gap-2 pt-3 border-t border-border">
               {editingLocation ? (
                 <button
                   type="button"
                   onClick={handleDeleteLocation}
-                  className="text-[11px] text-[#A0A0A0] hover:text-[#F87171] flex items-center gap-1 cursor-pointer"
+                  className="text-[11px] text-text-secondary hover:text-danger flex items-center gap-1 cursor-pointer"
                   title="Hapus lokasi dari Environment Bible"
                 >
                   <Trash2 size={11} /> Hapus Lokasi
@@ -3269,17 +3337,17 @@ FORMAT JSON YANG DIHARAPKAN:
       ========================================================================= */}
       {(editingProp || isCreatingProp) && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm">
-          <div className="w-full max-w-lg rounded-xl border border-[#D9AA37]/50 bg-[#202127] shadow-2xl p-5 space-y-4 text-[#F1F1F1]">
-            <div className="flex items-center justify-between border-b border-[#2D3139] pb-3">
+          <div className="w-full max-w-lg rounded-xl border border-accent/50 bg-surface shadow-2xl p-5 space-y-4 text-text-primary">
+            <div className="flex items-center justify-between border-b border-border pb-3">
               <div className="flex items-center gap-2">
-                <span className="w-8 h-8 rounded-xl bg-[#D9AA37]/20 border border-[#D9AA37]/40 text-[#D9AA37] flex items-center justify-center">
+                <span className="w-8 h-8 rounded-xl bg-accent/20 border border-accent/40 text-accent flex items-center justify-center">
                   <Package size={15} />
                 </span>
                 <div>
-                  <h3 className="text-sm font-semibold text-[#F1F1F1]">
+                  <h3 className="text-sm font-semibold text-text-primary">
                     {isCreatingProp ? "Tambah Properti" : `Properti: ${propForm.name || "Aset"}`}
                   </h3>
-                  <p className="text-xs text-[#A0A0A0]">
+                  <p className="text-xs text-text-secondary">
                     Benda yang dipegang karakter — foto acuannya ikut ke node Properti di Flow Canvas
                   </p>
                 </div>
@@ -3291,7 +3359,7 @@ FORMAT JSON YANG DIHARAPKAN:
                   setIsCreatingProp(false);
                   setPropForm({});
                 }}
-                className="w-7 h-7 rounded-lg text-[#A0A0A0] hover:text-[#F1F1F1] hover:bg-[#292D32] flex items-center justify-center cursor-pointer transition-colors"
+                className="w-7 h-7 rounded-lg text-text-secondary hover:text-text-primary hover:bg-surface-2 flex items-center justify-center cursor-pointer transition-colors"
                 title="Tutup editor properti"
               >
                 <X size={15} />
@@ -3300,45 +3368,45 @@ FORMAT JSON YANG DIHARAPKAN:
 
             <div className="space-y-3 max-h-[65vh] overflow-y-auto pr-1">
               <div>
-                <label className="text-xs text-[#A0A0A0] font-medium block mb-1">Nama Properti</label>
+                <label className="text-xs text-text-secondary font-medium block mb-1">Nama Properti</label>
                 <input
                   value={propForm.name || ""}
                   onChange={(e) => setPropForm((prev) => ({ ...prev, name: e.target.value }))}
                   placeholder="misal: Cincin Batu Akik Merah"
                   className="v4-input w-full text-xs"
                 />
-                <p className="text-[11px] text-[#6E7380] mt-0.5">
+                <p className="text-[11px] text-text-muted mt-0.5">
                   Shot yang menyebut nama ini di aksi, narasi, atau prompt otomatis memakai properti ini.
                 </p>
               </div>
 
               <div>
-                <label className="text-xs text-[#A0A0A0] font-medium block mb-1">Deskripsi Visual Properti</label>
+                <label className="text-xs text-text-secondary font-medium block mb-1">Deskripsi Visual Properti</label>
                 <textarea
                   value={propForm.description || ""}
                   onChange={(e) => setPropForm((prev) => ({ ...prev, description: e.target.value }))}
                   placeholder="misal: Batu akik merah tua, cincin perak berukir motif naga, sedikit tergores di sisi kiri..."
                   className="v4-textarea w-full h-20 text-xs resize-none"
                 />
-                <p className="text-[11px] text-[#6E7380] mt-0.5">
+                <p className="text-[11px] text-text-muted mt-0.5">
                   Dikirim ke prompt sebagai [Properti: ...] dan ke node Properti sebagai referensi visual.
                 </p>
               </div>
 
-              <div className="rounded-lg border border-[#2D3139] bg-[#141519] p-2.5">
-                <label className="text-xs text-[#A0A0A0] font-medium flex items-center justify-between mb-1.5">
+              <div className="rounded-lg border border-border bg-bg-2 p-2.5">
+                <label className="text-xs text-text-secondary font-medium flex items-center justify-between mb-1.5">
                   <span>Foto Acuan Properti</span>
-                  <span className="text-[10px] text-[#D9AA37]">Chip referensi Flow</span>
+                  <span className="text-[10px] text-accent">Chip referensi Flow</span>
                 </label>
                 <div className="flex items-center gap-2.5">
                   {propForm.referenceImage ? (
                     <img
                       src={mediaPreview(propForm.referenceImage)}
                       alt={propForm.name || "Properti"}
-                      className="w-16 h-16 rounded-lg object-cover border border-[#D9AA37]/35 shrink-0"
+                      className="w-16 h-16 rounded-lg object-cover border border-accent/35 shrink-0"
                     />
                   ) : (
-                    <span className="w-16 h-16 rounded-lg bg-[#D9AA37]/10 border border-dashed border-[#D9AA37]/35 text-[#D9AA37]/70 flex flex-col items-center justify-center shrink-0">
+                    <span className="w-16 h-16 rounded-lg bg-accent/10 border border-dashed border-accent/35 text-accent/70 flex flex-col items-center justify-center shrink-0">
                       <Package size={15} />
                       <span className="text-[9px] mt-0.5">Belum ada</span>
                     </span>
@@ -3358,7 +3426,7 @@ FORMAT JSON YANG DIHARAPKAN:
                         <button
                           type="button"
                           onClick={() => setPropForm((prev) => ({ ...prev, referenceImage: undefined }))}
-                          className="text-[11px] text-[#A0A0A0] hover:text-[#F87171] flex items-center gap-0.5 cursor-pointer"
+                          className="text-[11px] text-text-secondary hover:text-danger flex items-center gap-0.5 cursor-pointer"
                           title="Hapus foto acuan"
                         >
                           <Trash2 size={10} /> Hapus
@@ -3383,12 +3451,12 @@ FORMAT JSON YANG DIHARAPKAN:
               </div>
             </div>
 
-            <div className="flex items-center justify-between gap-2 pt-3 border-t border-[#2D3139]">
+            <div className="flex items-center justify-between gap-2 pt-3 border-t border-border">
               {editingProp ? (
                 <button
                   type="button"
                   onClick={handleDeleteProp}
-                  className="text-[11px] text-[#A0A0A0] hover:text-[#F87171] flex items-center gap-1 cursor-pointer"
+                  className="text-[11px] text-text-secondary hover:text-danger flex items-center gap-1 cursor-pointer"
                   title="Hapus properti dari Prop & Asset Bible"
                 >
                   <Trash2 size={11} /> Hapus Properti

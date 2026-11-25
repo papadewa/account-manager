@@ -83,6 +83,8 @@ export interface FlowCapabilities {
 export interface FlowGenerationConfig {
   aspectRatio: "16:9" | "9:16" | "1:1";
   durationSeconds: number;
+  /** Omni Flash revision Flow must render with; absent keeps the sheet default. */
+  videoModel?: string;
   mode?: "video" | "image";
 }
 
@@ -90,6 +92,7 @@ export interface FlowSubmissionEvidence {
   promptSelector: string;
   verifiedInputText: string;
   appliedAspectRatio: string;
+  appliedModel?: string;
   appliedDurationSeconds: number;
   clickTimestamp: number;
   preClickButtonDisabled: boolean;

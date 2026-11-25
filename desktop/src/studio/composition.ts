@@ -1,5 +1,6 @@
 import type { ClipTransitionType, StudioProject, TextOverlayStyle } from "./types.js";
-import { normalizeTransition } from "./transitions.js";
+import { normalizeTransition, resolveBoundaryTransitions } from "./transitions.js";
+import { normalizeV1Transform } from "./v1Transform.js";
 
 export { normalizeTransition } from "./transitions.js";
 
@@ -218,14 +219,19 @@ export function buildComposition(project: StudioProject, options: CompositionOpt
   const shotFrameWindows = new Map<string, { start: number; duration: number }>();
   // The canvas gate marks disconnected shots as excluded; the editor, preview
   // and export all derive from this same list so they show the rendered master.
-  for (const shot of (project.shots || []).filter((shot) => !shot.excludedFromRender)) {
+  const renderShots = (project.shots || []).filter((shot) => !shot.excludedFromRender);
+  // One transition per boundary: the incoming clip owns it, so a fade-out on
+  // the previous clip cannot stack with a fade-in on this one.
+  const boundaryTransitions = resolveBoundaryTransitions(renderShots);
+  for (let shotIndex = 0; shotIndex < renderShots.length; shotIndex += 1) {
+    const shot = renderShots[shotIndex];
     const shotDurationFrames = secondsToFrames(num(shot.durationSeconds, 5), fps);
     const sourceInFrame = secondsToFrames(num(shot.trimStart, 0), fps);
     const sourceFrames = secondsToFrames(num(shot.sourceDuration, num(shot.trimStart, 0) + num(shot.durationSeconds, 5)), fps);
     const maxFrames = Math.max(1, sourceFrames - sourceInFrame);
     const durationFrames = Math.max(1, Math.min(shotDurationFrames || 1, maxFrames));
-    const transition = normalizeTransition(shot.transitionIn);
-    const transitionOut = normalizeTransition(shot.transitionOut);
+    const transition = boundaryTransitions[shotIndex]?.in || normalizeTransition(shot.transitionIn);
+    const transitionOut = boundaryTransitions[shotIndex]?.out || normalizeTransition(shot.transitionOut);
     const requestedInFrames = transitionFrames(transition, durationFrames, fps);
     // A crossfade is a real overlap: the incoming clip starts before the previous
     // one ends, both stay fully visible, and the timeline shortens by the overlap.
@@ -244,6 +250,7 @@ export function buildComposition(project: StudioProject, options: CompositionOpt
       transition.type === "crossfade" ? (isFirstClip ? requestedInFrames : overlapFrames) : requestedInFrames;
     const startFrame = Math.max(0, cursor - overlapFrames);
 
+    const shotTransform = shot.transform;
     visuals.push({
       id: `clip_v1_${shot.id}`,
       trackId: "v1",
@@ -254,7 +261,7 @@ export function buildComposition(project: StudioProject, options: CompositionOpt
       startFrame,
       durationFrames,
       sourceInFrame,
-      transform: { ...DEFAULT_TRANSFORM },
+      transform: shotTransform ? normalizeV1Transform(shotTransform) : { ...DEFAULT_TRANSFORM },
       zIndex: 0,
       enabled: true,
       transitionInFrames: inWindowFrames,
@@ -473,6 +480,7 @@ export function buildComposition(project: StudioProject, options: CompositionOpt
     });
   }
 
+  applyBgmCrossfades(audios, fps);
   visuals.sort((a, b) => a.zIndex - b.zIndex || a.startFrame - b.startFrame);
 
   return {
@@ -486,6 +494,39 @@ export function buildComposition(project: StudioProject, options: CompositionOpt
     audios,
     tracks,
   };
+}
+
+/**
+ * Overlapping music cues are a real audio overlap, not just a lane drawing
+ * problem. The earlier cue fades out over the overlap and the later one fades
+ * in, so the master and the preview crossfade instead of stacking two beds at
+ * full level. Values are capped at half of each cue so a tiny cue keeps body.
+ */
+export function applyBgmCrossfades(audios: CompositionAudioClip[], fps: number): void {
+  const byTrack = new Map<string, CompositionAudioClip[]>();
+  for (const clip of audios) {
+    if (clip.kind !== "bgm" || !clip.enabled) continue;
+    const list = byTrack.get(clip.trackId) || [];
+    list.push(clip);
+    byTrack.set(clip.trackId, list);
+  }
+  const safeFps = Math.max(1, fps);
+  for (const clips of byTrack.values()) {
+    clips.sort((a, b) => a.startFrame - b.startFrame);
+    for (let index = 1; index < clips.length; index += 1) {
+      const previous = clips[index - 1];
+      const current = clips[index];
+      const previousEnd = previous.startFrame + previous.durationFrames;
+      const overlapFrames = previousEnd - current.startFrame;
+      if (overlapFrames <= 0) continue;
+      const overlapSeconds = overlapFrames / safeFps;
+      const previousMax = previous.durationFrames / safeFps / 2;
+      const currentMax = current.durationFrames / safeFps / 2;
+      const fadeSeconds = Math.max(0.01, Math.min(overlapSeconds, previousMax, currentMax));
+      previous.fadeOutSeconds = Math.max(previous.fadeOutSeconds, fadeSeconds);
+      current.fadeInSeconds = Math.max(current.fadeInSeconds, fadeSeconds);
+    }
+  }
 }
 
 export function isTrackAudible(comp: Composition, trackId: AudioTrackId): boolean {

@@ -15,6 +15,8 @@ const licenseCredentialEncryptionVersion = 'postgres_003_license_credential_encr
 const schemaConvergenceVersion = 'postgres_004_schema_convergence_' + createHash('sha256').update(schemaConvergence).digest('hex');
 const bugReportsVersion = 'postgres_005_bug_reports_' + createHash('sha256').update(bugReports).digest('hex');
 const downloadsVersion = 'postgres_006_download_analytics_' + createHash('sha256').update(downloadAnalyticsSchema).digest('hex');
+const studioQuota = readSql('./migrations/007_studio_quota.sql');
+const studioQuotaVersion = 'postgres_007_studio_quota_' + createHash('sha256').update(studioQuota).digest('hex');
 
 /** Explicit invocation only; never called by legacy SQLite startup. */
 export async function initializePostgres(db: PostgresDatabase): Promise<void> {
@@ -27,7 +29,7 @@ export async function initializePostgres(db: PostgresDatabase): Promise<void> {
       const applied = await tx.query('SELECT name FROM migrations ORDER BY id');
       const names = applied.rows.map(row => row.name);
       const isBaselineValid = names[0] === baselineVersion || (typeof names[0] === 'string' && names[0].startsWith('postgres_001_baseline_'));
-      if (!isBaselineValid || (names.length > 1 && names[1] !== editablePricesVersion) || (names.length > 2 && names[2] !== licenseCredentialEncryptionVersion) || (names.length > 3 && names[3] !== schemaConvergenceVersion) || (names.length > 4 && names[4] !== bugReportsVersion) || (names.length > 5 && names[5] !== downloadsVersion) || names.length > 6) {
+      if (!isBaselineValid || (names.length > 1 && names[1] !== editablePricesVersion) || (names.length > 2 && names[2] !== licenseCredentialEncryptionVersion) || (names.length > 3 && names[3] !== schemaConvergenceVersion) || (names.length > 4 && names[4] !== bugReportsVersion) || (names.length > 5 && names[5] !== downloadsVersion) || (names.length > 6 && names[6] !== studioQuotaVersion) || names.length > 7) {
         throw new Error('PostgreSQL migration history mismatch; manual review required.');
       }
       if (names.length === 1) {
@@ -50,6 +52,10 @@ export async function initializePostgres(db: PostgresDatabase): Promise<void> {
         await tx.query(downloadAnalyticsSchema);
         await tx.query('INSERT INTO migrations (name, applied_at) VALUES ($1, $2)', [downloadsVersion, new Date()]);
       }
+      if (names.length <= 6) {
+        await tx.query(studioQuota);
+        await tx.query('INSERT INTO migrations (name, applied_at) VALUES ($1, $2)', [studioQuotaVersion, new Date()]);
+      }
       return;
     }
     // Refuse partially populated schemas instead of silently adopting foreign tables.
@@ -67,5 +73,7 @@ export async function initializePostgres(db: PostgresDatabase): Promise<void> {
     await tx.query('INSERT INTO migrations (name, applied_at) VALUES ($1, $2)', [bugReportsVersion, new Date()]);
     await tx.query(downloadAnalyticsSchema);
     await tx.query('INSERT INTO migrations (name, applied_at) VALUES ($1, $2)', [downloadsVersion, new Date()]);
+    await tx.query(studioQuota);
+    await tx.query('INSERT INTO migrations (name, applied_at) VALUES ($1, $2)', [studioQuotaVersion, new Date()]);
   });
 }

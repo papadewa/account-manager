@@ -718,22 +718,22 @@ export const CreativeStudioView: React.FC<CreativeStudioViewProps> = ({
   };
 
   return (
-    <div className="flex-1 flex flex-col min-h-0 bg-[#141519] text-[#F1F1F1] overflow-hidden">
+    <div className="flex-1 flex flex-col min-h-0 bg-bg-2 text-text-primary overflow-hidden">
       {/* CREATIVE STUDIO SUB-HEADER */}
-      <div className="h-12 px-5 bg-[#141519] border-b border-[#2D3139] flex items-center justify-between shrink-0 z-20">
+      <div className="h-12 px-5 bg-bg-2 border-b border-border flex items-center justify-between shrink-0 z-20">
         {/* Left: Studio Branding & Tab Switcher */}
         <div className="flex items-center gap-6">
           <div className="flex items-center gap-2">
-            <span className="w-7 h-7 rounded-lg bg-gradient-to-br from-[#D9AA37] to-[#ECC359] flex items-center justify-center text-[#141519] font-bold shadow-[0_0_12px_rgba(217,170,55,0.35)]">
+            <span className="w-7 h-7 rounded-lg bg-gradient-to-br from-accent to-accent-hover flex items-center justify-center text-accent-ink font-bold shadow-[0_0_12px_rgba(217,170,55,0.35)]">
               <Sparkles size={16} />
             </span>
-            <span className="font-bold text-sm tracking-wide text-[#F1F1F1]">
+            <span className="font-bold text-sm tracking-wide text-text-primary">
               Creative Studio
             </span>
           </div>
 
           {/* Main Tabs: Director (Paling Kiri), Flow Canvas (Tengah), Video Editor (Kanan) */}
-          <div className="flex items-center bg-[#202127] border border-[#2D3139] rounded-xl p-0.5">
+          <div className="flex items-center bg-surface border border-border rounded-xl p-0.5">
             <button
               onClick={() => {
                 if (!activeProject && projects.length > 0) {
@@ -743,8 +743,8 @@ export const CreativeStudioView: React.FC<CreativeStudioViewProps> = ({
               }}
               className={`h-7 px-3.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-all cursor-pointer ${
                 viewMode === "director"
-                  ? "bg-gradient-to-r from-[#D9AA37] to-[#ECC359] text-[#141519] font-bold shadow-[0_0_10px_rgba(217,170,55,0.3)]"
-                  : "text-[#A0A0A0] hover:text-[#F1F1F1]"
+                  ? "bg-gradient-to-r from-accent to-accent-hover text-accent-ink font-bold shadow-[0_0_10px_rgba(217,170,55,0.3)]"
+                  : "text-text-secondary hover:text-text-primary"
               }`}
             >
               <Clapperboard size={13} />
@@ -754,21 +754,21 @@ export const CreativeStudioView: React.FC<CreativeStudioViewProps> = ({
               onClick={() => setViewMode("canvas")}
               className={`h-7 px-3.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-all cursor-pointer ${
                 viewMode === "canvas"
-                  ? "bg-gradient-to-r from-[#D9AA37] to-[#ECC359] text-[#141519] font-bold shadow-[0_0_10px_rgba(217,170,55,0.3)]"
-                  : "text-[#A0A0A0] hover:text-[#F1F1F1]"
+                  ? "bg-gradient-to-r from-accent to-accent-hover text-accent-ink font-bold shadow-[0_0_10px_rgba(217,170,55,0.3)]"
+                  : "text-text-secondary hover:text-text-primary"
               }`}
             >
               {canvasAutoPilotRunning && viewMode !== "canvas" ? (
                 <span className="relative flex w-2 h-2" title="Auto-Pilot masih berjalan di tab ini">
-                  <span className="absolute inline-flex w-full h-full rounded-full bg-[#D9AA37] opacity-70 animate-ping" />
-                  <span className="relative inline-flex w-2 h-2 rounded-full bg-[#D9AA37]" />
+                  <span className="absolute inline-flex w-full h-full rounded-full bg-accent opacity-70 animate-ping" />
+                  <span className="relative inline-flex w-2 h-2 rounded-full bg-accent" />
                 </span>
               ) : (
                 <Layers size={13} />
               )}
               <span>Flow Canvas</span>
               {canvasAutoPilotRunning && viewMode !== "canvas" && (
-                <span className="text-[9px] font-bold uppercase tracking-wide text-[#D9AA37]">live</span>
+                <span className="text-[9px] font-bold uppercase tracking-wide text-accent">live</span>
               )}
             </button>
             <button
@@ -780,8 +780,8 @@ export const CreativeStudioView: React.FC<CreativeStudioViewProps> = ({
               }}
               className={`h-7 px-3.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-all cursor-pointer ${
                 viewMode === "editor"
-                  ? "bg-gradient-to-r from-[#D9AA37] to-[#ECC359] text-[#141519] font-bold shadow-[0_0_10px_rgba(217,170,55,0.3)]"
-                  : "text-[#A0A0A0] hover:text-[#F1F1F1]"
+                  ? "bg-gradient-to-r from-accent to-accent-hover text-accent-ink font-bold shadow-[0_0_10px_rgba(217,170,55,0.3)]"
+                  : "text-text-secondary hover:text-text-primary"
               }`}
             >
               <Film size={13} />
@@ -794,10 +794,10 @@ export const CreativeStudioView: React.FC<CreativeStudioViewProps> = ({
         <div className="flex items-center gap-3">
           <button
             onClick={() => setIsRecoveryPanelOpen(true)}
-            className="h-7 px-2.5 rounded-lg bg-[#202127] border border-[#2D3139] text-[11px] text-[#A0A0A0] hover:text-[#D9AA37] hover:border-[#D9AA37] flex items-center gap-1.5 transition-all cursor-pointer"
+            className="h-7 px-2.5 rounded-lg bg-surface border border-border text-[11px] text-text-secondary hover:text-accent hover:border-accent flex items-center gap-1.5 transition-all cursor-pointer"
             title="Kelola & Pulihkan Pekerjaan Produksi (SQLite)"
           >
-            <Clock size={12} className="text-[#D9AA37]" />
+            <Clock size={12} className="text-accent" />
             <span>Pekerjaan</span>
           </button>
         </div>
@@ -818,7 +818,7 @@ export const CreativeStudioView: React.FC<CreativeStudioViewProps> = ({
             aria-hidden={viewMode !== "canvas"}
           >
             {handoffNotice && (
-              <div className="shrink-0 px-4 py-2 bg-[#2A1B12] border-b border-[#D4AF37]/40 text-[11px] text-[#F5C86B] flex items-start justify-between gap-3">
+              <div className="shrink-0 px-4 py-2 bg-[#2A1B12] border-b border-accent/40 text-[11px] text-[#F5C86B] flex items-start justify-between gap-3">
                 <span>{handoffNotice}</span>
                 <button
                   onClick={() => setHandoffNotice("")}
@@ -860,7 +860,7 @@ export const CreativeStudioView: React.FC<CreativeStudioViewProps> = ({
 
         {viewMode !== "canvas" &&
           (viewMode === "director" && activeProject && projectStoreReady ? (
-          <div className="relative z-10 flex-1 flex flex-col min-h-0 bg-[#141519]">
+          <div className="relative z-10 flex-1 flex flex-col min-h-0 bg-bg-2">
             <StudioErrorBoundary onBackToCanvas={() => setViewMode("canvas")}>
               <DirectorView
                 project={activeProject}
@@ -877,7 +877,7 @@ export const CreativeStudioView: React.FC<CreativeStudioViewProps> = ({
             </StudioErrorBoundary>
           </div>
         ) : activeProject && projectStoreReady ? (
-          <div className="relative z-10 flex-1 flex flex-col min-h-0 bg-[#141519]">
+          <div className="relative z-10 flex-1 flex flex-col min-h-0 bg-bg-2">
             <StudioErrorBoundary onBackToCanvas={() => setViewMode("canvas")}>
               <StudioEditor
                 project={activeProject}
@@ -890,14 +890,14 @@ export const CreativeStudioView: React.FC<CreativeStudioViewProps> = ({
           </div>
         ) : (
           <div className="flex-1 flex flex-col items-center justify-center p-8 text-center text-text-muted">
-            <Film size={40} className="text-[#D4AF37]/40 mb-3" />
+            <Film size={40} className="text-accent/40 mb-3" />
             <div className="font-bold text-text-primary text-base">Tidak Ada Project Terpilih</div>
             <p className="text-xs text-text-muted mt-1 max-w-sm">
               Pilih flow dari Flow Canvas atau buat flow baru untuk memulai di Director / Video Editor.
             </p>
             <button
               onClick={() => setViewMode("canvas")}
-              className="mt-4 px-4 py-2 rounded-xl gold-btn-gradient text-sidebar font-bold text-xs shadow-gold-glow"
+              className="mt-4 px-4 py-2 rounded-xl gold-btn-gradient text-accent-ink font-bold text-xs shadow-gold-glow"
             >
               Buka Flow Canvas
             </button>

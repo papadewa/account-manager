@@ -220,7 +220,7 @@ export function BugReportModal({
             <CheckCircle2 size={40} className="mx-auto text-success" />
             <div className="font-semibold text-text-primary mt-3">Laporan terkirim. Terima kasih!</div>
             {successId && <div className="text-xs text-text-muted mt-1 font-mono">ID: {successId}</div>}
-            <button onClick={onClose} className="mt-5 h-9 px-5 rounded-input bg-accent text-sidebar font-semibold text-sm shadow-gold-glow hover:brightness-110">
+            <button onClick={onClose} className="mt-5 h-9 px-5 rounded-input bg-accent text-accent-ink font-semibold text-sm shadow-gold-glow hover:brightness-110">
               Tutup
             </button>
           </div>
@@ -332,7 +332,7 @@ export function BugReportModal({
               <button
                 onClick={() => doSubmit()}
                 disabled={state === "SUBMITTING"}
-                className="h-9 px-5 rounded-input bg-gradient-to-br from-accent to-accent-2 text-sidebar font-semibold text-sm shadow-gold-glow hover:brightness-110 disabled:opacity-50 flex items-center gap-1.5"
+                className="h-9 px-5 rounded-input bg-gradient-to-br from-accent to-accent-2 text-accent-ink font-semibold text-sm shadow-gold-glow hover:brightness-110 disabled:opacity-50 flex items-center gap-1.5"
               >
                 <Send size={14} />
                 <span>{state === "SUBMITTING" ? "Mengirim…" : "Kirim Laporan"}</span>

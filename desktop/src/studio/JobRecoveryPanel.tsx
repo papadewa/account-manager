@@ -240,11 +240,11 @@ export const JobRecoveryPanel: React.FC<JobRecoveryPanelProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4">
-      <div className="w-full max-w-3xl rounded-xl bg-[#14161C] border border-[#2B303B] shadow-2xl flex flex-col max-h-[85vh] overflow-hidden text-text-primary">
+      <div className="w-full max-w-3xl rounded-xl bg-bg-2 border border-border shadow-2xl flex flex-col max-h-[85vh] overflow-hidden text-text-primary">
         {/* Header */}
-        <div className="p-4 bg-[#10131A] border-b border-[#2B303B] flex items-center justify-between">
+        <div className="p-4 bg-bg-2 border-b border-border flex items-center justify-between">
           <div className="flex items-center gap-2.5">
-            <Clock className="text-[#D4AF37]" size={20} />
+            <Clock className="text-accent" size={20} />
             <div>
               <h3 className="font-bold text-sm text-text-primary">Manajemen & Pemulihan Pekerjaan Produksi</h3>
               <p className="text-xs text-text-muted">Pekerjaan tersimpan durabel di SQLite lokal dan dipulihkan secara aman tanpa pemborosan kuota.</p>
@@ -254,14 +254,14 @@ export const JobRecoveryPanel: React.FC<JobRecoveryPanelProps> = ({
             <button
               onClick={loadJobs}
               disabled={isLoading}
-              className="p-1.5 rounded hover:bg-[#1E232E] text-text-muted hover:text-text-primary transition-colors"
+              className="p-1.5 rounded hover:bg-surface text-text-muted hover:text-text-primary transition-colors"
               title="Segarkan daftar"
             >
               <RefreshCw size={16} className={isLoading ? "animate-spin" : ""} />
             </button>
             <button
               onClick={onClose}
-              className="p-1.5 rounded hover:bg-[#1E232E] text-text-muted hover:text-text-primary transition-colors"
+              className="p-1.5 rounded hover:bg-surface text-text-muted hover:text-text-primary transition-colors"
             >
               <X size={18} />
             </button>
@@ -282,11 +282,11 @@ export const JobRecoveryPanel: React.FC<JobRecoveryPanelProps> = ({
         )}
 
         {/* Filter Tabs */}
-        <div className="flex items-center gap-1.5 px-4 pt-3 pb-1 border-b border-[#262B37] bg-[#12151D] text-xs">
+        <div className="flex items-center gap-1.5 px-4 pt-3 pb-1 border-b border-border bg-surface text-xs">
           <button
             onClick={() => setActiveTab("all")}
             className={`px-3 py-1.5 rounded-t font-medium transition-colors ${
-              activeTab === "all" ? "bg-[#181C26] text-text-primary border-t-2 border-[#D4AF37]" : "text-text-muted hover:text-text-primary"
+              activeTab === "all" ? "bg-surface text-text-primary border-t-2 border-accent" : "text-text-muted hover:text-text-primary"
             }`}
           >
             Semua ({jobs.length})
@@ -294,7 +294,7 @@ export const JobRecoveryPanel: React.FC<JobRecoveryPanelProps> = ({
           <button
             onClick={() => setActiveTab("resume")}
             className={`px-3 py-1.5 rounded-t font-medium transition-colors ${
-              activeTab === "resume" ? "bg-[#181C26] text-emerald-400 border-t-2 border-emerald-500" : "text-text-muted hover:text-emerald-400"
+              activeTab === "resume" ? "bg-surface text-emerald-400 border-t-2 border-emerald-500" : "text-text-muted hover:text-emerald-400"
             }`}
           >
             Bisa Dilanjutkan ({jobs.filter((j) => j.recoveryPolicy === "SAFE_TO_RESUME").length})
@@ -302,7 +302,7 @@ export const JobRecoveryPanel: React.FC<JobRecoveryPanelProps> = ({
           <button
             onClick={() => setActiveTab("verify")}
             className={`px-3 py-1.5 rounded-t font-medium transition-colors ${
-              activeTab === "verify" ? "bg-[#181C26] text-amber-400 border-t-2 border-amber-500" : "text-text-muted hover:text-amber-400"
+              activeTab === "verify" ? "bg-surface text-amber-400 border-t-2 border-amber-500" : "text-text-muted hover:text-amber-400"
             }`}
           >
             Perlu Verifikasi ({jobs.filter((j) => j.recoveryPolicy === "VERIFY_WITH_PROVIDER").length})
@@ -310,7 +310,7 @@ export const JobRecoveryPanel: React.FC<JobRecoveryPanelProps> = ({
           <button
             onClick={() => setActiveTab("retry")}
             className={`px-3 py-1.5 rounded-t font-medium transition-colors ${
-              activeTab === "retry" ? "bg-[#181C26] text-blue-400 border-t-2 border-blue-500" : "text-text-muted hover:text-blue-400"
+              activeTab === "retry" ? "bg-surface text-blue-400 border-t-2 border-blue-500" : "text-text-muted hover:text-blue-400"
             }`}
           >
             Bisa Diulang ({jobs.filter((j) => j.recoveryPolicy === "SAFE_TO_RETRY").length})
@@ -318,7 +318,7 @@ export const JobRecoveryPanel: React.FC<JobRecoveryPanelProps> = ({
           <button
             onClick={() => setActiveTab("action")}
             className={`px-3 py-1.5 rounded-t font-medium transition-colors ${
-              activeTab === "action" ? "bg-[#181C26] text-orange-400 border-t-2 border-orange-500" : "text-text-muted hover:text-orange-400"
+              activeTab === "action" ? "bg-surface text-orange-400 border-t-2 border-orange-500" : "text-text-muted hover:text-orange-400"
             }`}
           >
             Perlu Tindakan ({jobs.filter((j) => j.recoveryPolicy === "NEEDS_USER_ACTION" || j.status === "NEEDS_USER_ACTION").length})
@@ -336,7 +336,7 @@ export const JobRecoveryPanel: React.FC<JobRecoveryPanelProps> = ({
             filteredJobs.map((job) => (
               <div
                 key={job.id}
-                className="p-3.5 rounded-lg bg-[#181C26] border border-[#262B37] hover:border-[#384052] transition-colors flex flex-col gap-2.5"
+                className="p-3.5 rounded-lg bg-surface border border-border hover:border-border transition-colors flex flex-col gap-2.5"
               >
                 <div className="flex items-center justify-between">
                   <div className="flex items-center gap-2">
@@ -350,7 +350,7 @@ export const JobRecoveryPanel: React.FC<JobRecoveryPanelProps> = ({
                   </span>
                 </div>
 
-                <div className="flex items-center justify-between text-xs text-text-muted bg-[#12141D] p-2 rounded border border-[#1E222D]">
+                <div className="flex items-center justify-between text-xs text-text-muted bg-bg-2 p-2 rounded border border-surface">
                   <div className="flex flex-col gap-0.5">
                     <span className="text-[10px] text-text-muted uppercase tracking-wider">Kebijakan Pemulihan</span>
                     {getPolicyBadge(job.recoveryPolicy)}
@@ -376,7 +376,7 @@ export const JobRecoveryPanel: React.FC<JobRecoveryPanelProps> = ({
                 )}
 
                 {/* Actions */}
-                <div className="flex items-center justify-end gap-2 pt-1 border-t border-[#262B37]">
+                <div className="flex items-center justify-end gap-2 pt-1 border-t border-border">
                   {/* SAFE_TO_RESUME Action */}
                   {job.recoveryPolicy === "SAFE_TO_RESUME" && (
                     <button
@@ -407,7 +407,7 @@ export const JobRecoveryPanel: React.FC<JobRecoveryPanelProps> = ({
                     <button
                       onClick={() => handleRetry(job.id)}
                       disabled={actionInProgress === job.id || job.retryCount >= job.maxRetries}
-                      className="px-3 py-1 rounded bg-[#D4AF37] hover:bg-[#E5C158] text-black text-xs font-semibold flex items-center gap-1.5 transition-colors disabled:opacity-40"
+                      className="px-3 py-1 rounded bg-accent hover:bg-accent-hover text-accent-ink text-xs font-semibold flex items-center gap-1.5 transition-colors disabled:opacity-40"
                     >
                       <RefreshCw size={12} className={actionInProgress === job.id ? "animate-spin" : ""} />
                       {actionInProgress === job.id ? "Mengulang..." : "Ulangi Persiapan"}
@@ -430,7 +430,7 @@ export const JobRecoveryPanel: React.FC<JobRecoveryPanelProps> = ({
                   <button
                     onClick={() => handleDismiss(job.id)}
                     disabled={actionInProgress === job.id}
-                    className="px-2.5 py-1 rounded bg-[#202532] hover:bg-[#2A3142] text-text-muted hover:text-text-primary text-xs transition-colors"
+                    className="px-2.5 py-1 rounded bg-surface hover:bg-surface-2 text-text-muted hover:text-text-primary text-xs transition-colors"
                   >
                     Tutup / Abaikan
                   </button>

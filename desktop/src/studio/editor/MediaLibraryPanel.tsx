@@ -96,9 +96,9 @@ function categoryIcon(category: MediaCategory) {
     case "music":
       return <Music size={13} className="text-purple-400" />;
     case "generated":
-      return <Sparkles size={13} className="text-[#D4AF37]" />;
+      return <Sparkles size={13} className="text-accent" />;
     default:
-      return <Film size={13} className="text-[#D4AF37]" />;
+      return <Film size={13} className="text-accent" />;
   }
 }
 
@@ -112,8 +112,8 @@ function formatDuration(seconds?: number): string {
 
 const STATUS_STYLES: Record<string, string> = {
   completed: "text-emerald-300 bg-emerald-500/10 border-emerald-500/30",
-  rendering: "text-[#D4AF37] bg-[#D4AF37]/10 border-[#D4AF37]/30",
-  queued: "text-[#D4AF37] bg-[#D4AF37]/10 border-[#D4AF37]/30",
+  rendering: "text-accent bg-accent/10 border-accent/30",
+  queued: "text-accent bg-accent/10 border-accent/30",
   error: "text-danger bg-danger/10 border-danger/30",
 };
 
@@ -162,20 +162,20 @@ export function MediaLibraryPanel({
 
   return (
     <aside
-      className="shrink-0 min-h-0 bg-[#12151D] border-r border-[#202530] flex flex-col"
+      className="shrink-0 min-h-0 bg-surface border-r border-border flex flex-col"
       style={{ width }}
       aria-label="Media Library"
     >
       {/* Panel header */}
-      <div className="h-10 px-3 flex items-center justify-between gap-2 border-b border-[#202530] shrink-0">
+      <div className="h-10 px-3 flex items-center justify-between gap-2 border-b border-border shrink-0">
         <div className="flex items-center gap-2 min-w-0">
-          <FolderOpen size={14} className="text-[#D4AF37] shrink-0" />
+          <FolderOpen size={14} className="text-accent shrink-0" />
           <span className="text-xs font-semibold tracking-wide text-text-primary truncate">Media Library</span>
           <span className="text-[10px] font-mono text-text-muted">{items.length}</span>
         </div>
         <button
           onClick={onCollapse}
-          className="p-1 rounded text-text-muted hover:text-[#D4AF37] hover:bg-[#1B202A] transition-colors cursor-pointer"
+          className="p-1 rounded text-text-muted hover:text-accent hover:bg-surface transition-colors cursor-pointer"
           title="Sembunyikan Media Library"
           aria-label="Sembunyikan Media Library"
         >
@@ -195,7 +195,7 @@ export function MediaLibraryPanel({
             aria-selected={group === entry.id}
             className={`px-2.5 py-1 rounded-md text-[11px] font-semibold whitespace-nowrap transition-colors cursor-pointer ${
               group === entry.id
-                ? "bg-[#D4AF37]/15 text-[#D4AF37] border border-[#D4AF37]/40"
+                ? "bg-accent/15 text-accent border border-accent/40"
                 : "text-text-muted hover:text-text-primary border border-transparent"
             }`}
           >
@@ -212,12 +212,12 @@ export function MediaLibraryPanel({
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Cari aset…"
-            className="w-full h-7 pl-7 pr-2 rounded-md bg-[#0E1015] border border-[#2A3040] text-[11px] text-text-primary placeholder:text-text-muted focus:outline-none focus:border-[#D4AF37]/70"
+            className="w-full h-7 pl-7 pr-2 rounded-md bg-bg border border-border text-[11px] text-text-primary placeholder:text-text-muted focus:outline-none focus:border-accent/70"
           />
         </div>
         <button
           onClick={() => setView(view === "grid" ? "list" : "grid")}
-          className="p-1.5 rounded-md border border-[#2A3040] text-text-muted hover:text-[#D4AF37] hover:border-[#D4AF37]/50 transition-colors cursor-pointer"
+          className="p-1.5 rounded-md border border-border text-text-muted hover:text-accent hover:border-accent/50 transition-colors cursor-pointer"
           title={view === "grid" ? "Tampilan daftar" : "Tampilan grid"}
         >
           {view === "grid" ? <List size={12} /> : <LayoutGrid size={12} />}
@@ -242,8 +242,8 @@ export function MediaLibraryPanel({
               disabled={disabled}
               className={`px-2 py-0.5 rounded text-[10px] border transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-default ${
                 category === entry.id
-                  ? "border-[#D4AF37]/60 bg-[#D4AF37]/10 text-[#D4AF37]"
-                  : "border-[#252B38] text-text-muted hover:text-text-primary"
+                  ? "border-accent/60 bg-accent/10 text-accent"
+                  : "border-border text-text-muted hover:text-text-primary"
               }`}
             >
               {entry.label}
@@ -257,7 +257,7 @@ export function MediaLibraryPanel({
       <div className="flex-1 min-h-0 overflow-y-auto px-2 py-1">
         {visible.length === 0 ? (
           <div className="flex flex-col items-center justify-center gap-2 py-8 text-center">
-            <div className="w-9 h-9 rounded-xl bg-[#181C26] border border-[#252B38] flex items-center justify-center">
+            <div className="w-9 h-9 rounded-xl bg-surface border border-border flex items-center justify-center">
               <Film size={15} className="text-text-muted" />
             </div>
             <div className="text-[11px] text-text-muted">
@@ -266,7 +266,7 @@ export function MediaLibraryPanel({
             {items.length === 0 && (
               <button
                 onClick={onImportMedia}
-                className="text-[11px] text-[#D4AF37] hover:underline"
+                className="text-[11px] text-accent hover:underline"
               >
                 Impor media…
               </button>
@@ -283,8 +283,8 @@ export function MediaLibraryPanel({
                   title={`${item.name}${item.startTime !== undefined ? ` • mulai ${item.startTime.toFixed(2)}s` : ""}`}
                   className={`group relative text-left rounded-lg overflow-hidden border transition-colors cursor-pointer ${
                     active
-                      ? "border-[#D4AF37] ring-1 ring-[#D4AF37]/40 bg-[#1B202A]"
-                      : "border-[#252B38] bg-[#0E1015] hover:border-[#D4AF37]/60"
+                      ? "border-accent ring-1 ring-accent/40 bg-surface"
+                      : "border-border bg-bg hover:border-accent/60"
                   }`}
                 >
                   <div className="relative aspect-video bg-black/40 flex items-center justify-center overflow-hidden">
@@ -336,8 +336,8 @@ export function MediaLibraryPanel({
                   onClick={() => onSelectItem(item)}
                   className={`w-full flex items-center gap-2 px-2 py-1.5 rounded-md border text-left transition-colors cursor-pointer ${
                     active
-                      ? "border-[#D4AF37] bg-[#D4AF37]/10"
-                      : "border-transparent hover:border-[#2A3040] hover:bg-[#181C26]"
+                      ? "border-accent bg-accent/10"
+                      : "border-transparent hover:border-border hover:bg-surface"
                   }`}
                 >
                   <span className="shrink-0">{categoryIcon(item.category)}</span>
@@ -356,17 +356,17 @@ export function MediaLibraryPanel({
       </div>
 
       {/* Footer actions */}
-      <div className="p-2 border-t border-[#202530] flex items-center gap-1.5 shrink-0">
+      <div className="p-2 border-t border-border flex items-center gap-1.5 shrink-0">
         <button
           onClick={onImportMedia}
-          className="flex-1 h-7 rounded-md bg-[#D4AF37]/15 border border-[#D4AF37]/40 text-[#D4AF37] text-[11px] font-semibold flex items-center justify-center gap-1 hover:bg-[#D4AF37]/25 transition-colors cursor-pointer"
+          className="flex-1 h-7 rounded-md bg-accent/15 border border-accent/40 text-accent text-[11px] font-semibold flex items-center justify-center gap-1 hover:bg-accent/25 transition-colors cursor-pointer"
         >
           <Plus size={12} /> Impor Media
         </button>
         {onAddText && (
           <button
             onClick={onAddText}
-            className="h-7 px-2 rounded-md bg-surface border border-[#2A3040] text-text-secondary text-[11px] flex items-center gap-1 hover:border-[#D4AF37]/60 hover:text-[#D4AF37] transition-colors cursor-pointer"
+            className="h-7 px-2 rounded-md bg-surface border border-border text-text-secondary text-[11px] flex items-center gap-1 hover:border-accent/60 hover:text-accent transition-colors cursor-pointer"
             title="Tambah teks ke track T1"
           >
             <Type size={12} /> Teks

@@ -75,12 +75,40 @@ export interface ComposedShotPrompt {
    * location reference instead of silently dropping all but the first.
    */
   referenceImages?: string[];
+  /** Version of the prompt policy that produced this text. */
+  promptVersion: number;
 }
+
+/**
+ * Bump when a prompt policy changes (character block, anti-BGM line, style
+ * formatting). Jobs persist this so a retry can be compared with the prompt the
+ * user saw when they submitted it.
+ */
+export const SHOT_PROMPT_VERSION = 2;
 
 /** Flow renders one chip per reference; keep the prompt bar readable. */
 export const MAX_SHOT_REFERENCES = 3;
 
 const CHARACTER_HEADER = "Konsistensi karakter (pertahankan di setiap shot):";
+
+/**
+ * Flow Music owns the soundtrack. The video model must not invent its own BGM,
+ * otherwise the exported master mixes two competing scores. This line is added
+ * to every provider prompt, including shots without characters or references.
+ */
+export const NO_BGM_PROMPT_DIRECTION =
+  "Audio (wajib): jangan membuat, menambahkan, atau menyertakan musik latar (BGM), lagu, atau skor musik apa pun. BGM diisi terpisah oleh Flow Music; hasil video hanya memuat dialog dan ambience diegetik yang melekat pada aksi.";
+
+/**
+ * Last line of defence for every provider submission: even a prompt built
+ * outside the composer (a manual retry, a queued job from an older build) gets
+ * the anti-BGM direction exactly once.
+ */
+export function withNoBgmDirection(prompt: string): string {
+  const text = String(prompt || "").trim();
+  if (text.includes(NO_BGM_PROMPT_DIRECTION)) return text;
+  return text ? `${text}\n\n${NO_BGM_PROMPT_DIRECTION}` : NO_BGM_PROMPT_DIRECTION;
+}
 
 /**
  * The canvas seeds a new Character card with this copy. It is an input hint,
@@ -312,6 +340,7 @@ export function composeShotPrompt(params: {
   if (directions.length > 0) {
     blocks.push(`Arahan tambahan:\n${directions.map((line) => `- ${line}`).join("\n")}`);
   }
+  blocks.push(NO_BGM_PROMPT_DIRECTION);
 
   const header = [basePrompt, styleBlock ? `Gaya visual konsisten (terapkan di semua shot): ${styleBlock}` : ""]
     .filter(Boolean)
@@ -319,7 +348,15 @@ export function composeShotPrompt(params: {
   const trailingBlocks = blocks.filter((block) => !block.startsWith("Gaya visual konsisten"));
 
   if (!header && trailingBlocks.length === 0) {
-    return { prompt: basePrompt, basePrompt, characterIds, characterNames, referenceImage, referenceImages };
+    return {
+      prompt: basePrompt,
+      basePrompt,
+      characterIds,
+      characterNames,
+      referenceImage,
+      referenceImages,
+      promptVersion: SHOT_PROMPT_VERSION,
+    };
   }
 
   return {
@@ -329,5 +366,6 @@ export function composeShotPrompt(params: {
     characterNames,
     referenceImage,
     referenceImages,
+    promptVersion: SHOT_PROMPT_VERSION,
   };
 }

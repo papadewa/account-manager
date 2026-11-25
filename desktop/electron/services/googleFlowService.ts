@@ -35,7 +35,9 @@ import {
   type CanvasWebviewProvider,
 } from "./flowAutomation/canvasWebviewRegistry.js";
 import { flowSessionManager } from "./flowSessionManager.js";
-import { MAX_SHOT_REFERENCES } from "../../../shared/shotPrompt.js";
+import { ensureStudioSession } from "./studioQuotaGate.js";
+import { MAX_SHOT_REFERENCES, withNoBgmDirection } from "../../../shared/shotPrompt.js";
+import { resolveOmniFlashModel, snapOmniFlashDuration } from "../../../shared/omniFlash.js";
 
 export type FlowConnectionStatus =
   | "NOT_INITIALIZED"
@@ -72,10 +74,14 @@ export interface SubmitGenerationPayload {
   prompt: string;
   aspectRatio: "16:9" | "9:16" | "1:1";
   durationSeconds?: number;
+  /** Omni Flash revision chosen in the Director / Flow Canvas. */
+  videoModel?: string;
   shotNumber: number;
   referenceImagePath?: string;
   /** Every reference wired into the shot; the primary reference is first. */
   referenceImagePaths?: string[];
+  /** Prompt policy version supplied by the composer; recorded with the job. */
+  promptVersion?: number;
 }
 
 export function resolveReferenceImageFile(rawRef?: string): { filePath?: string; base64Data?: string; mimeType?: string } {
@@ -821,6 +827,16 @@ class GoogleFlowService {
     job?: FlowGenerationJob;
     error?: string;
   }> {
+    // Flow Music owns BGM. Enforce the direction at the submission boundary so
+    // every caller (canvas, Auto-Pilot, retries) sends the same instruction.
+    payload = { ...payload, prompt: withNoBgmDirection(payload.prompt) };
+
+    // Studio quota gate (fail-closed only when no active session exists).
+    const quotaGate = await ensureStudioSession();
+    if (!quotaGate.allowed) {
+      return { success: false, error: quotaGate.error || "Kuota Creative Studio tidak tersedia." };
+    }
+
     // 0. Project & Shot Validation Gate (Enforce persistent storage integrity)
     const project = studioProjectManager.getProject(payload.projectId);
     if (!project) {
@@ -843,11 +859,15 @@ class GoogleFlowService {
     // exact option the canvas node shows; Flow may only promote it to a longer
     // clip it can actually render, never to a shorter one.
     const flowAspect = normalizeFlowAspectRatio(payload.aspectRatio);
+    // The model decides which durations Flow can render, so it is resolved
+    // before the duration is snapped: a 5s shot on Omni 1.1 is submitted as 6s
+    // instead of being rejected by the settings sheet.
+    const flowModel = resolveOmniFlashModel(payload.videoModel || (project as any).videoModel);
     const requestedDuration =
       Number.isFinite(payload.durationSeconds) && Number(payload.durationSeconds) > 0
         ? Math.max(1, Math.round(Number(payload.durationSeconds)))
-        : 8;
-    const flowDuration = requestedDuration;
+        : flowModel.defaultDuration;
+    const flowDuration = snapOmniFlashDuration(flowModel.id, requestedDuration);
 
     const account = this.store.getAccount(payload.accountId);
     const profileId = account?.profileId || "default";
@@ -865,6 +885,7 @@ class GoogleFlowService {
       prompt: payload.prompt,
       aspectRatio: flowAspect,
       durationSeconds: flowDuration,
+      videoModel: flowModel.id,
       shotNumber: payload.shotNumber,
       submissionState: "SUBMITTING",
       providerState: "PENDING",
@@ -875,6 +896,8 @@ class GoogleFlowService {
       requestedConfig: {
         aspectRatio: flowAspect,
         durationSeconds: flowDuration,
+        videoModel: flowModel.id,
+        promptVersion: payload.promptVersion,
       },
     });
 
@@ -959,6 +982,7 @@ class GoogleFlowService {
       config: {
         aspectRatio: flowAspect,
         durationSeconds: flowDuration,
+        videoModel: flowModel.id,
         mode: "video",
       },
       shotNumber: payload.shotNumber,
@@ -980,6 +1004,7 @@ class GoogleFlowService {
         promptFingerprint: payload.prompt.slice(0, 100),
         aspectRatio: flowAspect,
         durationSeconds: flowDuration,
+        videoModel: flowModel.id,
         mode: "video",
       },
     });
@@ -989,7 +1014,7 @@ class GoogleFlowService {
       status: "CONFIGURING",
       stage: "GENERATION_READY",
       progressPercent: 15,
-      statusMessage: `Mengonfigurasi rasio ${flowAspect} dan durasi ${flowDuration}s...`,
+      statusMessage: `Mengonfigurasi ${flowModel.shortLabel} · ${flowAspect} · ${flowDuration}s...`,
     });
     this.broadcastJobUpdate(job.jobId);
 
@@ -997,6 +1022,7 @@ class GoogleFlowService {
       const configRes = await flowPageAgent.applyConfiguration(bridge, {
         aspectRatio: flowAspect,
         durationSeconds: flowDuration,
+        videoModel: flowModel.id,
         mode: "video",
       });
 
@@ -1016,6 +1042,11 @@ class GoogleFlowService {
           `FLOW_ASPECT_MISMATCH: diminta ${flowAspect}, Flow menerapkan ${configRes.appliedAspect}.`
         );
       }
+      if (configRes.appliedModel !== flowModel.id) {
+        throw new Error(
+          `FLOW_MODEL_MISMATCH: diminta ${flowModel.label}, Flow menerapkan ${configRes.appliedModel || "model tidak terbaca"}.`
+        );
+      }
 
       // Verify Active Configuration Gate
       studioJobManager.updateJob(job.jobId, {
@@ -1025,11 +1056,13 @@ class GoogleFlowService {
         appliedConfig: {
           aspectRatio: configRes.appliedAspect,
           durationSeconds: configRes.appliedDuration,
+          videoModel: configRes.appliedModel,
           mode: "video",
         },
         verifiedConfig: {
           aspectRatio: configRes.appliedAspect,
           durationSeconds: configRes.appliedDuration,
+          videoModel: configRes.appliedModel,
           mode: "video",
           verifiedAt: Date.now(),
         },

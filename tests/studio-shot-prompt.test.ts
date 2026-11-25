@@ -9,7 +9,11 @@ import {
   resolveCanvasEdges,
   shotNodeId,
 } from "../desktop/src/studio/canvasGraph";
-import { composeShotPrompt, resolveShotCharacterIds } from "../shared/shotPrompt";
+import {
+  NO_BGM_PROMPT_DIRECTION,
+  composeShotPrompt,
+  resolveShotCharacterIds,
+} from "../shared/shotPrompt";
 
 const characters = [
   { id: "@hero", name: "Rina", description: "rambut pendek hitam, jaket kulit cokelat" },
@@ -56,14 +60,15 @@ describe("Shot prompt composition", () => {
     expect(composed.prompt.match(/Rina:/g)).toHaveLength(1);
   });
 
-  it("leaves the prompt untouched when no character is attached", () => {
+  it("leaves the visual prompt untouched when no character is attached", () => {
     const composed = composeShotPrompt({
       shot: shot(),
       characters,
       edges: [{ source: "char-@hero", target: shotNodeId("s2") }],
     });
 
-    expect(composed.prompt).toBe("Wide shot, senja sinematik");
+    expect(composed.prompt).toContain("Wide shot, senja sinematik");
+    expect(composed.prompt).toContain(NO_BGM_PROMPT_DIRECTION);
     expect(composed.characterIds).toEqual([]);
   });
 
@@ -273,7 +278,8 @@ describe("Video prompt speaks only explicit dialogue", () => {
   it("adds no speech block for a shot without dialogue", () => {
     const composed = composeShotPrompt({ shot: shot() });
 
-    expect(composed.prompt).toBe("Wide shot, senja sinematik");
+    expect(composed.prompt).toContain("Wide shot, senja sinematik");
+    expect(composed.prompt).toContain(NO_BGM_PROMPT_DIRECTION);
     expect(composed.prompt).not.toContain("Dialog");
   });
 });
@@ -400,7 +406,8 @@ describe("Canvas text and reference cards reach the prompt", () => {
       ],
     });
 
-    expect(composed.prompt).toBe("Wide shot, senja sinematik");
+    expect(composed.prompt).toContain("Wide shot, senja sinematik");
+    expect(composed.prompt).toContain(NO_BGM_PROMPT_DIRECTION);
   });
 });
 
@@ -482,7 +489,8 @@ describe("Unfilled character cards never reach the prompt", () => {
       edges: [{ source: "char-@karakter_1", target: shotNodeId("s1") }],
     });
 
-    expect(composed.prompt).toBe("Wide shot, senja sinematik");
+    expect(composed.prompt).toContain("Wide shot, senja sinematik");
+    expect(composed.prompt).toContain(NO_BGM_PROMPT_DIRECTION);
     expect(composed.characterIds).toEqual([]);
   });
 
@@ -509,7 +517,8 @@ describe("Unfilled character cards never reach the prompt", () => {
     const prompt = String(
       workflow.nodes.find((node) => node.id === "node-shot-s1")?.config?.prompt
     );
-    expect(prompt).toBe("Wide shot, senja sinematik");
+    expect(prompt).toContain("Wide shot, senja sinematik");
+    expect(prompt).toContain(NO_BGM_PROMPT_DIRECTION);
     expect(prompt).not.toContain("Deskripsi ciri visual");
   });
 
