@@ -16,11 +16,13 @@ import { isDirectorStageId } from "../../shared/directorStage.js";
 // Init portable BEFORE any store/settings import side-effects that call app.getPath
 const _portableInit = initPortable();
 
-// Windows identity for the taskbar and notifications. Windows 11 resolves a
-// running app's taskbar icon from its AppUserModelID identity, not from the
-// window icon, so the dev launcher registers its own identity (see
-// ensureDevTaskbarIdentity) while packaged builds use the electron-builder one.
-const PACKAGED_APP_ID = "com.accountmanager.app";
+// Windows identity for the taskbar and notifications. Windows 10/11 resolves a
+// running app's taskbar icon from its AppUserModelID identity (matching Start Menu
+// shortcuts or cached AUMID icons) before falling back to the exe/window icon.
+// Use a dedicated packaged AUMID that does not collide with stale Electron.lnk
+// dev shortcuts previously bound to "com.accountmanager.app".
+const PACKAGED_APP_ID = "com.accountmanager.desktop";
+const LEGACY_POISONED_APP_ID = "com.accountmanager.app";
 const DEV_APP_ID = "com.accountmanager.dev";
 try {
   app.setName("Account Manager");
@@ -59,6 +61,38 @@ function getAppIconPath(): string | undefined {
 }
 
 /**
+ * Removes any leftover Electron.lnk in Start Menu that hijacks our AUMID
+ * (created when an older dev build sent Windows notifications under
+ * "com.accountmanager.app"), which otherwise forces Windows 10/11 taskbar
+ * buttons to render Electron's atom icon.
+ */
+function cleanupStaleElectronShortcut(): void {
+  if (process.platform !== "win32") return;
+  try {
+    const programsDir = path.join(
+      app.getPath("appData"),
+      "Microsoft",
+      "Windows",
+      "Start Menu",
+      "Programs"
+    );
+    const electronLnk = path.join(programsDir, "Electron.lnk");
+    if (!fs.existsSync(electronLnk)) return;
+    const details = shell.readShortcutLink(electronLnk);
+    const aumid = (details?.appUserModelId || "").toLowerCase();
+    const target = (details?.target || "").toLowerCase();
+    if (
+      (aumid === LEGACY_POISONED_APP_ID || aumid === PACKAGED_APP_ID || aumid === DEV_APP_ID) &&
+      target.endsWith("electron.exe")
+    ) {
+      fs.unlinkSync(electronLnk);
+    }
+  } catch (error: any) {
+    console.warn("[app] stale Electron.lnk cleanup skipped:", error?.message);
+  }
+}
+
+/**
  * Windows resolves a running app's taskbar button through its AppUserModelID,
  * so an unpackaged dev run otherwise inherits electron.exe's logo. A per-user
  * Start Menu shortcut that carries our AUMID plus the Account Manager icon gives
@@ -67,6 +101,7 @@ function getAppIconPath(): string | undefined {
 function ensureDevTaskbarIdentity(iconPath?: string): void {
   if (app.isPackaged || process.platform !== "win32") return;
   try {
+    cleanupStaleElectronShortcut();
     app.setAppUserModelId(DEV_APP_ID);
     const programsDir = path.join(
       app.getPath("appData"),
@@ -95,6 +130,34 @@ function ensureDevTaskbarIdentity(iconPath?: string): void {
     );
   } catch (error: any) {
     console.warn("[app] dev taskbar identity skipped:", error?.message);
+  }
+}
+
+/**
+ * Packaged portable builds extract to a random %TEMP% folder on each run.
+ * Registering HKCU\Software\Classes\AppUserModelId\<PACKAGED_APP_ID> with an
+ * extracted icon inside the portable Data/icons directory keeps Windows 10/11
+ * taskbar and toast notifications branded with the Account Manager icon from
+ * any copy-paste location without polluting Start Menu with stale shortcuts.
+ */
+function ensurePackagedTaskbarIdentity(iconPath?: string): void {
+  if (!app.isPackaged || process.platform !== "win32") return;
+  try {
+    cleanupStaleElectronShortcut();
+    app.setAppUserModelId(PACKAGED_APP_ID);
+    const pngCandidate = path.join(__dirname, "icon.png");
+    const sourceIcon = fs.existsSync(pngCandidate) ? pngCandidate : iconPath;
+    if (!sourceIcon || !fs.existsSync(sourceIcon)) return;
+    const ext = path.extname(sourceIcon) || ".png";
+    const iconsDir = getIconsDir();
+    fs.mkdirSync(iconsDir, { recursive: true });
+    const targetIcon = path.join(iconsDir, `app-icon${ext}`);
+    fs.writeFileSync(targetIcon, fs.readFileSync(sourceIcon));
+    const regKey = `HKCU\\Software\\Classes\\AppUserModelId\\${PACKAGED_APP_ID}`;
+    execFile("reg.exe", ["add", regKey, "/v", "DisplayName", "/t", "REG_SZ", "/d", "Account Manager", "/f"], () => {});
+    execFile("reg.exe", ["add", regKey, "/v", "IconUri", "/t", "REG_SZ", "/d", targetIcon, "/f"], () => {});
+  } catch (error: any) {
+    console.warn("[app] packaged taskbar identity skipped:", error?.message);
   }
 }
 
@@ -4769,9 +4832,11 @@ app.whenReady().then(async ()=>{
     }
   });
 
-  // Register the dev taskbar identity before the window exists, so Windows
+  // Register the Windows taskbar identity before the window exists, so Windows
   // groups the button under the Account Manager icon rather than Electron's.
-  ensureDevTaskbarIdentity(getAppIconPath());
+  const resolvedAppIconPath = getAppIconPath();
+  ensureDevTaskbarIdentity(resolvedAppIconPath);
+  ensurePackagedTaskbarIdentity(resolvedAppIconPath);
   createMainWindow();
   startSleepingTabsMonitor();
 
