@@ -2,7 +2,7 @@ import React, { useEffect, useId, useState } from "react";
 import { streakUnlockDays } from "../../../shared/studioSkins";
 import type { StudioQuotaStatus } from "../../../shared/api-types";
 import { syncStudioSkinWithStreak } from "./studioSkinTheme";
-import { UNLOCKABLES, unlockedCount } from "../theme/unlockLadder";
+import { UNLOCKABLES, unlockedCount, type UnlockTier } from "../theme/unlockLadder";
 
 const FLAME_PATH =
   "M8.5 14.5A2.5 2.5 0 0 0 11 12c0-1.38-.5-2-1-3-1.072-2.143-.224-4.054 2-6 .5 2.5 2 4.9 4 6.5 2 1.6 3 3.5 3 5.5a7 7 0 1 1-14 0c0-1.153.433-2.294 1-3a2.5 2.5 0 0 0 2.5 2.5z";
@@ -34,10 +34,10 @@ const fill = (template: string, values: Record<string, string | number>) =>
 
 /**
  * Winstreak indicator for the sidebar header strip: the current streak as text
- * plus one square per day of the streak target. Skins are equipped in
- * Settings → Appearance; this badge only reports how many are unlocked.
+ * plus one square per day of the streak target. Skins and themes are equipped
+ * in Settings → Appearance; this badge only reports how many are unlocked.
  */
-export const StudioStreakBadge: React.FC<{ t: any }> = ({ t }) => {
+export const StudioStreakBadge: React.FC<{ t: any; tier: UnlockTier }> = ({ t, tier }) => {
   const [status, setStatus] = useState<StudioQuotaStatus | null>(null);
   const [offline, setOffline] = useState(false);
   const [open, setOpen] = useState(false);
@@ -56,7 +56,7 @@ export const StudioStreakBadge: React.FC<{ t: any }> = ({ t }) => {
         if (next) {
           setStatus(next);
           setOffline(false);
-          syncStudioSkinWithStreak(streakUnlockDays(next.streak));
+          syncStudioSkinWithStreak(streakUnlockDays(next.streak), tier);
         } else {
           setOffline(true);
         }
@@ -70,7 +70,7 @@ export const StudioStreakBadge: React.FC<{ t: any }> = ({ t }) => {
       mounted = false;
       clearInterval(timer);
     };
-  }, []);
+  }, [tier]);
 
   useEffect(() => {
     if (!open) return;
@@ -88,7 +88,7 @@ export const StudioStreakBadge: React.FC<{ t: any }> = ({ t }) => {
   const longest = Math.max(0, Number(streak?.longest) || 0);
   const bonusUnits = Math.max(0, Number(status?.bonusUnits) || 0);
   const bonusPerTarget = Math.max(0, Number(status?.streakBonusUnits) || 0);
-  const unlocked = unlockedCount(streakUnlockDays(streak));
+  const unlocked = unlockedCount(tier, streakUnlockDays(streak));
   const dayWord = (days: number) => (days === 1 ? t.skinDay : t.skinDays);
 
   // A failed poll keeps the last known streak, so say so instead of showing

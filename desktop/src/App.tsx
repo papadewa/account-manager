@@ -81,10 +81,10 @@ import { CreativeStudioView } from "./studio/CreativeStudioView";
 import { StudioQuotaBadge } from "./studio/StudioQuotaBadge";
 import { StudioStreakBadge } from "./studio/StudioStreakBadge";
 import { StudioSkinPicker } from "./studio/StudioSkinPicker";
-import { initializeStudioSkinTheme } from "./studio/studioSkinTheme";
+import { initializeStudioSkinTheme, syncStudioSkinWithStreak } from "./studio/studioSkinTheme";
 import { ThemeGallery } from "./theme/ThemeGallery";
-import { resolveUnlockedThemeId } from "./theme/themeUnlocks";
-import { touchWinstreak, winstreakDaysFrom } from "./lib/winstreak";
+import { rememberUnlocked, resolveUnlockedThemeId } from "./theme/unlockLadder";
+import { touchWinstreak, unlockTierFromEntitlement, winstreakDaysFrom } from "./lib/winstreak";
 import {
   APPEARANCE_DEFAULTS,
   applyAppearance,
@@ -596,9 +596,18 @@ export default function App(){
     window.addEventListener("focus", sync);
     return ()=>{ mounted = false; clearInterval(timer); window.removeEventListener("focus", sync); };
   },[]);
+  // Unlock tier comes from the cached entitlement, so a LIFETIME license keeps
+  // every cosmetic open even while the quota server is unreachable.
+  const unlockTier = useMemo(() => unlockTierFromEntitlement(entitlement), [entitlement]);
   // An unreadable streak counts as 0, so a saved identity that the streak no
   // longer unlocks is never applied or shown as the active theme.
-  const activeThemeId = resolveUnlockedThemeId(appSettings.themeId, winstreakDays ?? 0);
+  const activeThemeId = resolveUnlockedThemeId(appSettings.themeId, unlockTier, winstreakDays ?? 0);
+  // Keep cosmetics opened with a winstreak, and apply the saved skin once both
+  // the tier and the streak are known (see `rememberUnlocked`).
+  useEffect(()=>{
+    rememberUnlocked(unlockTier, winstreakDays ?? 0);
+    syncStudioSkinWithStreak(winstreakDays ?? 0, unlockTier);
+  },[unlockTier, winstreakDays]);
   // Theme Engine V2: theme identity + visual style + background controls.
   // Normalized once per change, then written to CSS tokens by the engine.
   const themeAppearance: AppearanceSettings = useMemo(()=>normalizeAppearance({
@@ -2783,7 +2792,7 @@ export default function App(){
 
           {/* Sidebar collapse control */}
           <div className="px-3 pt-2 pb-1 flex items-center justify-between gap-2 shrink-0">
-            {!collapsedSidebar && <StudioStreakBadge t={t} />}
+            {!collapsedSidebar && <StudioStreakBadge t={t} tier={unlockTier} />}
             <button
               onClick={()=>{
                 const next = !collapsedSidebar;
@@ -5273,6 +5282,7 @@ export default function App(){
                     <StudioSkinPicker
                       t={t}
                       streakDays={winstreakDays}
+                      tier={unlockTier}
                       appliedThemeId={activeThemeId}
                       onThemeChange={(themeId)=>updateAppearanceSettings({ themeId })}
                     />

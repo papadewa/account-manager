@@ -131,7 +131,7 @@
       ],
       "icon": "desktop/build/icon.ico",
       "artifactName": "Account-Manager-v${version}-Windows-${arch}-Portable.${ext}",
-      "signAndEditExecutable": false,
+      "signAndEditExecutable": true,
       "verifyUpdateCodeSignature": false
     },
     "portable": {

@@ -1,10 +1,6 @@
-import {
-  findStudioSkin,
-  streakUnlockDays,
-  type StudioSkin,
-} from "../../../shared/studioSkins";
+import { findStudioSkin, type StudioSkin } from "../../../shared/studioSkins";
 import { findTheme } from "../theme/themes";
-import { isUnlockableUnlocked } from "../theme/unlockLadder";
+import { isUnlockableUnlocked, type UnlockTier } from "../theme/unlockLadder";
 
 export const STUDIO_SKIN_STORAGE_KEY = "studio_skin";
 export const STUDIO_SKIN_CHANGE_EVENT = "studio:skin-changed";
@@ -35,10 +31,14 @@ function saveEquippedStudioSkinId(id: string | null): void {
   } catch {}
 }
 
-/** The saved skin when the streak has unlocked it, otherwise null. */
-function resolveEquippedStudioSkin(id: string, streakDays: number): StudioSkin | null {
+/** The saved skin when the tier and streak unlock it, otherwise null. */
+function resolveEquippedStudioSkin(
+  id: string,
+  streakDays: number,
+  tier: UnlockTier
+): StudioSkin | null {
   const skin = findStudioSkin(id);
-  return skin && isUnlockableUnlocked({ kind: "skin", skin }, streakDays) ? skin : null;
+  return skin && isUnlockableUnlocked({ kind: "skin", skin }, tier, streakDays) ? skin : null;
 }
 
 /** Applies a skin's accent palette, or restores the theme's base palette. */
@@ -62,9 +62,13 @@ function applyStudioSkin(skin: StudioSkin | null): void {
 }
 
 /** Persists, applies and broadcasts the equipped skin (null clears it). */
-export function equipStudioSkin(id: string | null, streakDays: number): void {
+export function equipStudioSkin(
+  id: string | null,
+  streakDays: number,
+  tier: UnlockTier
+): void {
   if (!canUseDom()) return;
-  const skin = id ? resolveEquippedStudioSkin(id, streakDays) : null;
+  const skin = id ? resolveEquippedStudioSkin(id, streakDays, tier) : null;
   // Ignore skins that are still locked for the known streak.
   if (id && !skin) return;
   activeSkin = skin;
@@ -73,11 +77,11 @@ export function equipStudioSkin(id: string | null, streakDays: number): void {
   window.dispatchEvent(new CustomEvent(STUDIO_SKIN_CHANGE_EVENT));
 }
 
-/** Drops a saved skin the streak no longer unlocks, then re-applies it. */
-export function syncStudioSkinWithStreak(streakDays: number): void {
+/** Drops a saved skin this tier no longer unlocks, then re-applies it. */
+export function syncStudioSkinWithStreak(streakDays: number, tier: UnlockTier): void {
   if (!canUseDom()) return;
   const savedId = readEquippedStudioSkinId();
-  const skin = savedId ? resolveEquippedStudioSkin(savedId, streakDays) : null;
+  const skin = savedId ? resolveEquippedStudioSkin(savedId, streakDays, tier) : null;
   if (savedId && !skin) saveEquippedStudioSkinId(null);
   activeSkin = skin;
   applyStudioSkin(skin);
@@ -87,8 +91,10 @@ export function syncStudioSkinWithStreak(streakDays: number): void {
 let initialized = false;
 
 /**
- * Applies the saved skin at startup and re-applies it whenever the theme
- * switches, so the stored skin always has a palette for the active mode.
+ * Wires the skin to theme switches and to Theme Engine V2 palette rewrites.
+ * The saved skin is not restored here: the caller syncs it once the local tier
+ * and the streak are known, so a LIFETIME skin is never cleared by an early
+ * FREE read.
  */
 export function initializeStudioSkinTheme(): void {
   if (initialized || !canUseDom()) return;
@@ -119,12 +125,4 @@ export function initializeStudioSkinTheme(): void {
     document.documentElement.style.setProperty("--t-accent-hover", palette.accentHover);
     document.documentElement.style.setProperty("--t-accent-2", palette.accent2);
   });
-
-  const api = (window as any).api;
-  if (api?.studioGetQuotaStatus) {
-    api
-      .studioGetQuotaStatus()
-      .then((status: any) => syncStudioSkinWithStreak(streakUnlockDays(status?.streak)))
-      .catch(() => {});
-  }
 }

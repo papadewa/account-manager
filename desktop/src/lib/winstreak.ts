@@ -8,6 +8,7 @@
  */
 import type { StudioQuotaStatus } from "../../../shared/api-types";
 import { streakUnlockDays } from "../../../shared/studioSkins";
+import type { UnlockTier } from "../theme/unlockLadder";
 
 type WinstreakBridge = {
   studioStreakTouch?: () => Promise<StudioQuotaStatus | null>;
@@ -22,6 +23,19 @@ function bridge(): WinstreakBridge | null {
 /** Days that count for unlocks: the best streak ever reached. */
 export function winstreakDaysFrom(status: StudioQuotaStatus | null | undefined): number {
   return streakUnlockDays(status?.streak);
+}
+
+/**
+ * Unlock tier from the locally cached entitlement, so a LIFETIME license keeps
+ * every cosmetic open even when the quota server cannot be reached.
+ */
+export function unlockTierFromEntitlement(entitlement: unknown): UnlockTier {
+  const license = (entitlement as { license?: Record<string, unknown> } | null)?.license || {};
+  const plan = String(license.plan ?? "").trim().toUpperCase();
+  const type = String(license.licenseType ?? "").trim().toUpperCase();
+  if (type === "LIFETIME" || plan === "LIFETIME") return "LIFETIME";
+  if (plan && plan !== "FREE") return "PRO";
+  return "FREE";
 }
 
 /**

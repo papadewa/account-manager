@@ -14,12 +14,13 @@ import {
   STUDIO_STREAK_TARGET_DAYS,
   getWibDayBucket,
 } from "../shared/studioQuota.js";
+import { STUDIO_SKINS, findStudioSkin } from "../shared/studioSkins.js";
 import {
-  STUDIO_SKINS,
-  STUDIO_SKIN_UNLOCK_STEP_DAYS,
-  findStudioSkin,
-} from "../shared/studioSkins.js";
-import { UNLOCKABLES, isUnlockableUnlocked } from "../desktop/src/theme/unlockLadder.js";
+  UNLOCKABLES,
+  isUnlockableUnlocked,
+  unlockDaysOf,
+  type UnlockTier,
+} from "../desktop/src/theme/unlockLadder.js";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 // 10:00 WIB, a comfortable mid-day anchor for every simulated session.
@@ -242,27 +243,33 @@ describe("advanceStudioStreak", () => {
   });
 });
 
-const unlockedSkins = (streakDays: number) =>
-  UNLOCKABLES.filter((item) => item.kind === "skin" && isUnlockableUnlocked(item, streakDays));
+const unlockedSkins = (tier: UnlockTier, streakDays: number) =>
+  UNLOCKABLES.filter(
+    (item) => item.kind === "skin" && isUnlockableUnlocked(item, tier, streakDays)
+  );
 
 describe("winstreak skins", () => {
   it("ships seven distinct skins that are all locked at the start", () => {
     expect(STUDIO_SKINS).toHaveLength(7);
     expect(new Set(STUDIO_SKINS.map((skin) => skin.id)).size).toBe(7);
-    expect(unlockedSkins(0)).toHaveLength(0);
-    expect(STUDIO_SKINS[0].unlockStreakDays).toBe(STUDIO_SKIN_UNLOCK_STEP_DAYS);
+    expect(unlockedSkins("FREE", 0)).toHaveLength(0);
+    expect(unlockedSkins("PRO", 0)).toHaveLength(0);
+    expect(STUDIO_SKINS[0].unlockRank).toBe(1);
   });
 
-  it("unlocks one more skin at every multiple of the winstreak step", () => {
+  it("prices the seven skins at 7 days on FREE and 3 days on PRO", () => {
     STUDIO_SKINS.forEach((skin, index) => {
-      const threshold = STUDIO_SKIN_UNLOCK_STEP_DAYS * (index + 1);
       const item = { kind: "skin" as const, skin };
-      expect(skin.unlockStreakDays).toBe(threshold);
-      expect(isUnlockableUnlocked(item, threshold - 1)).toBe(false);
-      expect(isUnlockableUnlocked(item, threshold)).toBe(true);
+      expect(skin.unlockRank).toBe(index + 1);
+      expect(unlockDaysOf(item, "FREE")).toBe(7 * (index + 1));
+      expect(unlockDaysOf(item, "PRO")).toBe(3 * (index + 1));
     });
-    expect(unlockedSkins(STUDIO_SKIN_UNLOCK_STEP_DAYS * 3)).toHaveLength(3);
-    expect(unlockedSkins(STUDIO_SKIN_UNLOCK_STEP_DAYS * 7)).toHaveLength(7);
+    expect(unlockedSkins("FREE", 21)).toHaveLength(3);
+    expect(unlockedSkins("PRO", 21)).toHaveLength(7);
+  });
+
+  it("opens every skin for LIFETIME without a winstreak", () => {
+    expect(unlockedSkins("LIFETIME", 0)).toHaveLength(7);
   });
 
   it("ignores unknown, missing, or empty skin ids", () => {

@@ -3,11 +3,11 @@
  *
  * A skin is purely cosmetic: it swaps the application accent palette (the
  * `--t-accent` tokens that drive highlights, active nav items and buttons).
- * Every skin starts locked. One unlocks each time the winstreak reaches another
- * multiple of {@link STUDIO_SKIN_UNLOCK_STEP_DAYS} days, so the first skin needs
- * a 7-day streak and the last one needs 49 days. The lock rule itself lives with
- * the rest of the winstreak ladder (`desktop/src/theme/unlockLadder.ts`); this
- * module is pure catalog data and is safe to import from any process.
+ * Every skin starts locked. Each skin carries its position on the winstreak
+ * ladder (rank 1–7); the tier decides how many streak days a rank costs (FREE
+ * 7, PRO 3, LIFETIME none). That rule lives in
+ * `desktop/src/theme/unlockLadder.ts`; this module is pure catalog data and is
+ * safe to import from any process.
  */
 
 export type StudioSkinId =
@@ -30,16 +30,13 @@ export interface StudioSkin {
   id: StudioSkinId;
   /** Translation key for the skin name, resolved by the UI. */
   labelKey: string;
-  /** Winstreak (in days) required before the skin can be equipped. */
-  unlockStreakDays: number;
+  /** Position on the unlock ladder (1 = first unlock); the tier prices it. */
+  unlockRank: number;
   dark: StudioSkinPalette;
   light: StudioSkinPalette;
 }
 
-/** Winstreak days between two consecutive skin unlocks. */
-export const STUDIO_SKIN_UNLOCK_STEP_DAYS = 7;
-
-const SKIN_DEFINITIONS: Array<Omit<StudioSkin, "unlockStreakDays">> = [
+const SKIN_DEFINITIONS: Array<Omit<StudioSkin, "unlockRank">> = [
   {
     id: "tembaga",
     labelKey: "skinTembagaName",
@@ -84,10 +81,10 @@ const SKIN_DEFINITIONS: Array<Omit<StudioSkin, "unlockStreakDays">> = [
   },
 ];
 
-/** Ordered by unlock threshold: 7, 14, 21, 28, 35, 42, 49 days. */
+/** Ordered by unlock rank: 1 through 7, priced by the active tier. */
 export const STUDIO_SKINS: StudioSkin[] = SKIN_DEFINITIONS.map((skin, index) => ({
   ...skin,
-  unlockStreakDays: STUDIO_SKIN_UNLOCK_STEP_DAYS * (index + 1),
+  unlockRank: index + 1,
 }));
 
 /** Catalog lookup by id; says nothing about whether the skin is unlocked. */

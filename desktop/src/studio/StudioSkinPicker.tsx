@@ -4,10 +4,13 @@ import { findStudioSkin } from "../../../shared/studioSkins";
 import { findTheme } from "../theme/themes";
 import {
   UNLOCKABLES,
+  UNLOCK_CHANGE_EVENT,
   isUnlockableUnlocked,
+  rememberUnlocked,
   unlockDaysOf,
   unlockedCount,
   type Unlockable,
+  type UnlockTier,
 } from "../theme/unlockLadder";
 import {
   STUDIO_SKIN_CHANGE_EVENT,
@@ -21,25 +24,28 @@ const backgroundPreview = (file: string) => `assets/themes/thumbnails/${file}`;
 /**
  * Winstreak unlocks for Settings → Appearance.
  *
- * Accent skins and theme identities are one list on one ladder (7 days, then
- * every following multiple of 7) with one lock rule, so theme and skin always
- * agree. An unreadable streak counts as 0 — the app then renders its base
- * palette and nothing in the list is selectable, for every tier alike.
+ * Accent skins and theme identities are one ranked list with one lock rule, so
+ * theme and skin always agree. The tier only prices a rank: FREE pays 7 streak
+ * days per rank, PRO pays 3, LIFETIME pays none. An unreadable streak counts as
+ * 0; a LIFETIME license still shows everything open.
  */
 export const StudioSkinPicker: React.FC<{
   t: any;
   /** Best winstreak reached, or null while the server status is unavailable. */
   streakDays: number | null;
+  /** Tier from the locally cached entitlement. */
+  tier: UnlockTier;
   /** Identity currently rendered by the theme engine. */
   appliedThemeId: string;
   onThemeChange: (themeId: string) => void;
-}> = ({ t, streakDays, appliedThemeId, onThemeChange }) => {
+}> = ({ t, streakDays, tier, appliedThemeId, onThemeChange }) => {
   const [equippedId, setEquippedId] = useState<string>(readEquippedStudioSkinId);
+  const [, setUnlockRevision] = useState(0);
   const unlockDays = Math.max(0, Number(streakDays) || 0);
   const appliedTheme = findTheme(appliedThemeId);
   const equipped = findStudioSkin(equippedId);
   const unlockLabel = (days: number) => String(t.skinUnlockAt).replace("{n}", String(days));
-  const isLocked = (item: Unlockable) => !isUnlockableUnlocked(item, unlockDays);
+  const isLocked = (item: Unlockable) => !isUnlockableUnlocked(item, tier, unlockDays);
 
   const isActive = (item: Unlockable) =>
     item.kind === "skin"
@@ -56,19 +62,25 @@ export const StudioSkinPicker: React.FC<{
   const dayWord = unlockDays === 1 ? t.skinDay : t.skinDays;
 
   useEffect(() => {
-    syncStudioSkinWithStreak(unlockDays);
-  }, [unlockDays]);
+    rememberUnlocked(tier, unlockDays);
+    syncStudioSkinWithStreak(unlockDays, tier);
+  }, [tier, unlockDays]);
 
   useEffect(() => {
     const onSkinChange = () => setEquippedId(readEquippedStudioSkinId());
+    const onUnlocksChange = () => setUnlockRevision((value) => value + 1);
     window.addEventListener(STUDIO_SKIN_CHANGE_EVENT, onSkinChange);
-    return () => window.removeEventListener(STUDIO_SKIN_CHANGE_EVENT, onSkinChange);
+    window.addEventListener(UNLOCK_CHANGE_EVENT, onUnlocksChange);
+    return () => {
+      window.removeEventListener(STUDIO_SKIN_CHANGE_EVENT, onSkinChange);
+      window.removeEventListener(UNLOCK_CHANGE_EVENT, onUnlocksChange);
+    };
   }, []);
 
   const select = (item: Unlockable) => {
     if (isLocked(item)) return;
     if (item.kind === "theme") onThemeChange(item.theme.id);
-    else equipStudioSkin(item.skin.id, unlockDays);
+    else equipStudioSkin(item.skin.id, unlockDays, tier);
   };
 
   return (
@@ -78,7 +90,7 @@ export const StudioSkinPicker: React.FC<{
           <Flame size={14} className="text-accent" /> {t.skinTitle}
         </div>
         <span className="text-[10px] font-mono text-accent">
-          {unlockedCount(unlockDays)}/{UNLOCKABLES.length}
+          {unlockedCount(tier, unlockDays)}/{UNLOCKABLES.length}
         </span>
       </div>
       <div className="text-xs text-text-muted mt-1">{t.skinDesc}</div>
@@ -88,7 +100,7 @@ export const StudioSkinPicker: React.FC<{
       <div className="mt-2 text-[10px] text-text-muted">
         {t.skinStreakNow}: <span className="font-mono text-accent">{unlockDays}</span> {dayWord}
         {nextLocked
-          ? ` • ${nameOf(nextLocked)} — ${unlockLabel(unlockDaysOf(nextLocked))}`
+          ? ` • ${nameOf(nextLocked)} — ${unlockLabel(unlockDaysOf(nextLocked, tier))}`
           : ` • ${t.skinAllUnlocked}`}
       </div>
 
@@ -103,7 +115,7 @@ export const StudioSkinPicker: React.FC<{
               disabled={locked}
               aria-pressed={active}
               onClick={() => select(item)}
-              title={locked ? unlockLabel(unlockDaysOf(item)) : nameOf(item)}
+              title={locked ? unlockLabel(unlockDaysOf(item, tier)) : nameOf(item)}
               className={`group overflow-hidden rounded-xl border text-left transition-colors ${
                 active
                   ? "border-accent ring-1 ring-accent/40"
@@ -141,7 +153,7 @@ export const StudioSkinPicker: React.FC<{
                 </span>
                 {locked ? (
                   <span className="flex shrink-0 items-center gap-0.5 font-mono text-[9px] text-text-muted">
-                    <Lock size={11} /> {unlockDaysOf(item)}
+                    <Lock size={11} /> {unlockDaysOf(item, tier)}
                   </span>
                 ) : active ? (
                   <Check size={12} className="shrink-0 text-accent" />
@@ -159,7 +171,7 @@ export const StudioSkinPicker: React.FC<{
       {equipped && (
         <button
           type="button"
-          onClick={() => equipStudioSkin(null, unlockDays)}
+          onClick={() => equipStudioSkin(null, unlockDays, tier)}
           className="mt-2 text-[10px] text-text-muted hover:text-accent transition-colors"
         >
           {t.skinResetAccent}
