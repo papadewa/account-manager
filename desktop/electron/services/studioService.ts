@@ -2,6 +2,7 @@ import fs from "fs";
 import path from "path";
 import { execFile } from "child_process";
 import { getDataRoot } from "../portable.js";
+import { ensureStudioDir, studioExportDir, studioTimestamp, studioUniquePath } from "../studioPaths.js";
 import { validateVideoFile } from "./mediaValidator.js";
 import { assetManager } from "./assetManager.js";
 import { synthesizeVoiceover } from "./ttsService.js";
@@ -189,11 +190,9 @@ export async function studioRenderMaster(payload: StudioRenderPayload): Promise<
   error?: string;
 }> {
   const { project, settings = {} } = payload;
-  const dataRoot = getDataRoot();
 
-  // 1. Ensure output directory
-  const outputDir = path.join(dataRoot, "output");
-  fs.mkdirSync(outputDir, { recursive: true });
+  // 1. Ensure the per-project export directory (Data/Studio/Exports/<Project>/)
+  const outputDir = ensureStudioDir(studioExportDir(project.title));
 
   const cleanTitle = sanitizeFilename(project.title || "Studio_Project");
   const codecSetting = String(settings.codec || "").toLowerCase();
@@ -203,8 +202,8 @@ export async function studioRenderMaster(payload: StudioRenderPayload): Promise<
 
   let extension = settings.format || (isProRes ? "mov" : "mp4");
   if (extension.toLowerCase() === "prores") extension = "mov";
-  const finalFilename = `${cleanTitle}_${Date.now()}.${extension}`;
-  const finalMasterPath = path.join(outputDir, finalFilename);
+  const finalMasterPath = studioUniquePath(outputDir, `${cleanTitle}_${studioTimestamp()}`, extension);
+  const finalFilename = path.basename(finalMasterPath);
 
   // 2. Resolve the single canonical timeline (reconciled against shots)
   const allowDraft = Boolean(settings.allowDraftPreview);
@@ -298,7 +297,7 @@ export async function studioRenderMaster(payload: StudioRenderPayload): Promise<
   }
 
   // 3. Create temporary working directory in cache
-  const cacheDir = path.join(dataRoot, "cache");
+  const cacheDir = path.join(getDataRoot(), "cache");
   fs.mkdirSync(cacheDir, { recursive: true });
   const tempDir = path.join(cacheDir, `studio_render_${Date.now()}`);
   fs.mkdirSync(tempDir, { recursive: true });

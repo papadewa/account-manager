@@ -205,8 +205,6 @@ class AutoPilotOrchestrator {
       // -----------------------------------------------------------------------
       const updatedShots = [...project.shots];
       const dataRoot = getDataRoot();
-      const cacheDir = path.join(dataRoot, "cache", "flow_downloads");
-      fs.mkdirSync(cacheDir, { recursive: true });
 
       // Pre-flight check: Verify Google Flow readiness before starting shot generation
       updateState("CHECKING_PROVIDER_CAPABILITIES", 8, "Memeriksa kesiapan kanvas Google Flow...");

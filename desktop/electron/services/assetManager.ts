@@ -87,6 +87,12 @@ class AssetManager {
     }
   }
 
+  /** Re-reads the asset index after an on-disk migration. */
+  public reload(): void {
+    this.assets.clear();
+    this.load();
+  }
+
   private save() {
     try {
       const list = Array.from(this.assets.values());

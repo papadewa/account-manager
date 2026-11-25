@@ -5,14 +5,98 @@ import { Readable } from "stream";
 import { execFile } from "child_process";
 import { fileURLToPath } from "url";
 import { initPortable, getPortableInfo, checkWritable, ensurePortableDirs, getIconsDir, getDataRoot } from "./portable.js";
+import {
+  ensureStudioLayout,
+  migrateLegacyStudioDownloads,
+  migrateLegacyStudioOutput,
+  repairLegacyOutputReferences,
+  rewriteSqliteJobPaths,
+} from "./studioPaths.js";
 import { isDirectorStageId } from "../../shared/directorStage.js";
 // Init portable BEFORE any store/settings import side-effects that call app.getPath
 const _portableInit = initPortable();
 
-// Set App User Model ID for Windows taskbar branding
+// Windows identity for the taskbar and notifications. Windows 11 resolves a
+// running app's taskbar icon from its AppUserModelID identity, not from the
+// window icon, so the dev launcher registers its own identity (see
+// ensureDevTaskbarIdentity) while packaged builds use the electron-builder one.
+const PACKAGED_APP_ID = "com.accountmanager.app";
+const DEV_APP_ID = "com.accountmanager.dev";
 try {
-  app.setAppUserModelId("com.accountmanager.app");
+  app.setName("Account Manager");
+  if (app.isPackaged) app.setAppUserModelId(PACKAGED_APP_ID);
 } catch {}
+
+function getAppIconPath(): string | undefined {
+  try {
+    const candidates = [
+      path.join(__dirname, "icon.ico"),
+      path.join(__dirname, "icon.png"),
+      path.join(__dirname, "../build/icon.ico"),
+      path.join(__dirname, "../build/icon.png"),
+      path.join(__dirname, "../../build/icon.ico"),
+      path.join(__dirname, "../../build/icon.png"),
+      path.join(__dirname, "../public/app_icon.png"),
+      path.join(__dirname, "../../public/app_icon.png"),
+      path.join(__dirname, "../dist/app_icon.png"),
+      path.join(app.getAppPath(), "desktop/build/icon.ico"),
+      path.join(app.getAppPath(), "desktop/build/icon.png"),
+      path.join(app.getAppPath(), "desktop/public/app_icon.png"),
+      path.join(app.getAppPath(), "build/icon.ico"),
+      path.join(app.getAppPath(), "build/icon.png"),
+      path.join(app.getAppPath(), "public/app_icon.png"),
+      path.join(app.getAppPath(), "desktop/src/assets/app_icon.png"),
+      path.join(app.getAppPath(), "src/assets/app_icon.png"),
+      path.join(process.resourcesPath || "", "icon.ico"),
+      path.join(process.resourcesPath || "", "icon.png"),
+    ];
+    for (const candidate of candidates) {
+      if (!candidate || !fs.existsSync(candidate)) continue;
+      if (!nativeImage.createFromPath(candidate).isEmpty()) return candidate;
+    }
+  } catch {}
+  return undefined;
+}
+
+/**
+ * Windows resolves a running app's taskbar button through its AppUserModelID,
+ * so an unpackaged dev run otherwise inherits electron.exe's logo. A per-user
+ * Start Menu shortcut that carries our AUMID plus the Account Manager icon gives
+ * the taskbar the right identity; it is dev-only and idempotent.
+ */
+function ensureDevTaskbarIdentity(iconPath?: string): void {
+  if (app.isPackaged || process.platform !== "win32") return;
+  try {
+    app.setAppUserModelId(DEV_APP_ID);
+    const programsDir = path.join(
+      app.getPath("appData"),
+      "Microsoft",
+      "Windows",
+      "Start Menu",
+      "Programs"
+    );
+    fs.mkdirSync(programsDir, { recursive: true });
+    const shortcutPath = path.join(programsDir, "Account Manager (Dev).lnk");
+    const details: Electron.ShortcutDetails = {
+      target: process.execPath,
+      args: `"${app.getAppPath()}"`,
+      cwd: app.getAppPath(),
+      description: "Account Manager (development)",
+      appUserModelId: DEV_APP_ID,
+    };
+    if (iconPath) {
+      details.icon = iconPath;
+      details.iconIndex = 0;
+    }
+    shell.writeShortcutLink(
+      shortcutPath,
+      fs.existsSync(shortcutPath) ? "update" : "create",
+      details
+    );
+  } catch (error: any) {
+    console.warn("[app] dev taskbar identity skipped:", error?.message);
+  }
+}
 
 // Chromium Hardware Acceleration & Smooth Scrolling Performance Flags.
 // Development launchers can opt into software rendering on hosts whose GPU
@@ -44,32 +128,14 @@ try {
 } catch {}
 
 function getAppIcon(): Electron.NativeImage | undefined {
+  const iconPath = getAppIconPath();
+  if (!iconPath) return undefined;
   try {
-    const candidates = [
-      path.join(__dirname, "icon.ico"),
-      path.join(__dirname, "icon.png"),
-      path.join(__dirname, "../build/icon.ico"),
-      path.join(__dirname, "../build/icon.png"),
-      path.join(__dirname, "../../build/icon.ico"),
-      path.join(__dirname, "../../build/icon.png"),
-      path.join(__dirname, "../public/app_icon.png"),
-      path.join(__dirname, "../../public/app_icon.png"),
-      path.join(__dirname, "../dist/app_icon.png"),
-      path.join(app.getAppPath(), "desktop/build/icon.ico"),
-      path.join(app.getAppPath(), "desktop/build/icon.png"),
-      path.join(app.getAppPath(), "desktop/public/app_icon.png"),
-      path.join(app.getAppPath(), "build/icon.ico"),
-      path.join(app.getAppPath(), "build/icon.png"),
-      path.join(app.getAppPath(), "public/app_icon.png"),
-    ];
-    for (const c of candidates) {
-      if (fs.existsSync(c)) {
-        const img = nativeImage.createFromPath(c);
-        if (!img.isEmpty()) return img;
-      }
-    }
-  } catch {}
-  return undefined;
+    const image = nativeImage.createFromPath(iconPath);
+    return image.isEmpty() ? undefined : image;
+  } catch {
+    return undefined;
+  }
 }
 import { store, ensureUniqueProfileId } from "./store.js";
 import { validateUrl, validateGroupName, validateAccountName, validateProfileId } from "./security/validation.js";
@@ -346,6 +412,11 @@ function createMainWindow(){
     autoHideMenuBar: true,
     show: true,
   });
+  // Windows ignores the constructor icon in some dev/session states; setting it
+  // again on the live window keeps the taskbar logo instead of the Electron one.
+  if (appIcon) {
+    try { mainWindow.setIcon(appIcon); } catch {}
+  }
   const devUrl = process.env.VITE_DEV_SERVER_URL || "http://127.0.0.1:5174";
   const prodUrl = "app://app/index.html";
   const prodCandidates = [
@@ -4516,6 +4587,40 @@ app.whenReady().then(async ()=>{
   console.log("[app] whenReady, isDev:", isDev, "registering protocol and creating window");
   // Ensure portable dirs exist (also handles migration)
   try { ensurePortableDirs(); } catch {}
+  // Creative Studio artifacts: one tidy Data/Studio tree, plus a one-time move
+  // of old Data/output renders into Data/Studio/Exports/<project>/.
+  try {
+    ensureStudioLayout();
+    const movedExports = migrateLegacyStudioOutput();
+    if (movedExports > 0) console.log(`[studio] moved ${movedExports} legacy export(s) into Data/Studio/Exports`);
+  } catch (e: any) {
+    console.warn("[studio] folder setup skipped:", e?.message);
+  }
+  // Old downloads still sit in Data/cache/*; move them into the Studio tree and
+  // repoint every stored reference so existing projects keep their media.
+  try {
+    const downloadMigration = migrateLegacyStudioDownloads();
+    const repairedRefs = repairLegacyOutputReferences();
+    const sqliteChanges = rewriteSqliteJobPaths(sqliteJobStore.getDb(), downloadMigration.relocated);
+    if (downloadMigration.moved > 0 || repairedRefs > 0 || sqliteChanges > 0) {
+      // Managers loaded their stores before the files moved; refresh them so this
+      // session already plays media from the new locations.
+      try { studioProjectManager.reload(); } catch {}
+      try { assetManager.reload(); } catch {}
+      try { studioJobManager.reloadJobs(); } catch {}
+      console.log(
+        `[studio] migrated ${downloadMigration.moved} legacy download(s), ` +
+        `repaired ${repairedRefs} stale export reference(s), ` +
+        `rewrote ${downloadMigration.rewrittenRefs} JSON reference(s) and ${sqliteChanges} SQLite row(s)` +
+        (downloadMigration.backupDir ? `; backup: ${downloadMigration.backupDir}` : "")
+      );
+    }
+    if (downloadMigration.failed > 0) {
+      console.warn(`[studio] ${downloadMigration.failed} legacy file(s) could not be moved`);
+    }
+  } catch (e: any) {
+    console.warn("[studio] legacy download migration skipped:", e?.message);
+  }
   // Reconcile any pending self-update from a previous run BEFORE the window
   // (and renderer update polling) observes state. Never touches Data/.
   try { await reconcilePendingUpdateOnBoot(); } catch (e: any) { console.warn("[updater] boot reconcile failed:", e?.message); }
@@ -4664,6 +4769,9 @@ app.whenReady().then(async ()=>{
     }
   });
 
+  // Register the dev taskbar identity before the window exists, so Windows
+  // groups the button under the Account Manager icon rather than Electron's.
+  ensureDevTaskbarIdentity(getAppIconPath());
   createMainWindow();
   startSleepingTabsMonitor();
 

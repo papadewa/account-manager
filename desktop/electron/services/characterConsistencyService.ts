@@ -1,7 +1,12 @@
 import { execFile } from "child_process";
 import fs from "fs";
 import path from "path";
-import { getDataRoot } from "../portable.js";
+import {
+  ensureStudioDir,
+  studioDownloadDir,
+  studioSiblingDownloadDir,
+  studioTimestamp,
+} from "../studioPaths.js";
 
 /**
  * Character consistency evidence.
@@ -60,9 +65,13 @@ export async function buildCharacterReferenceSheet(params: {
     Number((duration * fraction).toFixed(2))
   );
 
-  const outputDir = path.join(getDataRoot(), "cache", "reference_sheets");
-  fs.mkdirSync(outputDir, { recursive: true });
-  const outputPath = path.join(outputDir, `${params.jobId.replace(/[^a-z0-9_-]/gi, "_")}.png`);
+  const outputDir = ensureStudioDir(
+    studioSiblingDownloadDir(params.videoPath, "reference") || studioDownloadDir("reference")
+  );
+  const outputPath = path.join(
+    outputDir,
+    `${studioTimestamp()}_${params.jobId.replace(/[^a-z0-9_-]/gi, "_")}.png`
+  );
 
   const args = ["-v", "error", "-y", "-i", params.referencePath];
   for (const at of frames) args.push("-ss", String(at), "-i", params.videoPath);

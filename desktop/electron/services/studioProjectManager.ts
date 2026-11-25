@@ -25,6 +25,12 @@ class StudioProjectManager {
     this.init();
   }
 
+  /** Re-reads projects from disk after an on-disk migration. */
+  public reload(): void {
+    this.projects.clear();
+    this.init();
+  }
+
   private init() {
     try {
       const fileExists = fs.existsSync(this.filePath);

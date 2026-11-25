@@ -8,7 +8,7 @@
 
 import fs from "fs";
 import path from "path";
-import { getDataRoot } from "../../portable.js";
+import { ensureStudioDir, studioDownloadDir, studioTimestamp } from "../../studioPaths.js";
 import {
   MusicGenerationState,
   MusicFXPromptPayload,
@@ -44,13 +44,14 @@ export class MusicAutomationController {
   public async generateMusic(
     payload: MusicFXPromptPayload
   ): Promise<MusicFXGenerationResult> {
-    const dataRoot = getDataRoot();
-    const musicCacheDir = path.join(dataRoot, "cache", "flow_music_downloads");
-    fs.mkdirSync(musicCacheDir, { recursive: true });
-
-    // 1. Create persistent SQLite job record for music generation
     const now = Date.now();
     const jobId = `job_music_${now}_${Math.random().toString(36).slice(2, 7)}`;
+    // Music lands next to its project: Data/Studio/Downloads/<Project>/Music/
+    const musicCacheDir = ensureStudioDir(
+      studioDownloadDir("music", studioProjectManager.getProject(payload.projectId)?.title)
+    );
+
+    // 1. Create persistent SQLite job record for music generation
     const job = sqliteJobStore.createJob({
       id: jobId,
       projectId: payload.projectId,
@@ -106,12 +107,18 @@ export class MusicAutomationController {
       });
 
       const audioExt = executionResult.audioFormat ? `.${executionResult.audioFormat.replace(/^\./, "")}` : ".mp3";
-      let audioFilePath = path.join(musicCacheDir, `${jobId}${audioExt}`);
+      let audioFilePath = path.join(
+        musicCacheDir,
+        `Music_${studioTimestamp()}_${jobId.slice(-5)}${audioExt}`
+      );
       if (executionResult.audioBuffer) {
         fs.writeFileSync(audioFilePath, executionResult.audioBuffer);
       } else if (executionResult.audioFilePath && fs.existsSync(executionResult.audioFilePath)) {
         const srcExt = path.extname(executionResult.audioFilePath) || audioExt;
-        audioFilePath = path.join(musicCacheDir, `${jobId}${srcExt}`);
+        audioFilePath = path.join(
+          musicCacheDir,
+          `Music_${studioTimestamp()}_${jobId.slice(-5)}${srcExt}`
+        );
         fs.copyFileSync(executionResult.audioFilePath, audioFilePath);
       } else if (executionResult.audioUrl && fs.existsSync(executionResult.audioUrl)) {
         fs.copyFileSync(executionResult.audioUrl, audioFilePath);

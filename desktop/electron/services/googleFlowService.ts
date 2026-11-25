@@ -8,6 +8,7 @@ const electronWebContents: any = (electronModule as any)?.webContents || (electr
 const session: any = (electronModule as any)?.session || (electronModule as any)?.default?.session;
 const net: any = (electronModule as any)?.net || (electronModule as any)?.default?.net;
 import { getDataRoot } from "../portable.js";
+import { ensureStudioDir, studioDownloadDir, studioSafeName, studioTimestamp } from "../studioPaths.js";
 import {
   studioJobManager,
   FlowGenerationJob,
@@ -1594,11 +1595,14 @@ class GoogleFlowService {
     });
     this.broadcastJobUpdate(jobId);
 
-    const dataRoot = getDataRoot();
-    const downloadDir = path.join(dataRoot, "cache", "flow_downloads");
-    fs.mkdirSync(downloadDir, { recursive: true });
+    // Downloads land next to the project they belong to:
+    // Data/Studio/Downloads/<Project>/Video/shot-03_<timestamp>.mp4
+    const downloadDir = ensureStudioDir(studioDownloadDir("video", projectBeforeDownload?.title));
 
-    const filename = `flow_${job.shotId}_${Date.now()}.mp4`;
+    const shotLabel = Number.isFinite(Number(job.shotNumber)) && Number(job.shotNumber) > 0
+      ? `shot-${String(Number(job.shotNumber)).padStart(2, "0")}`
+      : `shot-${studioSafeName(job.shotId, "clip")}`;
+    const filename = `${shotLabel}_${studioTimestamp()}.mp4`;
     const localFilePath = path.join(downloadDir, filename);
 
     try {

@@ -279,6 +279,12 @@ class StudioJobManager {
     }
   }
 
+  /** Re-reads jobs after the on-disk migration moved their media files. */
+  public reloadJobs(): void {
+    this.jobs.clear();
+    this.load();
+  }
+
   private load() {
     try {
       // 1. Primary: Load all durable jobs from SQLite
