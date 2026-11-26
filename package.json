@@ -102,7 +102,21 @@
       "!**/node_modules/pgpass/**",
       "!**/node_modules/postgres-*/**",
       "!**/node_modules/split2/**",
-      "!**/node_modules/xtend/**"
+      "!**/node_modules/xtend/**",
+      "!**/node_modules/better-sqlite3/deps/**",
+      "!**/node_modules/better-sqlite3/src/**",
+      "!**/node_modules/better-sqlite3/node_modules/**",
+      "!**/node_modules/better-sqlite3/prebuilds/darwin-*",
+      "!**/node_modules/better-sqlite3/prebuilds/linux*",
+      "!**/node_modules/better-sqlite3/prebuilds/win32-arm64.node",
+      "!**/node_modules/better-sqlite3/*.gyp",
+      "!**/node_modules/@xyflow/**",
+      "!**/node_modules/d3-*/**",
+      "!**/node_modules/zustand/**",
+      "!**/node_modules/use-sync-external-store/**",
+      "!**/node_modules/classcat/**",
+      "!**/node_modules/uuid/**",
+      "!**/node_modules/@types/**"
     ],
     "extraResources": [
       {
