@@ -235,7 +235,7 @@ describe("Phase 10 — Entitlement Enforcement & Plan-Based Resource Limits", ()
       const json2 = await dev2.json();
       expect(json2.success).toBe(false);
       expect(json2.error.code).toBe("ACTIVATION_LIMIT_REACHED");
-      expect(json2.error.message).toContain("activation limit");
+      expect(json2.error.message).toContain("FREE plan supports 1 active device");
     });
   });
 

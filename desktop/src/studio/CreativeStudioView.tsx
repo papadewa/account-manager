@@ -720,20 +720,20 @@ export const CreativeStudioView: React.FC<CreativeStudioViewProps> = ({
   return (
     <div className="flex-1 flex flex-col min-h-0 bg-bg-2 text-text-primary overflow-hidden">
       {/* CREATIVE STUDIO SUB-HEADER */}
-      <div className="h-12 px-5 bg-bg-2 border-b border-border flex items-center justify-between shrink-0 z-20">
+      <div className="h-12 px-3 xl:px-5 bg-bg-2 border-b border-border flex items-center justify-between gap-3 shrink-0 z-20">
         {/* Left: Studio Branding & Tab Switcher */}
-        <div className="flex items-center gap-6">
-          <div className="flex items-center gap-2">
+        <div className="flex items-center gap-3 xl:gap-6 min-w-0">
+          <div className="flex items-center gap-2 shrink-0">
             <span className="w-7 h-7 rounded-lg bg-gradient-to-br from-accent to-accent-hover flex items-center justify-center text-accent-ink font-bold shadow-[0_0_12px_rgba(217,170,55,0.35)]">
               <Sparkles size={16} />
             </span>
-            <span className="font-bold text-sm tracking-wide text-text-primary">
+            <span className="hidden xl:inline font-bold text-sm tracking-wide text-text-primary">
               Creative Studio
             </span>
           </div>
 
           {/* Main Tabs: Director (Paling Kiri), Flow Canvas (Tengah), Video Editor (Kanan) */}
-          <div className="flex items-center bg-surface border border-border rounded-xl p-0.5">
+          <div className="flex items-center bg-surface border border-border rounded-xl p-0.5 shrink-0">
             <button
               onClick={() => {
                 if (!activeProject && projects.length > 0) {

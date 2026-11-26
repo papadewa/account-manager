@@ -417,16 +417,15 @@ export interface ResourceEntitlementState {
 
 /**
  * Deterministically evaluates active vs locked status for groups, accounts, and presets
- * based on current entitlement limits (PRO vs FREE).
+ * based on the current entitlement limits.
  *
- * Rules:
- * 1. PRO (limits are null): all resources are ACTIVE.
- * 2. FREE:
- *    - Groups: Deterministic FIFO (createdAt asc, id asc). First 5 active, rest locked.
- *    - Group Cascade Lock: Accounts in locked groups are automatically locked.
- *    - Accounts: Deterministic global FIFO (createdAt asc, id asc) among accounts in active groups.
- *      First 10 active, rest locked. (Proves 10 accounts global, not 2 per group).
- *    - Presets: Deterministic FIFO (createdAt asc, id asc). First 1 active, rest locked.
+ * A limit of `null` means UNLIMITED for that single resource; each resource is
+ * judged on its own, so no combined "is PRO" flag can mis-read a plan.
+ * - Groups: deterministic FIFO (createdAt asc, id asc); all active when unlimited.
+ * - Group Cascade Lock: accounts in locked groups are always locked.
+ * - Accounts: deterministic global FIFO among accounts in active groups.
+ * - Presets: deterministic FIFO; all active when unlimited.
+ * FREE defaults (limits omitted) stay 5 groups / 10 accounts / 1 preset.
  */
 export function evaluateResourceEntitlement(
   groups: { id: string; createdAt?: number }[],
@@ -434,32 +433,15 @@ export function evaluateResourceEntitlement(
   presets: { id: string; createdAt?: number }[],
   limits?: EntitlementLimits | null
 ): ResourceEntitlementState {
-  const isPro = Boolean(
-    limits &&
-    limits.groups === null &&
-    limits.accounts === null &&
-    limits.presets === null
-  );
-
-  if (isPro) {
-    return {
-      activeGroupIds: new Set(groups.map(g => g.id)),
-      lockedGroupIds: new Set(),
-      activeAccountIds: new Set(accounts.map(a => a.id)),
-      lockedAccountIds: new Set(),
-      activePresetIds: new Set(presets.map(p => p.id)),
-      lockedPresetIds: new Set(),
-    };
-  }
-
-  const maxGroups = limits?.groups ?? 5;
-  const maxAccounts = limits?.accounts ?? 10;
-  const maxPresets = limits?.presets ?? 1;
+  // Only `null` means unlimited; a missing limit keeps the FREE default.
+  const maxGroups = limits && limits.groups !== undefined ? limits.groups : 5;
+  const maxAccounts = limits && limits.accounts !== undefined ? limits.accounts : 10;
+  const maxPresets = limits && limits.presets !== undefined ? limits.presets : 1;
 
   // 1. Group Selection (deterministic: createdAt asc, id asc)
   const sortedGroups = [...groups].sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0) || a.id.localeCompare(b.id));
-  const activeGroupList = sortedGroups.slice(0, maxGroups);
-  const lockedGroupList = sortedGroups.slice(maxGroups);
+  const activeGroupList = maxGroups === null ? sortedGroups : sortedGroups.slice(0, maxGroups);
+  const lockedGroupList = maxGroups === null ? [] : sortedGroups.slice(maxGroups);
 
   const activeGroupIds = new Set(activeGroupList.map(g => g.id));
   const lockedGroupIds = new Set(lockedGroupList.map(g => g.id));
@@ -469,8 +451,8 @@ export function evaluateResourceEntitlement(
   const ineligibleAccounts = accounts.filter(a => !activeGroupIds.has(a.groupId));
 
   const sortedEligibleAccounts = [...eligibleAccounts].sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0) || a.id.localeCompare(b.id));
-  const activeAccountList = sortedEligibleAccounts.slice(0, maxAccounts);
-  const excessAccountList = sortedEligibleAccounts.slice(maxAccounts);
+  const activeAccountList = maxAccounts === null ? sortedEligibleAccounts : sortedEligibleAccounts.slice(0, maxAccounts);
+  const excessAccountList = maxAccounts === null ? [] : sortedEligibleAccounts.slice(maxAccounts);
 
   const activeAccountIds = new Set(activeAccountList.map(a => a.id));
   const lockedAccountIds = new Set([
@@ -480,8 +462,8 @@ export function evaluateResourceEntitlement(
 
   // 3. Preset Selection (deterministic: createdAt asc, id asc)
   const sortedPresets = [...presets].sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0) || a.id.localeCompare(b.id));
-  const activePresetList = sortedPresets.slice(0, maxPresets);
-  const lockedPresetList = sortedPresets.slice(maxPresets);
+  const activePresetList = maxPresets === null ? sortedPresets : sortedPresets.slice(0, maxPresets);
+  const lockedPresetList = maxPresets === null ? [] : sortedPresets.slice(maxPresets);
 
   const activePresetIds = new Set(activePresetList.map(p => p.id));
   const lockedPresetIds = new Set(lockedPresetList.map(p => p.id));

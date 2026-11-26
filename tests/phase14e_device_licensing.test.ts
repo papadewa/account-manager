@@ -396,6 +396,23 @@ describe("Phase 14E — Device Identity & Offline Licensing Hardening", () => {
       expect(rollbackRes.license.plan).toBe("FREE");
     });
 
+    it("lifetime offline beyond 14 days: permanent license never degrades to FREE", async () => {
+      const dir = createTempDir();
+      const adapter = new SimulatedStorageAdapter("machine-1", "user-1");
+      const client = new ApiClient("http://platform.invalid/api/v1", dir, adapter);
+      client.setAuthenticatedSession("token_14e", "user_14e");
+
+      const serverTime = Date.now() - 400 * 86400000; // last verified over a year ago
+      client.saveCachedEntitlement(sampleProEntitlement("user_14e", client.getDeviceId(), serverTime, "LIFETIME", null));
+
+      vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new TypeError("network down")));
+
+      const res = await client.verifyLicense();
+      expect(res.license.plan).toBe("PRO");
+      expect(res.license.licenseType).toBe("LIFETIME");
+      expect(res.limits.accounts).toBeNull();
+    });
+
     it("lifetime offline semantics: valid within grace without subscription expiry semantics", async () => {
       const dir = createTempDir();
       const adapter = new SimulatedStorageAdapter("machine-1", "user-1");

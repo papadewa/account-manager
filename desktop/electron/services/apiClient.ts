@@ -218,6 +218,11 @@ export class ApiClient {
     this.authenticatedUserId = null;
   }
 
+  /** Authenticated user id, or null when signed out. */
+  getAuthenticatedUserId(): string | null {
+    return this.authenticatedUserId;
+  }
+
   hasAuthenticatedSession(): boolean {
     return Boolean(this.token && this.authenticatedUserId);
   }
@@ -643,7 +648,7 @@ export class ApiClient {
    * Verify license and retrieve authoritative entitlement.
    * Enforces:
    * - Authoritative denial classifications (immediately clears cache and re-throws)
-   * - Offline grace period (14 days)
+   * - Offline grace period (14 days for subscriptions; Lifetime never downgrades)
    * - Subscription expiry vs Lifetime semantics
    * - Clock rollback detection against server wall-clock anchor
    */
@@ -712,7 +717,13 @@ export class ApiClient {
           }
         }
 
-        // 3. Offline Grace Period Evaluation (14 days baseline)
+        // 3. Lifetime licenses are permanent by contract. No offline timer may
+        // downgrade them to FREE: only an authoritative server denial can.
+        if (cached.license.licenseType === "LIFETIME" && cached.license.status === "ACTIVE") {
+          return cached;
+        }
+
+        // 4. Offline Grace Period Evaluation (14 days baseline for subscriptions)
         const isWithinGracePeriod = (now - serverAnchor) <= this.gracePeriodMs;
         if (isWithinGracePeriod) {
           return cached;
@@ -751,7 +762,8 @@ export class ApiClient {
         unlimited_accounts: false,
         unlimited_presets: false,
         unlimited_devices: false,
-        extension_management: false,
+        // Extension management is available to every plan, signed in or not.
+        extension_management: true,
         max_groups: 5, 
         max_accounts: 10, 
         max_presets: 1, 

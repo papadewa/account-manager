@@ -1824,12 +1824,14 @@ FORMAT JSON YANG DIHARAPKAN:
                       onClick={() => setStage(meta.id)}
                       className="v4-stage-tab"
                     >
-                      {stageIcon}
                       <span className="v4-stage-no">
                         {String(DIRECTOR_STAGES.findIndex((item) => item.id === meta.id) + 1).padStart(2, "0")}
                       </span>
-                      <span>{meta.label}</span>
-                      <span className="v4-stage-count">{stageCounters[meta.id]}</span>
+                      {stageIcon}
+                      <span className="v4-stage-tab__text">
+                        <span className="v4-stage-tab__label">{meta.label}</span>
+                        <span className="v4-stage-count">{stageCounters[meta.id]}</span>
+                      </span>
                     </button>
                   );
                 })}

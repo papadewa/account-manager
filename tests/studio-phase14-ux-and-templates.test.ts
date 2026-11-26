@@ -19,8 +19,8 @@ describe("Phase 14 — Product Experience & Timeline UX Qualification", () => {
   // WORKSTREAM A: TEMPLATE DIFFERENTIATION TESTS
   // =========================================================================
   describe("Workstream A: Template Differentiation Suite", () => {
-    it("provides 10 uniquely differentiated templates with varied shot counts", () => {
-      expect(STUDIO_TEMPLATES).toHaveLength(10);
+    it("provides 12 uniquely differentiated templates with varied shot counts", () => {
+      expect(STUDIO_TEMPLATES).toHaveLength(12);
 
       const shotCounts = STUDIO_TEMPLATES.map((t) => t.defaultProject.shots?.length || 0);
       const uniqueShotCounts = new Set(shotCounts);
@@ -48,6 +48,34 @@ describe("Phase 14 — Product Experience & Timeline UX Qualification", () => {
 
       const lofiAmbience = STUDIO_TEMPLATES.find((t) => t.id === "lofi-ambience")!;
       expect(lofiAmbience.defaultProject.shots).toHaveLength(1);
+    });
+
+    it("ships motion templates with the mechanism their output needs", () => {
+      const mograph = STUDIO_TEMPLATES.find((t) => t.id === "motion-graphics")!;
+      // Typography is a timed T1 overlay layer, not baked into the plate.
+      const mographOverlays = mograph.defaultProject.overlays || [];
+      expect(mographOverlays.length).toBeGreaterThanOrEqual(5);
+      expect(mographOverlays.every((o) => o.kind === "text" && Boolean(o.textStyle))).toBe(true);
+      const mographTotal = (mograph.defaultProject.shots || []).reduce(
+        (sum, s) => sum + (s.durationSeconds || 0),
+        0
+      );
+      for (const overlay of mographOverlays) {
+        expect(overlay.startTime + overlay.duration).toBeLessThanOrEqual(mographTotal);
+      }
+      // Every plate carries its own blend into the next card.
+      expect(
+        (mograph.defaultProject.shots || []).slice(1).every((s) => s.transitionIn?.type === "crossfade")
+      ).toBe(true);
+
+      const mocontrol = STUDIO_TEMPLATES.find((t) => t.id === "motion-control")!;
+      const mocontrolShots = mocontrol.defaultProject.shots || [];
+      // One continuous camera move per shot, tightened by a timeline crop.
+      expect(mocontrolShots.filter((s) => Boolean(s.transform)).length).toBeGreaterThanOrEqual(4);
+      expect(mocontrolShots.some((s) => s.transitionIn?.type === "slide-left")).toBe(true);
+      expect(mocontrolShots.some((s) => s.transitionIn?.type === "crossfade")).toBe(true);
+      expect(mocontrolShots.every((s) => !s.narration)).toBe(true);
+      expect((mocontrol.defaultProject.overlays || []).length).toBe(1);
     });
 
     it("verifies template duration pacing reflects narrative purpose", () => {

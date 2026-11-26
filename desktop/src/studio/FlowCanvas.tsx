@@ -61,7 +61,7 @@ import {
   Palette,
 } from "lucide-react";
 
-import { StudioProject, FlowTemplate, ShotItem, CharacterItem, AspectRatio, CanvasExtraNode, migrateStudioProject } from "./types";
+import { StudioProject, FlowTemplate, ShotItem, CharacterItem, AspectRatio, CanvasExtraNode, OverlayClip, migrateStudioProject } from "./types";
 import { toMediaUrl } from "./previewAudio";
 import { STUDIO_TEMPLATES, TEMPLATE_CANVAS_EXAMPLES } from "./templates";
 import { buildCanonicalTimeline } from "./timelineHelper";
@@ -3049,6 +3049,14 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
       status: "idle",
       progressPercent: 0,
     }));
+    // Templates such as Motion Graphics ship their typography as timed text
+    // overlays; without this clone the template would only seed plates and the
+    // kinetic type would be lost.
+    const clonedOverlays: OverlayClip[] = (tpl.defaultProject.overlays || []).map((overlay, index) => ({
+      ...overlay,
+      id: `ov-${createdStamp}-${index + 1}`,
+      textStyle: overlay.textStyle ? { ...overlay.textStyle } : undefined,
+    }));
 
     const templateExamples = TEMPLATE_CANVAS_EXAMPLES[tpl.id] || [];
     const exampleIds = new Map<string, string>();
@@ -3071,6 +3079,8 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
       scriptPayload: tpl.defaultProject.scriptPayload || "",
       characters: tpl.defaultProject.characters ? JSON.parse(JSON.stringify(tpl.defaultProject.characters)) : [],
       shots: clonedShots,
+      overlays: clonedOverlays,
+      visualStyle: tpl.defaultProject.visualStyle,
       canvasNodes: canvasExamples,
       soundtrack: tpl.defaultProject.soundtrack
         ? { ...tpl.defaultProject.soundtrack }
@@ -3095,6 +3105,7 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
         resolution: "1080p",
         fps: 30,
         bitrateMbps: 16,
+        ...(tpl.defaultProject.exportSettings || {}),
       },
     };
 
@@ -4287,6 +4298,7 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
                   { id: "creator", label: "Kreator & Viral" },
                   { id: "ads", label: "Iklan & Ads" },
                   { id: "film", label: "Sinematik & Cerita" },
+                  { id: "motion", label: "Motion Graphic & Control" },
                   { id: "ambience", label: "Musik & Suasana" },
                 ].map((cat) => (
                   <button

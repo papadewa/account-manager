@@ -429,7 +429,7 @@ export interface StudioProject {
 export interface FlowTemplate {
   id: string;
   title: string;
-  category: "creator" | "ads" | "film" | "ambience";
+  category: "creator" | "ads" | "film" | "ambience" | "motion";
   badge: string;
   description: string;
   aspectRatio: AspectRatio;

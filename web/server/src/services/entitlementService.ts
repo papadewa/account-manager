@@ -204,14 +204,17 @@ export class EntitlementService {
       },
       limits,
       features: {
-        unlimited_groups: isPro,
-        unlimited_accounts: isPro,
-        unlimited_presets: isPro,
+        unlimited_groups: limits.groups === null,
+        unlimited_accounts: limits.accounts === null,
+        unlimited_presets: limits.presets === null,
         unlimited_devices: false,
-        extension_management: isPro,
-        max_groups: isPro ? 999999 : limits.groups,
-        max_accounts: isPro ? 999999 : limits.accounts,
-        max_presets: isPro ? 999999 : limits.presets,
+        // Policy: managing browser extensions is part of the app for every plan.
+        // PRO sells capacity, extra tabs and Creative Studio time, not the
+        // extension manager, so this flag never signals a plan tier.
+        extension_management: true,
+        max_groups: limits.groups,
+        max_accounts: limits.accounts,
+        max_presets: limits.presets,
         max_devices: limits.devices,
       },
       verified_at: Date.now(),

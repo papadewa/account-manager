@@ -115,7 +115,9 @@ export class DeviceCheckInService {
       throw new AppError(
         400,
         "ACTIVATION_LIMIT_REACHED",
-        `License activation limit of ${limit} devices reached. Release another device from the account portal and try again.`,
+        license
+          ? `License activation limit of ${limit} devices reached. Release another device from the account portal and try again.`
+          : `The FREE plan supports ${limit} active device per account. Release the other device from the account portal and try again.`,
       );
     }
 

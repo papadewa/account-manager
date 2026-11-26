@@ -256,8 +256,19 @@ describe("Phase 13B — license inventory, batch generation, and sales allocatio
     const pro = plans.findByCode("PRO")!;
     const legacyRaw = LicenseRepository.generateRawKey("PRO");
     const legacy = licenses.create({ id: "lic_phase13b_legacy", rawKey: legacyRaw, user_id: null, plan_id: pro.id, license_type: "LIFETIME", activation_limit: 1 });
-    const legacyActivation = await fetch(`${baseUrl}/licenses/activate`, {
+
+    // One account owns one license: a second key is rejected, never stacked.
+    const stackedActivation = await fetch(`${baseUrl}/licenses/activate`, {
       method: "POST", headers: { Authorization: `Bearer ${account.token}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ license_key: legacyRaw, device_identifier: "phase13b-legacy-device", device_name: "Legacy Device", platform: "win32", architecture: "x64", app_version: "1.0.0" }),
+    });
+    expect(stackedActivation.status).toBe(409);
+    expect((await stackedActivation.json()).error.code).toBe("ACTIVE_LICENSE_EXISTS");
+
+    // Legacy keys still activate on an account that has no license yet.
+    const legacyAccount = makeUser("activate-phase13b-legacy@example.com");
+    const legacyActivation = await fetch(`${baseUrl}/licenses/activate`, {
+      method: "POST", headers: { Authorization: `Bearer ${legacyAccount.token}`, "Content-Type": "application/json" },
       body: JSON.stringify({ license_key: legacyRaw, device_identifier: "phase13b-legacy-device", device_name: "Legacy Device", platform: "win32", architecture: "x64", app_version: "1.0.0" }),
     });
     expect(legacyActivation.status).toBe(200);

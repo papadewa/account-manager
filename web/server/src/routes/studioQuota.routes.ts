@@ -3,6 +3,19 @@ import { authenticateToken } from "../middleware/auth.js";
 import { AppError } from "../middleware/errorHandler.js";
 import { StudioQuotaService } from "../services/studioQuotaService.js";
 
+/**
+ * Studio quota tier for a resolved license. A LIFETIME license keeps the PRO
+ * plan row, so the tier must come from `license_type`, never from `plan.code`.
+ */
+export function studioPlanCodeFor(
+  license: { license_type?: string | null } | null | undefined,
+  planCode: string | null | undefined
+): string {
+  if (!license) return "FREE";
+  if (String(license.license_type || "").toUpperCase() === "LIFETIME") return "LIFETIME";
+  return planCode || "FREE";
+}
+
 export function createStudioQuotaRoutes(deps: {
   service: StudioQuotaService;
   userRepo: { findById(id: string): any };
@@ -19,7 +32,7 @@ export function createStudioQuotaRoutes(deps: {
     const active = deps.entitlementService.selectCurrentLicense(licenses || []);
     if (!active) return "FREE";
     const plan = await deps.planRepo.findById(active.plan_id);
-    return plan?.code || "FREE";
+    return studioPlanCodeFor(active, plan?.code);
   }
 
   router.get("/quota/status", authenticateToken, async (req, res, next) => {

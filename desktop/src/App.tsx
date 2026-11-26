@@ -469,7 +469,7 @@ export default function App(){
         setLicenseFeedback({
           success: false,
           msg: atLimit
-            ? "Batas perangkat lisensi telah tercapai. Lepaskan perangkat lama melalui portal akun, lalu coba lagi."
+            ? "Batas perangkat tercapai: paket FREE memakai 1 perangkat, lisensi PRO mengikuti batas lisensinya. Lepaskan perangkat lain di portal akun, lalu coba lagi."
             : (fallbackEnt?.license?.plan && fallbackEnt.license.plan !== "FREE"
                 ? "Bekerja dalam mode offline. Lisensi PRO lokal tetap aktif."
                 : (error?.message || "Status lisensi tidak dapat diverifikasi.")),
@@ -508,7 +508,7 @@ export default function App(){
       setLicenseFeedback({
         success: false,
         msg: atLimit
-          ? "Batas perangkat lisensi telah tercapai. Lepaskan perangkat lama melalui portal akun, lalu coba lagi."
+          ? "Batas perangkat tercapai: paket FREE memakai 1 perangkat, lisensi PRO mengikuti batas lisensinya. Lepaskan perangkat lain di portal akun, lalu coba lagi."
           : (err.message || "Gagal mengaktifkan lisensi."),
       });
     } finally {
@@ -639,15 +639,14 @@ export default function App(){
     return evaluateResourceEntitlement(groups, accounts, presets, (entitlement || DEFAULT_FREE_ENTITLEMENT)?.limits);
   }, [groups, accounts, presets, entitlement]);
 
-  // Phase 13D: PRO Plan Feature Evaluation
+  // PRO capability comes from an active license only. Limit shapes and feature
+  // flags are data, never a tier signal, so a signed-out or FREE install can
+  // never render PRO chrome (badge, address bar) that the main process rejects.
   const isPro = useMemo(() => {
     const ent = entitlement || DEFAULT_FREE_ENTITLEMENT;
     const plan = ent?.license?.plan;
     const status = ent?.license?.status;
-    if (plan && plan !== "FREE" && (status === "ACTIVE" || !status)) return true;
-    if (ent?.features?.extension_management) return true;
-    if (ent?.limits && ent.limits.groups === null && ent.limits.accounts === null) return true;
-    return false;
+    return Boolean(plan && plan !== "FREE" && status === "ACTIVE");
   }, [entitlement]);
   const [backupPreview,setBackupPreview] = useState<any>(null);
   const [backupFilePath,setBackupFilePath] = useState<string>("");
@@ -731,6 +730,10 @@ export default function App(){
     setLicenseKeyInput("");
     setLicenseFeedback(null);
     setDeviceLimitReached(false);
+    // Signing out must refresh the account-scoped UI immediately: no server
+    // winstreak, no studio quota, and the FREE/signed-out layout takes over.
+    setWinstreakDays(null);
+    setView(prev => (prev === "studio" ? "dashboard" : prev));
     setShowUserDropdown(false);
     setWebHubLoading(true);
     setWebHubKey(k => k + 1);
@@ -2131,6 +2134,10 @@ export default function App(){
     const acc = accounts.find(a=>a.id===tab.accountId); 
     const grp = groups.find(g=>g.id===tab.groupId);
     if(!acc || !grp) return;
+    if(!isPro){
+      alert("Paket FREE memakai 1 tab per akun. Upgrade ke PRO untuk membuka beberapa tab pada akun yang sama.");
+      return;
+    }
     if(isElectron()){
       const rect = browserRef.current?.getBoundingClientRect();
       let bounds = { x: collapsedSidebar?72:280, y: 144, width: window.innerWidth - (collapsedSidebar?72:280), height: Math.max(300, window.innerHeight - 144) };
@@ -2792,7 +2799,7 @@ export default function App(){
 
           {/* Sidebar collapse control */}
           <div className="px-3 pt-2 pb-1 flex items-center justify-between gap-2 shrink-0">
-            {!collapsedSidebar && <StudioStreakBadge t={t} tier={unlockTier} />}
+            {!collapsedSidebar && currentUser && <StudioStreakBadge key={currentUser.id} t={t} tier={unlockTier} />}
             <button
               onClick={()=>{
                 const next = !collapsedSidebar;
@@ -2897,7 +2904,7 @@ export default function App(){
               {!collapsedSidebar && (
                 <>
                   <span className="flex-1 text-left text-sm font-medium">Creative Studio</span>
-                  <StudioQuotaBadge />
+                  {currentUser && <StudioQuotaBadge key={currentUser.id} />}
                 </>
               )}
             </button>
@@ -3866,7 +3873,7 @@ export default function App(){
                       onKeyDown={e => isPro && e.key === "Enter" && navGo()} 
                       className={`flex-1 bg-transparent outline-none text-sm text-text-primary placeholder:text-text-muted select-text ${!isPro ? "cursor-default text-text-secondary" : ""}`} 
                       placeholder="https://..." 
-                      title={!isPro ? addr : "Ketik URL website untuk bernavigasi (PRO)"}
+                      title={!isPro ? "Bilah alamat bebas hanya untuk PRO. Buka akun untuk memakai sesi tersimpan." : "Ketik URL website untuk bernavigasi (PRO)"}
                     />
                     {isPro && (
                       <button 
@@ -6372,7 +6379,6 @@ export default function App(){
         isOpen={showManageExtensions}
         onClose={() => setShowManageExtensions(false)}
         onExtensionsChanged={refreshExtensions}
-        isPro={isPro}
       />
 
       {view === "dashboard" && showFeedbackCard && (

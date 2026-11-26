@@ -9,10 +9,8 @@ import {
   AlertTriangle,
   CheckCircle,
   Shield,
-  Layers,
   Globe,
   UploadCloud,
-  FileText,
 } from "lucide-react";
 import { ExtensionRecord, ExtensionInspection } from "../../types/index.js";
 
@@ -20,14 +18,12 @@ interface ManageExtensionsModalProps {
   isOpen: boolean;
   onClose: () => void;
   onExtensionsChanged?: () => void;
-  isPro?: boolean;
 }
 
 export const ManageExtensionsModal: React.FC<ManageExtensionsModalProps> = ({
   isOpen,
   onClose,
   onExtensionsChanged,
-  isPro = true,
 }) => {
   const [extensions, setExtensions] = useState<ExtensionRecord[]>([]);
   const [loading, setLoading] = useState(false);
@@ -68,10 +64,6 @@ export const ManageExtensionsModal: React.FC<ManageExtensionsModalProps> = ({
   };
 
   const handleToggleEnable = async (ext: ExtensionRecord) => {
-    if (!isPro) {
-      setError("Manajemen Ekstensi Browser adalah fitur PRO. Silakan upgrade lisensi Anda.");
-      return;
-    }
     if (!window.api?.extensionsToggleEnable) return;
     try {
       await window.api.extensionsToggleEnable(ext.installId, !ext.enabled);
@@ -82,10 +74,6 @@ export const ManageExtensionsModal: React.FC<ManageExtensionsModalProps> = ({
   };
 
   const handleRemove = async (ext: ExtensionRecord) => {
-    if (!isPro) {
-      setError("Manajemen Ekstensi Browser adalah fitur PRO. Silakan upgrade lisensi Anda.");
-      return;
-    }
     if (!window.api?.extensionsRemove) return;
     const confirmMsg = `Remove extension "${ext.name}"?\n\nThis will remove the extension globally for all Accounts. Individual Account session data (cookies and storage) will be preserved by default.`;
     if (!window.confirm(confirmMsg)) return;
@@ -102,10 +90,6 @@ export const ManageExtensionsModal: React.FC<ManageExtensionsModalProps> = ({
   };
 
   const handleSelectFolderForInstall = async () => {
-    if (!isPro) {
-      setError("Manajemen Ekstensi Browser adalah fitur PRO. Silakan upgrade lisensi Anda untuk memasang ekstensi.");
-      return;
-    }
     if (!window.api?.extensionsSelectFolder || !window.api?.extensionsInspectFolder) return;
     setError(null);
     setInspecting(true);
@@ -189,9 +173,6 @@ export const ManageExtensionsModal: React.FC<ManageExtensionsModalProps> = ({
                 <span className="text-[10px] uppercase font-mono px-2 py-0.5 rounded-full bg-accent/20 text-accent font-medium">
                   Global
                 </span>
-                <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-accent/20 text-accent border border-accent/40">
-                  PRO
-                </span>
               </h2>
               <p className="text-xs text-text-muted mt-0.5">
                 Supports selected Chrome-compatible extensions. Compatibility depends on manifest version and APIs used.
@@ -215,27 +196,13 @@ export const ManageExtensionsModal: React.FC<ManageExtensionsModalProps> = ({
             <button
               onClick={handleSelectFolderForInstall}
               disabled={inspecting || loading}
-              className={`h-8 px-3 rounded-lg font-semibold text-xs flex items-center gap-1.5 transition-colors shadow-sm ${
-                !isPro
-                  ? "bg-surface-2 text-text-muted hover:text-text-primary border border-border"
-                  : "bg-accent hover:bg-accent-hover text-accent-ink"
-              }`}
+              className="h-8 px-3 rounded-lg font-semibold text-xs flex items-center gap-1.5 transition-colors shadow-sm bg-accent hover:bg-accent-hover text-accent-ink"
             >
               <Plus size={14} />
               <span>{inspecting ? "Inspecting..." : "Install Unpacked Extension"}</span>
-              {!isPro && <span className="text-[9px] px-1.5 py-0.2 rounded bg-accent/20 text-accent font-bold">PRO</span>}
             </button>
           </div>
         </div>
-
-        {!isPro && (
-          <div className="mx-4 mt-3 p-3.5 rounded-xl bg-accent/10 border border-accent/30 text-xs flex items-center gap-3">
-            <Shield size={18} className="text-accent shrink-0" />
-            <div className="flex-1 text-text-secondary">
-              <strong className="text-accent font-semibold">Fitur Eksklusif PRO Plan:</strong> Pemasangan dan pengelolaan ekstensi browser hanya dapat dilakukan dengan lisensi PRO aktif. Upgrade lisensi Anda untuk mengelola ekstensi Chrome.
-            </div>
-          </div>
-        )}
 
         {error && (
           <div className="mx-4 mt-3 p-3 rounded-lg bg-danger/10 border border-danger/30 text-danger text-xs flex items-center gap-2">

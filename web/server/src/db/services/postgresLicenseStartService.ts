@@ -151,6 +151,17 @@ export class PostgresLicenseStartService {
         throw new AppError(409, "LICENSE_ALLOCATION_CONFLICT", "License allocation history conflicts with first activation.");
       }
       if (!license.user_id) {
+        // One account owns at most one license: manual activation must not stack
+        // a second key on an account that already has an active or claimed key.
+        if (allowUnbound) {
+          const current = this.entitlement.selectCurrentLicense(await this.licenses.findByUserId(user.id, tx));
+          if (current && current.id !== license.id) {
+            throw new AppError(409, "ACTIVE_LICENSE_EXISTS", "This account already has an active license. License stacking is not allowed.");
+          }
+          if ((await this.licenses.findClaimedUnstartedByUser(user.id, tx)).length > 0) {
+            throw new AppError(409, "UNSTARTED_LICENSE_EXISTS", "This account already has a license waiting for Desktop activation. License stacking is not allowed.");
+          }
+        }
         if (!allowUnbound || !(await this.licenses.bindUserIfUnbound(license.id, user.id, tx))) {
           throw new AppError(409, "LICENSE_OWNERSHIP_REQUIRED", "License must be claimed by this account before automatic activation.");
         }

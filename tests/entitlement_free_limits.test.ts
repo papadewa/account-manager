@@ -74,17 +74,14 @@ describe("Business Rules & Free Plan Enforcement", () => {
     expect(effective.limits.accounts).toBe(10);
     expect(effective.limits.presets).toBe(1);
     expect(effective.limits.devices).toBe(1);
-    expect(effective.features.extension_management).toBe(false);
+    expect(effective.features.extension_management).toBe(true);
   });
 
   it("enforces that FREE plan users cannot perform Omnibox / Address Bar navigation, whereas PRO plan users can", () => {
     const isPro = (ent: any) => {
       const plan = ent?.license?.plan;
       const status = ent?.license?.status;
-      if (plan && plan !== "FREE" && (status === "ACTIVE" || !status)) return true;
-      if (ent?.features?.extension_management) return true;
-      if (ent?.limits && ent.limits.groups === null && ent.limits.accounts === null) return true;
-      return false;
+      return Boolean(plan && plan !== "FREE" && status === "ACTIVE");
     };
 
     const freeEntitlement = apiClient.getEffectiveEntitlement();

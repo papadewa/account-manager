@@ -5,7 +5,7 @@ import Database from "better-sqlite3";
 import { seedDefaultPlans, runMigrations } from "../web/server/src/database/migrations.js";
 import { LicenseEntity } from "../shared/api-types.js";
 
-describe("Phase 13D: Extension Management as a PRO Feature", () => {
+describe("Extension management policy: available on every plan", () => {
   const db = new Database(":memory:");
   runMigrations(db);
   seedDefaultPlans(db);
@@ -19,7 +19,7 @@ describe("Phase 13D: Extension Management as a PRO Feature", () => {
     role: "USER" as const,
   };
 
-  it("assigns extension_management: false for FREE users", () => {
+  it("keeps extension_management: true for FREE users", () => {
     const entitlement = entitlementService.resolveEntitlement({
       user: testUser,
       license: null,
@@ -27,10 +27,10 @@ describe("Phase 13D: Extension Management as a PRO Feature", () => {
     });
 
     expect(entitlement.license.plan).toBe("FREE");
-    expect(entitlement.features.extension_management).toBe(false);
+    expect(entitlement.features.extension_management).toBe(true);
   });
 
-  it("assigns extension_management: true for active PRO subscription users", () => {
+  it("keeps extension_management: true for active PRO subscription users", () => {
     const proLicense: LicenseEntity = {
       id: "lic_pro_1",
       license_key_hash: "hash1",
@@ -59,7 +59,7 @@ describe("Phase 13D: Extension Management as a PRO Feature", () => {
     expect(entitlement.features.extension_management).toBe(true);
   });
 
-  it("assigns extension_management: true for active PRO LIFETIME users", () => {
+  it("keeps extension_management: true for active PRO LIFETIME users", () => {
     const lifetimeLicense: LicenseEntity = {
       id: "lic_life_1",
       license_key_hash: "hash2",
@@ -88,7 +88,7 @@ describe("Phase 13D: Extension Management as a PRO Feature", () => {
     expect(entitlement.features.extension_management).toBe(true);
   });
 
-  it("reverts extension_management to false if PRO license is expired", () => {
+  it("keeps extension_management: true after a PRO license expires", () => {
     const expiredLicense: LicenseEntity = {
       id: "lic_pro_exp",
       license_key_hash: "hash3",
@@ -114,6 +114,8 @@ describe("Phase 13D: Extension Management as a PRO Feature", () => {
     });
 
     expect(entitlement.license.plan).toBe("FREE");
-    expect(entitlement.features.extension_management).toBe(false);
+    expect(entitlement.features.extension_management).toBe(true);
+    // Expiry still removes PRO capacity; the extension manager is not capacity.
+    expect(entitlement.limits.groups).toBe(5);
   });
 });

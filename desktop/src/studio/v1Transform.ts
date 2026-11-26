@@ -100,7 +100,12 @@ export function v1TransformFilters(
     filters.push(
       `pad=${canvasWidth}:${canvasHeight}:${Math.max(0, geometry.padX)}:${Math.max(0, geometry.padY)}:black`
     );
-    filters.push(`crop=${width}:${height}:${width / 2}:${height / 2}`);
+    // Crop the canvas centre, not the top-left: the padded canvas is 3x the
+    // output size, so `width/2` cropped a corner of the picture and the master
+    // drifted away from the preview.
+    const cropX = Math.round((canvasWidth - width) / 2);
+    const cropY = Math.round((canvasHeight - height) / 2);
+    filters.push(`crop=${width}:${height}:${cropX}:${cropY}`);
   }
   if (Math.abs(transform.rotation) > 0.01) {
     filters.push(`rotate=${transform.rotation}*PI/180:ow=iw:oh=ih:fillcolor=black`);

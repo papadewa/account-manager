@@ -2,41 +2,33 @@
 
 /* ==========================================================================
    Modern Professional AI Production Studio — Creative Director Theme
-   Palette baseline:
-     Main BG: #141519
-     Panel Surface: #202127
-     Secondary Surface: #292D32
-     Active Surface: #32373E
-     Primary Accent: #D9AA37
-     Primary Text: #F1F1F1
-     Secondary Text: #A0A0A0
-     Muted Text: #6E7380
-     Border: #2D3139 / rgba(255,255,255,0.08)
-     Success: #4ADE80
-     Warning: #F59E0B
-     Error: #EF4444
+   The palette is derived from the app-wide theme tokens (--t-*) so the
+   Director follows the active light/dark theme and accent instead of keeping
+   its own fixed dark surface. Fallbacks match the original dark palette.
    ========================================================================== */
 
 #director-root {
-  --desk: #141519;
-  --desk-2: #1a1b21;
-  --panel: #202127;
-  --panel-2: #292D32;
-  --panel-3: #32373E;
-  --panel-hover: #2e323a;
-  --line: #2D3139;
-  --line-soft: rgba(255, 255, 255, 0.08);
-  --brass: #D9AA37;
-  --brass-2: #ECC359;
-  --brass-dim: #99741F;
-  --brass-wash: rgba(217, 170, 55, 0.12);
-  --steel: #7e97a5;
-  --sage: #4ADE80;
-  --amber: #F59E0B;
-  --fail: #EF4444;
-  --text: #F1F1F1;
-  --text-2: #A0A0A0;
-  --text-3: #6E7380;
+  --glow-rgb: var(--t-glow-rgb, 212 175 55);
+  --ink: rgb(var(--t-accent-ink, 20 16 10));
+  --desk: rgb(var(--t-bg, 15 14 13));
+  --desk-2: rgb(var(--t-bg-2, 23 20 18));
+  --panel: rgb(var(--t-surface, 33 26 21));
+  --panel-2: rgb(var(--t-surface-2, 42 34 28));
+  --panel-3: rgb(var(--t-surface-3, 51 42 32));
+  --panel-hover: rgb(var(--t-surface-3, 51 42 32));
+  --line: rgb(var(--t-border, 77 63 29));
+  --line-soft: rgb(var(--t-border, 77 63 29) / 0.6);
+  --brass: rgb(var(--t-accent, 212 175 55));
+  --brass-2: rgb(var(--t-accent-hover, 229 196 90));
+  --brass-dim: rgb(var(--t-accent-2, 139 94 60));
+  --brass-wash: rgb(var(--t-accent, 212 175 55) / 0.12);
+  --steel: rgb(var(--t-text-muted, 125 115 104));
+  --sage: rgb(var(--t-success, 63 185 80));
+  --amber: rgb(var(--t-warning, 227 179 65));
+  --fail: rgb(var(--t-danger, 248 81 73));
+  --text: rgb(var(--t-text-primary, 245 242 235));
+  --text-2: rgb(var(--t-text-secondary, 183 174 162));
+  --text-3: rgb(var(--t-text-muted, 125 115 104));
   --v4-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   --v4-mono: "JetBrains Mono", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
 
@@ -51,7 +43,7 @@
 /* Custom Scrollbars */
 #director-root * {
   scrollbar-width: thin;
-  scrollbar-color: rgba(217, 170, 55, 0.2) transparent;
+  scrollbar-color: rgb(var(--glow-rgb) / 0.2) transparent;
 }
 #director-root *::-webkit-scrollbar {
   width: 5px;
@@ -61,11 +53,11 @@
   background: transparent;
 }
 #director-root *::-webkit-scrollbar-thumb {
-  background: rgba(217, 170, 55, 0.2);
+  background: rgb(var(--glow-rgb) / 0.2);
   border-radius: 999px;
 }
 #director-root *::-webkit-scrollbar-thumb:hover {
-  background: rgba(217, 170, 55, 0.4);
+  background: rgb(var(--glow-rgb) / 0.4);
 }
 
 /* ---------- Topbar ---------- */
@@ -213,8 +205,8 @@
 
 #director-root .v4-ep[aria-current="true"] {
   background: var(--panel-2);
-  border-color: rgba(217, 170, 55, 0.35);
-  box-shadow: 0 0 12px rgba(217, 170, 55, 0.05);
+  border-color: rgb(var(--glow-rgb) / 0.35);
+  box-shadow: 0 0 12px rgb(var(--glow-rgb) / 0.05);
 }
 
 #director-root .v4-ep__main {
@@ -327,7 +319,7 @@
 }
 
 #director-root .v4-charrow:hover {
-  border-color: rgba(217, 170, 55, 0.3);
+  border-color: rgb(var(--glow-rgb) / 0.3);
 }
 
 #director-root .v4-charrow__main {
@@ -397,8 +389,9 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 8px;
-  padding: 10px 14px;
+  gap: 7px;
+  min-width: 0;
+  padding: 7px 10px;
   border: 0;
   background: transparent;
   color: var(--text-3);
@@ -409,9 +402,28 @@
   transition: all 0.15s ease;
 }
 
+#director-root .v4-stage-tab > svg {
+  flex: none;
+}
+
+#director-root .v4-stage-tab__text {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1px;
+  min-width: 0;
+  line-height: 1.2;
+}
+
+#director-root .v4-stage-tab__label {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 #director-root .v4-stage-tab:hover {
   color: var(--text-2);
-  background: rgba(255, 255, 255, 0.02);
+  background: var(--panel-2);
 }
 
 #director-root .v4-stage-tab[aria-selected="true"] {
@@ -429,7 +441,7 @@
   height: 2px;
   background: var(--brass);
   border-radius: 2px 2px 0 0;
-  box-shadow: 0 0 8px rgba(217, 170, 55, 0.5);
+  box-shadow: 0 0 8px rgb(var(--glow-rgb) / 0.5);
 }
 
 #director-root .v4-stage-no {
@@ -443,7 +455,7 @@
 }
 
 #director-root .v4-stage-tab[aria-selected="true"] .v4-stage-no {
-  background: rgba(217, 170, 55, 0.2);
+  background: rgb(var(--glow-rgb) / 0.2);
   color: var(--brass-2);
 }
 
@@ -451,7 +463,9 @@
   font-family: var(--v4-mono);
   font-size: 10px;
   color: var(--text-3);
-  margin-left: 2px;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 #director-root .v4-stage-tab[aria-selected="true"] .v4-stage-count {
@@ -521,8 +535,8 @@
   margin-bottom: 12px;
   padding: 10px 14px;
   border-radius: 8px;
-  border: 1px solid rgba(217, 170, 55, 0.35);
-  background: rgba(217, 170, 55, 0.08);
+  border: 1px solid rgb(var(--glow-rgb) / 0.35);
+  background: rgb(var(--glow-rgb) / 0.08);
   color: var(--brass-2);
   font-size: 12px;
   line-height: 1.5;
@@ -581,7 +595,7 @@
   height: 338px;
   margin: 12px auto;
   border-radius: 12px;
-  background: #090A0D;
+  background: var(--desk-2);
   border: 1px solid var(--line);
   overflow: hidden;
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
@@ -697,19 +711,19 @@
   height: 38px;
   border-radius: 8px;
   border: 0;
-  background: linear-gradient(135deg, #D9AA37 0%, #ECC359 100%);
-  color: #141519;
+  background: linear-gradient(135deg, var(--brass) 0%, var(--brass-2) 100%);
+  color: var(--ink);
   font-size: 12.5px;
   font-weight: 700;
   cursor: pointer;
-  box-shadow: 0 4px 16px rgba(217, 170, 55, 0.25);
+  box-shadow: 0 4px 16px rgb(var(--glow-rgb) / 0.25);
   transition: all 0.15s ease;
 }
 
 #director-root .v4-autopilot:hover {
   filter: brightness(1.1);
   transform: translateY(-1px);
-  box-shadow: 0 6px 20px rgba(217, 170, 55, 0.35);
+  box-shadow: 0 6px 20px rgb(var(--glow-rgb) / 0.35);
 }
 
 /* ---------- Zone 4: Contextual AI Assistant Drawer ---------- */
@@ -720,7 +734,7 @@
   bottom: 0;
   width: 380px;
   max-width: 90vw;
-  background: #1c1d23;
+  background: var(--panel-2);
   border-left: 1px solid var(--line);
   box-shadow: -10px 0 30px rgba(0, 0, 0, 0.6);
   z-index: 50;
@@ -783,8 +797,8 @@
   padding: 0 16px;
   border-radius: 8px;
   border: 0;
-  background: linear-gradient(135deg, #D9AA37 0%, #ECC359 100%);
-  color: #141519;
+  background: linear-gradient(135deg, var(--brass) 0%, var(--brass-2) 100%);
+  color: var(--ink);
   font-size: 12.5px;
   font-weight: 600;
   cursor: pointer;
@@ -849,8 +863,8 @@
   height: 26px;
   padding: 0 10px;
   border-radius: 6px;
-  border: 1px solid rgba(217, 170, 55, 0.4);
-  background: rgba(217, 170, 55, 0.1);
+  border: 1px solid rgb(var(--glow-rgb) / 0.4);
+  background: rgb(var(--glow-rgb) / 0.1);
   color: var(--brass-2);
   font-size: 11px;
   font-weight: 600;
@@ -859,7 +873,7 @@
 }
 
 #director-root .v4-btn-tiny:hover:not(:disabled) {
-  background: rgba(217, 170, 55, 0.2);
+  background: rgb(var(--glow-rgb) / 0.2);
   border-color: var(--brass);
 }
 
@@ -1101,7 +1115,7 @@
 }
 
 #director-root .v4-prompt:hover {
-  border-color: rgba(217, 170, 55, 0.3);
+  border-color: rgb(var(--glow-rgb) / 0.3);
 }
 
 #director-root .v4-prompt__no {
@@ -1195,5 +1209,22 @@
     right: 0;
     z-index: 40;
     box-shadow: -10px 0 30px rgba(0, 0, 0, 0.5);
+  }
+  #director-root .v4-stage-tab {
+    gap: 6px;
+    padding: 7px 6px;
+    font-size: 12px;
+  }
+  #director-root .v4-stage-count {
+    display: none;
+  }
+}
+
+@media (max-width: 980px) {
+  #director-root .v4-panelbody {
+    padding: 16px 16px 48px;
+  }
+  #director-root .v4-stage-no {
+    display: none;
   }
 }

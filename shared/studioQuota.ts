@@ -8,7 +8,7 @@ function envNumber(name: string, fallback: number): number {
 
 export const STUDIO_DAILY_LIMIT_FREE = envNumber("STUDIO_DAILY_LIMIT_FREE", 3);
 export const STUDIO_DAILY_LIMIT_PRO = envNumber("STUDIO_DAILY_LIMIT_PRO", 8);
-export const STUDIO_DAILY_LIMIT_LIFETIME = envNumber("STUDIO_DAILY_LIMIT_LIFETIME", 0);
+// LIFETIME has no daily quota; `isLifetimePlan` returns null (unlimited).
 export const STUDIO_SESSION_DURATION_MS = envNumber("STUDIO_SESSION_DURATION_MS", 3600000);
 export const STUDIO_STREAK_TARGET_DAYS = envNumber("STUDIO_STREAK_TARGET_DAYS", 7);
 export const STUDIO_STREAK_BONUS_UNITS = envNumber("STUDIO_STREAK_BONUS_UNITS", 3);

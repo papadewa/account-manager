@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain, session, shell, protocol, net, dialog, nativeImage, Menu, clipboard, Notification } from "electron";
+import { app, BrowserWindow, ipcMain, screen, session, shell, protocol, net, dialog, nativeImage, Menu, clipboard, Notification } from "electron";
 import fs from "fs";
 import path from "path";
 import { Readable } from "stream";
@@ -449,11 +449,30 @@ function createMainWindow(){
   const preloadPath = fs.existsSync(cjsPath) ? cjsPath : jsPath;
   console.log("[main] creating window, preload:", preloadPath, "exists:", fs.existsSync(preloadPath), "cjs exists:", fs.existsSync(cjsPath), "contextIsolation true sandbox false");
   const appIcon = getAppIcon();
+  // Fit the default window to the current display (a 1280x720 screen cannot
+  // hold the old 1400x900 default), while keeping comfortable minimums that
+  // still leave the three studio tabs usable.
+  const reportedWorkArea = (() => {
+    try { return screen.getPrimaryDisplay().workAreaSize; } catch { return null; }
+  })();
+  // Some sessions report 0x0 for the display right after startup; using that
+  // directly pinned the window to its minimum. Only trust a plausible work area.
+  const workArea =
+    reportedWorkArea && reportedWorkArea.width >= 1024 && reportedWorkArea.height >= 640
+      ? reportedWorkArea
+      : { width: 1180, height: 680 };
+  // Leave a real margin around the window: on a 1280x720 display the old
+  // "workArea - 40" default filled almost the whole screen. The minimums are
+  // low enough to keep shrinking the window on that display while the studio
+  // header, side panels and timeline still fit.
+  const initialWidth = Math.max(820, Math.min(1400, workArea.width - 160));
+  const initialHeight = Math.max(500, Math.min(900, workArea.height - 120));
+  console.log("[main] window sizing", { reportedWorkArea, workArea, initialWidth, initialHeight });
   mainWindow = new BrowserWindow({
-    width: 1400,
-    height: 900,
-    minWidth: 1100,
-    minHeight: 700,
+    width: initialWidth,
+    height: initialHeight,
+    minWidth: 820,
+    minHeight: 500,
     backgroundColor: "#0F0E0D",
     title: "Account Manager",
     icon: appIcon,
@@ -1575,8 +1594,8 @@ function createTab(account:any, group:any, bounds?:any, initialUrl?:string, acti
 
   const validatedUrl = initialUrl ? (initialUrl === "about:blank" ? "about:blank" : validateUrl(initialUrl)) : validateUrl(group.url);
 
-  // Phase 10 Entitlement Check: FREE allows max 1 tab per account
-  if (entitlement.limits?.accounts !== null && entitlement.limits?.accounts !== undefined) {
+  // FREE keeps one live tab per account; PRO allows unlimited tabs per account.
+  if (!allowsMultipleTabsPerAccount(entitlement)) {
     for (const [existingTabId, t] of tabs.entries()) {
       if (t.state.accountId === account.id && !t.view?.webContents?.isDestroyed()) {
         if (activate) {
@@ -1748,7 +1767,7 @@ function createSleepingTab(account: any, group: any, savedUrl?: string, savedTit
   if (resourceState.lockedAccountIds.has(account.id)) {
     throw new Error("ENTITLEMENT_LIMIT_REACHED: Account is locked. Upgrade to PRO to use this account.");
   }
-  if (entitlement.limits?.accounts !== null && entitlement.limits?.accounts !== undefined) {
+  if (!allowsMultipleTabsPerAccount(entitlement)) {
     for (const [, t] of tabs.entries()) {
       if (t.state.accountId === account.id) {
         return { tabId: t.state.id, switched: false, sleeping: true, partition: partitionFor(account.profileId) };
@@ -2256,9 +2275,9 @@ function duplicateTab(tabId:string, bounds?:any){
   const entry=tabs.get(tabId);
   if(!entry) throw new Error("Tab not found");
 
-  // Phase 10 Entitlement Check: FREE allows max 1 tab per account
+  // FREE keeps one live tab per account; PRO allows unlimited tabs per account.
   const entitlement = apiClient.getEffectiveEntitlement();
-  if (entitlement.limits?.accounts !== null && entitlement.limits?.accounts !== undefined) {
+  if (!allowsMultipleTabsPerAccount(entitlement)) {
     throw new Error("ENTITLEMENT_LIMIT_REACHED: Free plan allows only 1 tab per account. Upgrade to PRO for unlimited tabs.");
   }
 
@@ -2417,9 +2436,10 @@ ipcMain.handle("db:addAccount", (_e:any,a:any)=>{
 
   // Phase 10 Entitlement Check
   const entitlement = apiClient.getEffectiveEntitlement();
-  if (entitlement.limits?.accounts !== null && entitlement.limits?.accounts !== undefined) {
+  const accountLimit = entitlement.limits?.accounts;
+  if (accountLimit !== null && accountLimit !== undefined) {
     const currentAccounts = store.getAccounts();
-    if (currentAccounts.length >= entitlement.limits.accounts) {
+    if (currentAccounts.length >= accountLimit) {
       throw new Error("ENTITLEMENT_LIMIT_REACHED: Account limit reached.");
     }
   }
@@ -2796,13 +2816,20 @@ ipcMain.handle("tabs:reload", (_e:any, tabId?:string, bounds?:any)=>{
   }
   return { success:true };
 });
+/**
+ * PRO capability is decided by the active license only. Limit shapes and
+ * feature flags are data, never a tier signal, so a FREE or signed-out install
+ * can never pass a PRO gate.
+ */
 function isProEntitlement(entitlement: any): boolean {
   const plan = entitlement?.license?.plan;
   const status = entitlement?.license?.status;
-  if (plan && plan !== "FREE" && (status === "ACTIVE" || !status)) return true;
-  if (entitlement?.features?.extension_management) return true;
-  if (entitlement?.limits && entitlement.limits.groups === null && entitlement.limits.accounts === null) return true;
-  return false;
+  return Boolean(plan && plan !== "FREE" && status === "ACTIVE");
+}
+
+/** FREE keeps one live tab per account; any unlimited-accounts plan allows more. */
+function allowsMultipleTabsPerAccount(entitlement: any): boolean {
+  return entitlement?.limits?.accounts === null;
 }
 
 ipcMain.handle("tabs:navigate", (_e:any, tabId:string, url:string)=>{

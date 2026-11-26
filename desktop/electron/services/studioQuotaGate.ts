@@ -1,6 +1,7 @@
 import { apiClient } from "./apiClient.js";
 
 let cachedSessionExpiresAt = 0;
+let cachedSessionUserId: string | null = null;
 
 export interface StudioSessionGateResult {
   allowed: boolean;
@@ -16,6 +17,22 @@ export interface StudioSessionGateResult {
  */
 export async function ensureStudioSession(): Promise<StudioSessionGateResult> {
   const now = Date.now();
+  const userId = apiClient.getAuthenticatedUserId?.() ?? null;
+
+  // A cached session belongs to the account that started it. Signing out (or
+  // switching accounts) must not keep Creative Studio access alive.
+  if (cachedSessionUserId && cachedSessionUserId !== userId) {
+    cachedSessionExpiresAt = 0;
+  }
+  if (!apiClient.hasAuthenticatedSession()) {
+    cachedSessionExpiresAt = 0;
+    cachedSessionUserId = null;
+    return {
+      allowed: false,
+      sessionExpiresAt: null,
+      error: "Masuk ke akun untuk memakai Creative Studio.",
+    };
+  }
   if (cachedSessionExpiresAt > now) {
     return { allowed: true, sessionExpiresAt: cachedSessionExpiresAt };
   }
@@ -24,6 +41,7 @@ export async function ensureStudioSession(): Promise<StudioSessionGateResult> {
     const result = await apiClient.startStudioSession();
     const expiresAt = Number(result?.sessionExpiresAt || 0);
     cachedSessionExpiresAt = Number.isFinite(expiresAt) ? expiresAt : 0;
+    cachedSessionUserId = userId;
     return { allowed: true, sessionExpiresAt: cachedSessionExpiresAt || null };
   } catch (err: any) {
     // A transport failure must not interrupt a session that is still valid.

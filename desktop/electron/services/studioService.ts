@@ -61,7 +61,10 @@ function resolveDrawtextFontFile(bold = true): string | null {
 function drawtextFontArg(bold = true): string {
   const file = resolveDrawtextFontFile(bold);
   if (!file) return "";
-  return `fontfile='${file.replace(/\\/g, "/").replace(/:/g, "\\:")}'`;
+  // The caller concatenates this directly with `text=`, so the option must be
+  // terminated: without the trailing colon ffmpeg reads `'...'text=` as one
+  // option value and fails with "Either text, a valid file... must be provided".
+  return `fontfile='${file.replace(/\\/g, "/").replace(/:/g, "\\:")}':`;
 }
 
 

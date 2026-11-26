@@ -264,7 +264,9 @@ describe("V1 transform parity and prompt policy", () => {
     expect(geometry.centerY).toBeCloseTo(486, 5);
     const filters = v1TransformFilters({ x: 0.1, y: -0.05, scale: 0.5 }, 1920, 1080);
     expect(filters).toContain("scale=960:540");
-    expect(filters).toContain("crop=1920:1080:960:540");
+    // The pad canvas is 3x the output, so the window must sit at its centre
+    // (5760x3240 -> 1920,1080); cropping at width/2 rendered a corner instead.
+    expect(filters).toContain("crop=1920:1080:1920:1080");
     expect(v1TransformFilters(undefined, 1920, 1080)).toBe("");
   });
 
