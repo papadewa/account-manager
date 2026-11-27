@@ -168,6 +168,71 @@ describe("Phase 9 — License & Entitlement System", () => {
       expect(entitlement.features.unlimited_accounts).toBe(true);
       expect(entitlement.features.max_devices).toBe(5);
     });
+
+    it("never downgrades ACTIVE LIFETIME or SUBSCRIPTION licenses to FREE when plan_id misses sync lookup", () => {
+      const user = createTestUser();
+      const proPlan = planRepo.findByCode("PRO")!;
+      for (const licenseType of ["LIFETIME", "SUBSCRIPTION"] as const) {
+        const license = {
+          id: `lic_legacy_${licenseType}`,
+          license_key_hash: `hash_${licenseType}`,
+          key_prefix: "AM-PRO-LEG",
+          user_id: user.id,
+          plan_id: "plan_custom_or_unloaded_uuid",
+          license_type: licenseType,
+          billing_cycle: licenseType === "SUBSCRIPTION" ? ("MONTHLY" as const) : null,
+          status: "ACTIVE" as const,
+          activation_limit: 2,
+          activated_devices: 1,
+          activated_at: Date.now() - 1000,
+          starts_at: null,
+          expires_at: licenseType === "LIFETIME" ? null : Date.now() + 86400000,
+          created_at: Date.now() - 2000,
+          updated_at: Date.now() - 1000,
+        };
+        const entitlement = entitlementService.resolveEntitlement({
+          user,
+          license,
+          deviceId: "dev_test_123",
+        });
+        expect(proPlan.code).toBe("PRO");
+        expect(entitlement.license.plan).toBe("PRO");
+        expect(entitlement.license.licenseType).toBe(licenseType);
+        expect(entitlement.limits.devices).toBe(2);
+        expect(entitlement.limits.accounts).toBeNull();
+      }
+    });
+
+    it("resolves a paid ACTIVE license to PRO even when its plan_id points at the FREE plan", () => {
+      const user = createTestUser();
+      const freePlan = planRepo.findByCode("FREE")!;
+      const license = {
+        id: "lic_stale_free_plan",
+        license_key_hash: "hash_stale_free_plan",
+        key_prefix: "AM-PRO-STALE",
+        user_id: user.id,
+        plan_id: freePlan.id,
+        license_type: "LIFETIME" as const,
+        billing_cycle: null,
+        status: "ACTIVE" as const,
+        activation_limit: 1,
+        activated_devices: 1,
+        activated_at: Date.now() - 1000,
+        starts_at: null,
+        expires_at: null,
+        created_at: Date.now() - 2000,
+        updated_at: Date.now() - 1000,
+      };
+      const entitlement = entitlementService.resolveEntitlement({
+        user,
+        license,
+        deviceId: "dev_test_123",
+      });
+      expect(entitlement.license.plan).toBe("PRO");
+      expect(entitlement.license.licenseType).toBe("LIFETIME");
+      expect(entitlement.limits.accounts).toBeNull();
+      expect(entitlement.limits.devices).toBe(1);
+    });
   });
 
   describe("3. Server-Authoritative License Activation & Ownership", () => {

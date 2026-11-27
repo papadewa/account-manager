@@ -148,6 +148,13 @@ export class EntitlementService {
       plan = this.planRepo.findByCode(customPlanCode);
     } else if (effectiveLicense && effectiveLicense.status === "ACTIVE") {
       plan = this.planRepo.findById(effectiveLicense.plan_id);
+      if (effectiveLicense.license_type !== "FREE" && (!plan || plan.code === "FREE")) {
+        // A valid paid SUBSCRIPTION/LIFETIME license is PRO by contract. A missing
+        // plan record (partial plan sync) or a stale plan_id pointing at the FREE
+        // plan must never downgrade it, otherwise the portal shows PRO while the
+        // desktop reports FREE for the same account.
+        plan = this.planRepo.findByCode("PRO") || plan;
+      }
     }
 
     // Default fallback to FREE plan if no active license or plan not found

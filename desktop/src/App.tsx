@@ -351,7 +351,7 @@ export default function App(){
       max_presets: 1,
       max_devices: 1,
     },
-    verified_at: Date.now(),
+    verified_at: 0,
   };
 
   const [settingsTab,setSettingsTab] = useState<"general"|"appearance"|"storage"|"privacy"|"backup"|"license"|"tts"|"about"|"extensions">("general");
@@ -363,6 +363,10 @@ export default function App(){
   const [isActivatingLicense, setIsActivatingLicense] = useState(false);
   const [licenseFeedback, setLicenseFeedback] = useState<{ success: boolean; msg: string } | null>(null);
   const [deviceLimitReached, setDeviceLimitReached] = useState(false);
+  // Account-level license snapshot, kept only when the server accepted the
+  // account but denied this device a slot. Display only: PRO capabilities and
+  // quotas are always read from `entitlement`.
+  const [accountLicense, setAccountLicense] = useState<any>(null);
 
   // In-App Rating & Feedback (Phase 15)
   const [showFeedbackCard, setShowFeedbackCard] = useState(false);
@@ -442,6 +446,7 @@ export default function App(){
         setEntitlement(DEFAULT_FREE_ENTITLEMENT);
       }
       setDeviceLimitReached(false);
+      setAccountLicense(null);
       setIsEntitlementResolving(false);
       return;
     }
@@ -453,12 +458,26 @@ export default function App(){
         if (ent) {
           setEntitlement(ent);
           setDeviceLimitReached(false);
+          setAccountLicense(null);
+          // The device now holds a slot: a previous denial message is stale.
+          setLicenseFeedback(null);
         }
       } catch (error: any) {
         if (resolutionId !== licenseResolutionRef.current) return;
         const atLimit = isDeviceLimitError(error);
         setDeviceLimitReached(atLimit);
         let fallbackEnt: any = null;
+        let accountEnt: any = null;
+        if (atLimit && isElectron() && (window as any).api?.platformFetchLicenseMe) {
+          // The device was denied a slot, but the account's license itself is
+          // authoritative here. Read it so the UI reports PRO/LIFETIME instead
+          // of claiming the account is FREE.
+          try {
+            accountEnt = await (window as any).api.platformFetchLicenseMe();
+            if (resolutionId !== licenseResolutionRef.current) return;
+          } catch {}
+        }
+        setAccountLicense(accountEnt);
         if (!atLimit && isElectron() && (window as any).api?.platformGetCachedEntitlement) {
           try {
             fallbackEnt = await (window as any).api.platformGetCachedEntitlement();
@@ -469,7 +488,9 @@ export default function App(){
         setLicenseFeedback({
           success: false,
           msg: atLimit
-            ? "Batas perangkat tercapai: paket FREE memakai 1 perangkat, lisensi PRO mengikuti batas lisensinya. Lepaskan perangkat lain di portal akun, lalu coba lagi."
+            ? (accountEnt?.license
+                ? `Perangkat ini belum terdaftar. Lisensi ${accountEnt.license.plan} ${accountEnt.license.licenseType} Anda mengizinkan maksimal ${accountEnt.limits?.devices ?? 1} perangkat dan kuotanya sudah terpakai. Lepaskan perangkat lain di portal akun, lalu klik "Cek Ulang" agar fitur PRO aktif di perangkat ini.`
+                : "Batas perangkat tercapai: paket FREE memakai 1 perangkat, lisensi PRO mengikuti batas lisensinya. Lepaskan perangkat lain di portal akun, lalu coba lagi.")
             : (fallbackEnt?.license?.plan && fallbackEnt.license.plan !== "FREE"
                 ? "Bekerja dalam mode offline. Lisensi PRO lokal tetap aktif."
                 : (error?.message || "Status lisensi tidak dapat diverifikasi.")),
@@ -521,6 +542,7 @@ export default function App(){
     try {
       await (window as any).api.platformDeactivateDevice();
       setEntitlement(DEFAULT_FREE_ENTITLEMENT);
+      setAccountLicense(null);
       setDeviceLimitReached(false);
       setLicenseFeedback({ success: true, msg: "Perangkat ini telah dinonaktifkan dari lisensi." });
     } catch (err: any) {
@@ -648,6 +670,21 @@ export default function App(){
     const status = ent?.license?.status;
     return Boolean(plan && plan !== "FREE" && status === "ACTIVE");
   }, [entitlement]);
+  // Single display model for the license card. `accountLicense` wins when this
+  // device was denied a slot, so a paid account never renders as FREE.
+  const licenseView = useMemo(() => {
+    const source = accountLicense || entitlement || DEFAULT_FREE_ENTITLEMENT;
+    const license = source?.license || {};
+    return {
+      plan: license.plan || "FREE",
+      status: license.status || "ACTIVE",
+      licenseType: license.licenseType || "FREE",
+      expiresAt: license.expiresAt ?? null,
+      deviceLimit: source?.limits?.devices ?? null,
+      verifiedAt: Boolean(source?.verified_at),
+      devicePending: Boolean(accountLicense),
+    };
+  }, [accountLicense, entitlement]);
   const [backupPreview,setBackupPreview] = useState<any>(null);
   const [backupFilePath,setBackupFilePath] = useState<string>("");
   const [backupStrategy,setBackupStrategy] = useState<{group:"skip"|"replace"|"new", account:"skip"|"replace"|"new", preset:"skip"|"replace"|"new"}>({group:"skip", account:"skip", preset:"skip"});
@@ -727,6 +764,7 @@ export default function App(){
     }
     setCurrentUser(null);
     setEntitlement(DEFAULT_FREE_ENTITLEMENT);
+    setAccountLicense(null);
     setLicenseKeyInput("");
     setLicenseFeedback(null);
     setDeviceLimitReached(false);
@@ -5461,22 +5499,32 @@ export default function App(){
                         <div>
                           <div className="text-xs text-text-muted font-medium">Paket Akun Saat Ini</div>
                           <div className="text-xl font-bold text-accent flex items-center gap-2 mt-0.5">
-                            <span>{entitlement?.license?.plan || "FREE"}</span>
+                            <span>{licenseView.plan}</span>
                             <span className={`text-[10px] uppercase font-semibold px-2 py-0.5 rounded-full border ${
-                              (entitlement?.license?.status === "ACTIVE" || !entitlement?.license?.status)
+                              licenseView.status === "ACTIVE"
                                 ? "bg-success/10 border-success/30 text-success"
-                                : entitlement?.license?.status === "EXPIRED"
+                                : licenseView.status === "EXPIRED"
                                 ? "bg-warning/10 border-warning/30 text-warning"
                                 : "bg-danger/10 border-danger/30 text-danger"
                             }`}>
-                              {entitlement?.license?.status || "ACTIVE"}
+                              {licenseView.status}
                             </span>
                           </div>
                         </div>
                         <div className="text-right text-xs">
                           <div className="text-text-muted">Status Server:</div>
-                          <div className="font-semibold text-text-primary mt-0.5">
-                            {entitlement?.verified_at ? "Terverifikasi Otomatis" : "Local / Offline"}
+                          <div className="font-semibold text-text-primary mt-0.5 flex items-center justify-end gap-2">
+                            <span>{licenseView.devicePending ? "Akun Terverifikasi" : licenseView.verifiedAt ? "Terverifikasi Otomatis" : "Local / Offline"}</span>
+                            <button
+                              type="button"
+                              onClick={() => loadLicenseInfo(currentUser)}
+                              disabled={isEntitlementResolving}
+                              title="Verifikasi ulang status lisensi dari server"
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-surface border border-border text-[10px] text-accent hover:bg-accent/10 disabled:opacity-50"
+                            >
+                              <RotateCw size={10} className={isEntitlementResolving ? "animate-spin" : ""} />
+                              <span>{isEntitlementResolving ? "Memeriksa..." : "Cek Ulang"}</span>
+                            </button>
                           </div>
                         </div>
                       </div>
@@ -5485,21 +5533,45 @@ export default function App(){
                         <div>
                           <span className="text-text-muted">Masa Berlaku:</span>
                           <div className="font-semibold text-text-primary mt-0.5">
-                            {entitlement?.license?.expiresAt 
-                              ? new Date(entitlement.license.expiresAt).toLocaleDateString()
-                              : "Permanen / Lifetime"}
+                            {licenseView.expiresAt
+                              ? new Date(licenseView.expiresAt).toLocaleDateString()
+                              : (licenseView.licenseType === "LIFETIME" || licenseView.plan !== "FREE")
+                              ? "Permanen / Lifetime"
+                              : "Gratis (Tanpa kedaluwarsa)"}
                           </div>
                         </div>
                         <div>
                           <span className="text-text-muted">Limit Perangkat:</span>
                           <div className="font-semibold text-text-primary mt-0.5">
-                            {entitlement?.limits?.devices !== null && entitlement?.limits?.devices !== undefined
-                              ? `Maks. ${entitlement.limits.devices} Perangkat`
+                            {licenseView.deviceLimit !== null && licenseView.deviceLimit !== undefined
+                              ? `Maks. ${licenseView.deviceLimit} Perangkat`
                               : "Unlimited Perangkat"}
                           </div>
                         </div>
                       </div>
+                      {licenseView.devicePending && (
+                        <div className="mt-3 pt-3 border-t border-border/60 text-[11px] text-warning">
+                          Perangkat ini belum terdaftar pada lisensi. Fitur dan kuota PRO tetap terkunci sampai perangkat berhasil didaftarkan.
+                        </div>
+                      )}
                     </div>
+
+                    {licenseFeedback && !licenseFeedback.success && (
+                      <div className="rounded-card bg-danger/10 border border-danger/30 p-3.5 text-xs text-danger space-y-2">
+                        <div className="flex items-start gap-2">
+                          <span className="shrink-0">⚠️</span>
+                          <span>{licenseFeedback.msg}</span>
+                        </div>
+                        {deviceLimitReached && (
+                          <button
+                            onClick={handleOpenAccountPortal}
+                            className="h-8 px-3 rounded-input bg-surface border border-accent/40 text-accent text-xs hover:bg-accent/10 transition-colors"
+                          >
+                            Buka Portal Akun & Kelola Perangkat
+                          </button>
+                        )}
+                      </div>
+                    )}
 
                     {/* Resource Limits & Usage Card (Phase 10) */}
                     <div className="rounded-card bg-bg border border-border p-4 shadow-sm">
