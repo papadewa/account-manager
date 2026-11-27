@@ -134,30 +134,78 @@ function ensureDevTaskbarIdentity(iconPath?: string): void {
 }
 
 /**
- * Packaged portable builds extract to a random %TEMP% folder on each run.
- * Registering HKCU\Software\Classes\AppUserModelId\<PACKAGED_APP_ID> with an
- * extracted icon inside the portable Data/icons directory keeps Windows 10/11
- * taskbar and toast notifications branded with the Account Manager icon from
- * any copy-paste location without polluting Start Menu with stale shortcuts.
+ * Windows resolves a running packaged app's taskbar icon through its
+ * AppUserModelID. Portable builds extract to a random %TEMP% folder on every
+ * run, so the identity never references anything there: the per-user AUMID
+ * registration points at an .ico in the portable Data/icons folder, which
+ * travels with the exe, and the value is refreshed on every launch so a moved
+ * or copied folder re-registers itself. No Start Menu shortcut is created, so
+ * nothing can go stale or shadow a shortcut the user owns; the exe's embedded
+ * icon stays as the fallback when no .ico is available.
  */
 function ensurePackagedTaskbarIdentity(iconPath?: string): void {
   if (!app.isPackaged || process.platform !== "win32") return;
   try {
     cleanupStaleElectronShortcut();
+    removeBrokenPackagedShortcut();
     app.setAppUserModelId(PACKAGED_APP_ID);
-    const pngCandidate = path.join(__dirname, "icon.png");
-    const sourceIcon = fs.existsSync(pngCandidate) ? pngCandidate : iconPath;
-    if (!sourceIcon || !fs.existsSync(sourceIcon)) return;
-    const ext = path.extname(sourceIcon) || ".png";
+    // IconUri expects an .ico (or an icon-bearing exe/dll); a PNG renders blank.
+    const sourceIcon = [
+      path.join(__dirname, "icon.ico"),
+      path.join(app.getAppPath(), "desktop/build/icon.ico"),
+      path.join(app.getAppPath(), "build/icon.ico"),
+      iconPath,
+    ].find(
+      (candidate) =>
+        !!candidate &&
+        path.extname(candidate).toLowerCase() === ".ico" &&
+        fs.existsSync(candidate)
+    );
+    if (!sourceIcon) return;
     const iconsDir = getIconsDir();
     fs.mkdirSync(iconsDir, { recursive: true });
-    const targetIcon = path.join(iconsDir, `app-icon${ext}`);
-    fs.writeFileSync(targetIcon, fs.readFileSync(sourceIcon));
+    const targetIcon = path.join(iconsDir, "app-icon.ico");
+    const iconBytes = fs.readFileSync(sourceIcon);
+    if (!fs.existsSync(targetIcon) || !fs.readFileSync(targetIcon).equals(iconBytes)) {
+      fs.writeFileSync(targetIcon, iconBytes);
+    }
     const regKey = `HKCU\\Software\\Classes\\AppUserModelId\\${PACKAGED_APP_ID}`;
-    execFile("reg.exe", ["add", regKey, "/v", "DisplayName", "/t", "REG_SZ", "/d", "Account Manager", "/f"], () => {});
-    execFile("reg.exe", ["add", regKey, "/v", "IconUri", "/t", "REG_SZ", "/d", targetIcon, "/f"], () => {});
+    setUserRegistryString(regKey, "DisplayName", "Account Manager");
+    setUserRegistryString(regKey, "IconUri", targetIcon);
   } catch (error: any) {
     console.warn("[app] packaged taskbar identity skipped:", error?.message);
+  }
+}
+
+/** Writes (or refreshes) one per-user REG_SZ value without blocking startup. */
+function setUserRegistryString(key: string, name: string, value: string): void {
+  execFile("reg.exe", ["add", key, "/v", name, "/t", "REG_SZ", "/d", value, "/f"], (error) => {
+    if (error) console.warn(`[app] registry value ${name} not updated:`, error.message);
+  });
+}
+
+/**
+ * An earlier 1.4.1 build registered a Start Menu shortcut for the portable exe,
+ * which breaks once the exe is moved. Remove it only when it carries our AUMID
+ * and its target is gone; shortcuts the user owns are never touched.
+ */
+function removeBrokenPackagedShortcut(): void {
+  try {
+    const shortcutPath = path.join(
+      app.getPath("appData"),
+      "Microsoft",
+      "Windows",
+      "Start Menu",
+      "Programs",
+      "Account Manager.lnk"
+    );
+    if (!fs.existsSync(shortcutPath)) return;
+    const details = shell.readShortcutLink(shortcutPath);
+    if ((details?.appUserModelId || "").toLowerCase() !== PACKAGED_APP_ID) return;
+    if (details?.target && fs.existsSync(details.target)) return;
+    fs.unlinkSync(shortcutPath);
+  } catch (error: any) {
+    console.warn("[app] broken packaged shortcut cleanup skipped:", error?.message);
   }
 }
 
