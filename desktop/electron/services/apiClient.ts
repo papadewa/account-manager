@@ -149,7 +149,8 @@ export class ApiClient {
   ) {
     const appVersion = (() => {
       try {
-        return (require("electron") as typeof import("electron")).app?.getVersion?.() || "0.0.0";
+        const req = createRequire(import.meta.url);
+        return (req("electron") as typeof import("electron")).app?.getVersion?.() || "0.0.0";
       } catch {
         return "0.0.0";
       }
@@ -392,6 +393,21 @@ export class ApiClient {
       } catch {}
     }
     return applyLocalDevProCapability(authoritative);
+  }
+
+  /**
+   * Applies the dev-only PRO capability overlay onto an entitlement snapshot
+   * returned by verifyLicense/activateLicense when running under START-DEV-PRO,
+   * without altering packaged/production payloads or cached server snapshots.
+   */
+  applyLocalDevCapabilityOverlay(entitlement: EntitlementPayload): EntitlementPayload {
+    const override = readLocalDevEntitlementOverride({
+      devRuntime: this.localDevUnpackaged,
+      optIn: isLocalDevOptedIn(),
+      nodeEnv: process.env.NODE_ENV,
+    });
+    if (!override) return entitlement;
+    return applyLocalDevProCapability(entitlement);
   }
 
   /**
@@ -769,7 +785,8 @@ export class ApiClient {
         max_presets: 1, 
         max_devices: 1 
       },
-      verified_at: Date.now(),
+      // Unverified local fallback must never report as server-verified.
+      verified_at: 0,
     };
   }
 

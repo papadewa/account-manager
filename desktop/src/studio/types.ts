@@ -587,6 +587,31 @@ function migrateTransitionField(value: any): ClipTransition | undefined {
   return normalized.type === "cut" ? undefined : normalized;
 }
 
+/**
+ * Persisted track heights must belong to a real timeline track. Unknown keys
+ * (renamed or removed tracks in older projects) were clamped and kept forever,
+ * so the editor rendered dead resize handles with no track behind them.
+ */
+function normalizeTrackHeights(
+  raw: any,
+  extraTrackIds: string[]
+): Partial<Record<string, number>> | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  // Mirrors DEFAULT_TRACK_ORDER in trackState.ts. Kept local because this module
+  // is also compiled by the Electron (node16) project, where importing that file
+  // would pull in its extensionless imports.
+  const allowed = new Set<string>(["v1", "v2", "t1", "a1", "a2", "a3"]);
+  extraTrackIds.forEach((id) => allowed.add(id));
+  return Object.fromEntries(
+    Object.entries(raw)
+      .filter(
+        ([key, value]) =>
+          allowed.has(key) && typeof value === "number" && Number.isFinite(value)
+      )
+      .map(([key, value]) => [key, Math.max(32, Math.min(140, Math.round(value as number)))])
+  ) as Partial<Record<string, number>>;
+}
+
 export function migrateStudioProject(raw: any): StudioProject {
   if (!raw) {
     throw new Error("Invalid project payload for migration");
@@ -760,22 +785,14 @@ export function migrateStudioProject(raw: any): StudioProject {
           ) as Record<string, string>
         : {},
     trackStates: raw.trackStates || {},
-    trackHeights:
-      raw.trackHeights && typeof raw.trackHeights === "object"
-        ? Object.fromEntries(
-            Object.entries(raw.trackHeights)
-              .filter(
-                ([key, value]) =>
-                  typeof key === "string" &&
-                  typeof value === "number" &&
-                  Number.isFinite(value)
-              )
-              .map(([key, value]) => [
-                key,
-                Math.max(32, Math.min(140, Math.round(value as number))),
-              ])
-          )
-        : undefined,
+    trackHeights: normalizeTrackHeights(
+      raw.trackHeights,
+      Array.isArray(raw.extraTracks)
+        ? raw.extraTracks
+            .map((track: any) => track?.id)
+            .filter((id: any): id is string => typeof id === "string" && !!id)
+        : []
+    ),
     directorData: migrateDirectorData(raw.directorData),
     canvasNodes: Array.isArray(raw.canvasNodes)
       ? raw.canvasNodes

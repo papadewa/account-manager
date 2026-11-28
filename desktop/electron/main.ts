@@ -4929,6 +4929,9 @@ app.whenReady().then(async ()=>{
       tabPreloadPath,
       isDev,
     });
+    // Reap jobs whose in-memory monitor died (crashed webview, dev reload)
+    // instead of leaving them non-terminal forever.
+    googleFlowService.startStaleJobReaper();
     autoPilotOrchestrator.init({
       getMainWindow: () => mainWindow,
       store,

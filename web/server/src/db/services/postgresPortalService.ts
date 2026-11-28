@@ -29,7 +29,7 @@ export class PostgresPortalService {
 
   constructor(
     private licenses: PostgresLicenseRepository,
-    plans: PostgresPlanRepository,
+    private plans: PostgresPlanRepository,
     private devices: PostgresDeviceRepository,
     private versions: PostgresVersionRepository
   ) {
@@ -66,6 +66,9 @@ export class PostgresPortalService {
     const claimedLicense = claimedRecords.length === 1
       ? this.licenseDto(claimedRecords[0], "PRO")
       : null;
+    if (current?.plan_id) {
+      await this.plans.findById(current.plan_id);
+    }
     const currentEntitlement = this.entitlement.resolveEntitlement({
       user,
       license: current,

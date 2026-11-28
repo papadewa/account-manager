@@ -37,6 +37,10 @@ async function startServer() {
     dbEngine: engine === "postgres" ? "postgres" : "sqlite",
   });
 
+  if (engine === "postgres" && app.locals._pgServices?.planRepo) {
+    await app.locals._pgServices.planRepo.list();
+  }
+
   const server = app.listen(port, host, () => {
     console.log(`[online-platform] Account Manager Platform API (${engine}) listening on ${host}:${port}`);
     console.log(`[online-platform] Liveness: /api/v1/health; readiness: /api/v1/health/ready`);

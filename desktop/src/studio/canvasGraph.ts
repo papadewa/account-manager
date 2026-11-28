@@ -3,6 +3,7 @@ import {
   FLOW_NODE_ID,
   MUSIC_NODE_ID,
   SOUNDTRACK_NODE_ID,
+  analyzeCanvasExecution,
 } from "../../../shared/canvasExecution";
 
 /**
@@ -365,11 +366,11 @@ export function nextShotPosition(
 }
 
 /**
- * Adds the structural edges for a newly appended shot while preserving every
+ * Adds only the structural edges for a new shot while preserving every
  * unrelated custom edge. The previous last shot is re-linked to the new shot,
  * and the soundtrack moves to the end. Provider and character wiring is left to
- * the user: a new shot does not silently join the run queue or inherit every
- * character. The shot card shows an explicit "sambungkan" action instead.
+ * the caller: use `addGeneratedShotRecords` when the shot must also reach
+ * Google Flow.
  */
 export function addShotEdgeRecords(
   project: StudioProject,
@@ -415,6 +416,83 @@ export function addShotEdgeRecords(
   );
 
   return normalizeCanvasEdges(project, [...kept, ...additions]);
+}
+
+/**
+ * Adds the full default wiring for one new shot: its sequence links (previous
+ * shot → new shot → soundtrack) plus that shot's own Character and Google Flow
+ * edges. Both Auto-Pace append and the manual "Tambah Shot" action use this, so
+ * every new shot is part of the next Auto-Pilot run without a second manual
+ * step. Existing shots keep their wiring untouched, so an edge the user
+ * deliberately removed is never re-added.
+ */
+export function addGeneratedShotRecords(
+  project: StudioProject,
+  edges: CanvasEdgeRecord[],
+  newShotId: string
+): CanvasEdgeRecord[] {
+  const shots = project.shots || [];
+  const newIndex = shots.findIndex((item) => item.id === newShotId);
+  const shot = shots[newIndex];
+  if (!shot) return normalizeCanvasEdges(project, edges);
+
+  const previous = newIndex > 0 ? shots[newIndex - 1] : null;
+  const currentPlan = analyzeCanvasExecution({
+    shots,
+    soundtrack: project.soundtrack,
+    canvasLayout: { version: 2, edges },
+  });
+  // Chaining the new shot onto a deliberately disconnected predecessor would
+  // hand that shot a path to Google Flow through the new shot, so the new chain
+  // segment starts here and the predecessor's edges stay exactly as they are.
+  const previousIsSkipped = !!previous && currentPlan.disconnectedShotIds.includes(previous.id);
+
+  const withSequence = previousIsSkipped
+    ? normalizeCanvasEdges(project, [
+        ...normalizeCanvasEdges(project, edges),
+        edge(
+          `edge-${shotNodeId(shot.id)}->${soundtrackNodeId()}`,
+          shotNodeId(shot.id),
+          soundtrackNodeId(),
+          "shot-out",
+          "audio-in"
+        ),
+      ])
+    : addShotEdgeRecords(project, edges, newShotId);
+
+  const additions: CanvasEdgeRecord[] = [
+    edge(
+      `edge-${shotNodeId(shot.id)}->${flowBrowserNodeId()}`,
+      shotNodeId(shot.id),
+      flowBrowserNodeId(),
+      "shot-out",
+      "flow-in"
+    ),
+  ];
+
+  const knownCharacters = new Set(
+    (project.characters || []).map((character) => String(character.id || "").trim())
+  );
+  const seenCharacters = new Set<string>();
+  for (const rawId of shot.characters || []) {
+    const characterId = String(rawId || "").trim();
+    if (!characterId || !knownCharacters.has(characterId)) continue;
+    if (seenCharacters.has(characterId)) continue;
+    seenCharacters.add(characterId);
+    additions.push(
+      edge(
+        `edge-char-${characterId}-${shot.id}`,
+        characterNodeId(characterId),
+        shotNodeId(shot.id),
+        "char-out",
+        "shot-in"
+      )
+    );
+  }
+
+  const routes = new Set(withSequence.map(normalizedEdgeKey));
+  const missing = additions.filter((item) => !routes.has(normalizedEdgeKey(item)));
+  return normalizeCanvasEdges(project, [...withSequence, ...missing]);
 }
 
 /**

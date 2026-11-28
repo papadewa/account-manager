@@ -70,7 +70,8 @@ import { resolveShotCharacterIds } from "../../../shared/shotPrompt";
 import { executionBelongsToProject } from "../../../shared/studioExecution";
 import {
   CanvasEdgeRecord,
-  addShotEdgeRecords,
+  CanvasLayout,
+  addGeneratedShotRecords,
   nextShotPosition,
   buildCanvasLayout,
   defaultCanvasPositions,
@@ -85,6 +86,7 @@ import {
   musicBrowserNodeId,
 } from "./canvasGraph";
 import { VISUAL_STYLE_PRESETS } from "./visualStylePresets";
+import { validateCanvasGraph } from "./graphValidator";
 import {
   OMNI_FLASH_MODELS,
   rebalanceOmniFlashDurations,
@@ -392,6 +394,8 @@ interface FlowCanvasProps {
   /** Reports Auto-Pilot activity so the parent can keep this tab (and its live
    * Google Flow webview) mounted while the user looks at another tab. */
   onAutoPilotRunningChange?: (running: boolean) => void;
+  /** False while the parent keeps this canvas mounted but another tab is shown. */
+  isActive?: boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -1144,11 +1148,16 @@ function GoogleFlowBrowserNodeComponent({ data }: { data: any }) {
     : undefined);
 
   const handleOpenOrCreateProject = async () => {
-    if (!webviewRef.current) return;
+    const webview = webviewRef.current;
+    if (!webview) return;
     setStatusMsg("Membuka project Google Flow...");
     try {
-      webviewRef.current.loadURL("https://flow.google.com/");
-    } catch {}
+      // loadURL returns a promise; ignoring it turned navigation failures into
+      // unhandled rejections and left the node with no explanation.
+      await webview.loadURL("https://flow.google.com/");
+    } catch {
+      setStatusMsg("Gagal memuat ulang halaman Google Flow. Coba lagi.");
+    }
   };
 
   useEffect(() => {
@@ -1270,6 +1279,23 @@ function FlowMusicBrowserNodeComponent({ data }: { data: any }) {
   const [lastError, setLastError] = useState("");
   const [webviewKey, setWebviewKey] = useState(0);
   const autoLoginStartedRef = useRef(false);
+  const pendingTimersRef = useRef<Array<ReturnType<typeof setTimeout>>>([]);
+
+  /** Timers owned by this node, cleared if the node unmounts mid-wait. */
+  const scheduleTimer = useCallback((fn: () => void, delayMs: number) => {
+    const timer = setTimeout(() => {
+      pendingTimersRef.current = pendingTimersRef.current.filter((item) => item !== timer);
+      fn();
+    }, delayMs);
+    pendingTimersRef.current.push(timer);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      pendingTimersRef.current.forEach(clearTimeout);
+      pendingTimersRef.current = [];
+    };
+  }, []);
 
   const partition = data.partition || (profileId
     ? profileId.startsWith("account_")
@@ -1356,14 +1382,14 @@ function FlowMusicBrowserNodeComponent({ data }: { data: any }) {
       setStatusMsg("Membuat ulang webview Flow Music...");
       setWebviewKey((key) => key + 1);
       autoLoginStartedRef.current = true;
-      setTimeout(() => { void runAutoLogin(); }, 1800);
+      scheduleTimer(() => { void runAutoLogin(); }, 1800);
       return;
     }
     if (!webview) return;
     setStatusMsg("Memuat ulang Flow Music...");
     try {
       webview.reload();
-      setTimeout(() => { void refreshSession(); }, 2500);
+      scheduleTimer(() => { void refreshSession(); }, 2500);
     } catch {}
   };
 
@@ -1420,7 +1446,7 @@ function FlowMusicBrowserNodeComponent({ data }: { data: any }) {
     };
 
     const scheduleRefresh = () => {
-      setTimeout(() => { void refreshSession(); }, 1200);
+      scheduleTimer(() => { void refreshSession(); }, 1200);
     };
     const handleFailLoad = (e: any) => {
       if (e.errorCode === -3) return;
@@ -1451,7 +1477,9 @@ function FlowMusicBrowserNodeComponent({ data }: { data: any }) {
       const unregister = api?.studioUnregisterFlowWebview?.({ accountId, provider: "google_flow_music" });
       unregister?.catch?.(() => {});
     };
-  }, [partition, accountId, refreshSession]);
+    // webviewKey remounts the <webview> element; without it the effect never
+    // re-ran, so a reloaded guest was never registered with the automation engine.
+  }, [partition, accountId, refreshSession, webviewKey]);
 
   const sessionTone =
     sessionState === "logged-in"
@@ -1730,6 +1758,7 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
   isCheckingFlowStatus,
   onOpenTtsSettings,
   onAutoPilotRunningChange,
+  isActive = true,
 }) => {
   // Hub sub-tab state (when activeProject is null)
   const [hubTab, setHubTab] = useState<"flows" | "templates" | "assets">("flows");
@@ -1741,6 +1770,11 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
   const canvasHistoryRef = useRef<StudioProject[]>([]);
   const canvasRedoRef = useRef<StudioProject[]>([]);
   const lastHistoryAtRef = useRef(0);
+  /** Snapshot copies project data deeply: a shallow spread shared every nested
+   * shots/edges array with the live project, so a later edit silently rewrote
+   * the undo entry too. Projects are plain JSON, so serialization is safe. */
+  const cloneProjectSnapshot = (project: StudioProject): StudioProject =>
+    JSON.parse(JSON.stringify(project)) as StudioProject;
   const canvasClipboardRef = useRef<{ nodes: Node[]; edges: CanvasEdgeRecord[] } | null>(null);
 
   /**
@@ -1753,7 +1787,10 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
       if (current && current.id === next.id) {
         const now = Date.now();
         if (now - lastHistoryAtRef.current > 400) {
-          canvasHistoryRef.current = [...canvasHistoryRef.current.slice(-19), { ...current }];
+          canvasHistoryRef.current = [
+            ...canvasHistoryRef.current.slice(-19),
+            cloneProjectSnapshot(current),
+          ];
           lastHistoryAtRef.current = now;
         }
         canvasRedoRef.current = [];
@@ -1831,8 +1868,23 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
   const [rfInstance, setRfInstance] = useState<ReactFlowInstance | null>(null);
   const [musicRebuilding, setMusicRebuilding] = useState(false);
 
+  const notificationTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const notify = useCallback((type: "info" | "warning" | "error" | "success", title: string, message: string) => {
-    setCanvasNotification({ id: `notif_${Date.now()}`, type, title, message });
+    const id = `notif_${Date.now()}`;
+    setCanvasNotification({ id, type, title, message });
+    // A toast that never hides covers the canvas controls, so every notification
+    // expires on its own (a newer one restarts the timer).
+    if (notificationTimerRef.current) clearTimeout(notificationTimerRef.current);
+    notificationTimerRef.current = setTimeout(() => {
+      setCanvasNotification((current) => (current?.id === id ? null : current));
+      notificationTimerRef.current = null;
+    }, 9000);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (notificationTimerRef.current) clearTimeout(notificationTimerRef.current);
+    };
   }, []);
 
   const handleRebuildMusic = useCallback(async () => {
@@ -2153,6 +2205,9 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
 
   // Auto-Pilot execution state
   const [isAutoPiloting, setIsAutoPiloting] = useState(false);
+  /** When the current run was requested; the reconciler waits out this window
+   * before assuming the main process never registered the execution. */
+  const autoPilotStartedAtRef = useRef(0);
 
   // A running pipeline must survive a tab switch: the parent keeps this canvas
   // mounted while this flag is true.
@@ -2883,20 +2938,11 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
       // SAME project: Update data, KEEP user-dragged positions intact!
       setNodes((currentNodes) => buildNodes(activeProject, currentNodes));
 
-      // Hydrate the saved edge set when available; only prune legacy in-memory
-      // edges if they point at nodes that no longer exist.
-      setEdges((currentEdges) => {
-        if (activeProject.canvasLayout) {
-          return resolveCanvasEdges(activeProject, activeProject.canvasLayout).map(toFlowEdge);
-        }
-        const validNodeIds = new Set<string>();
-        activeProject.characters.forEach((c) => validNodeIds.add(`char-${c.id}`));
-        activeProject.shots.forEach((s) => validNodeIds.add(`shot-${s.id}`));
-        validNodeIds.add(soundtrackNodeId());
-
-        return currentEdges.filter(
-          (edge) => validNodeIds.has(edge.source) && validNodeIds.has(edge.target)
-        );
+      // Hydrate the saved edge set. A project without a layout gets the
+      // generated defaults instead of pruning in-memory edges: pruning left the
+      // canvas disconnected whenever the shot list was regenerated.
+      setEdges(() => {
+        return resolveCanvasEdges(activeProject, activeProject.canvasLayout).map(toFlowEdge);
       });
     }
   }, [activeProject, buildNodes, buildInitialEdges, setNodes, setEdges]);
@@ -3215,7 +3261,10 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
       canvasLayout: {
         version: 2,
         positions,
-        edges: addShotEdgeRecords(nextProjectWithShot, baseLayout.edges, newShot.id),
+        // A shot added by hand is wired like a generated one: sequence links
+        // plus its own edge to Google Flow, so the next Auto-Pilot run renders
+        // it without the user connecting it separately.
+        edges: addGeneratedShotRecords(nextProjectWithShot, baseLayout.edges, newShot.id),
       },
       updatedAt: Date.now(),
     };
@@ -3339,7 +3388,7 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
     const previous = canvasHistoryRef.current.pop();
     const current = activeProjectRef.current;
     if (!previous) return false;
-    if (current) canvasRedoRef.current.push({ ...current });
+    if (current) canvasRedoRef.current.push(cloneProjectSnapshot(current));
     onSaveProjectProp(previous);
     return true;
   }, [onSaveProjectProp]);
@@ -3348,7 +3397,7 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
     const next = canvasRedoRef.current.pop();
     const current = activeProjectRef.current;
     if (!next) return false;
-    if (current) canvasHistoryRef.current.push({ ...current });
+    if (current) canvasHistoryRef.current.push(cloneProjectSnapshot(current));
     onSaveProjectProp(next);
     return true;
   }, [onSaveProjectProp]);
@@ -3359,7 +3408,7 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
     if (!project || selected.length === 0) return false;
     const selectedIds = new Set(selected.map((node) => node.id));
     // Only edges fully inside the selection travel with the clipboard.
-    const edges = (project.canvasLayout?.edges || []).filter(
+    const edges = resolveCanvasEdges(project, project.canvasLayout).filter(
       (edge) => selectedIds.has(edge.source) && selectedIds.has(edge.target)
     );
     canvasClipboardRef.current = {
@@ -3448,7 +3497,7 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
       canvasLayout: {
         version: 2,
         positions,
-        edges: [...(project.canvasLayout?.edges || []), ...copiedEdges],
+        edges: [...resolveCanvasEdges(project, project.canvasLayout), ...copiedEdges],
       },
       updatedAt: now,
     };
@@ -3500,7 +3549,7 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
       canvasLayout: {
         version: 2,
         positions,
-        edges: (project.canvasLayout?.edges || []).filter(
+        edges: resolveCanvasEdges(project, project.canvasLayout).filter(
           (edge) => !deletedNodeIds.has(edge.source) && !deletedNodeIds.has(edge.target)
         ),
       },
@@ -3512,6 +3561,9 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
   }, [onSaveProject]);
 
   useEffect(() => {
+    // The canvas stays mounted (hidden) during other tabs and Auto-Pilot; its
+    // global shortcuts must only act while this tab is the visible one.
+    if (!isActive) return;
     const handleKeyDown = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement | null;
       const typing =
@@ -3552,7 +3604,7 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [undoCanvasChange, redoCanvasChange, copySelection, pasteSelection, deleteSelectedNodes]);
+  }, [isActive, undoCanvasChange, redoCanvasChange, copySelection, pasteSelection, deleteSelectedNodes]);
 
   // Real-time project duration calculations
   const totalDurationSeconds = useMemo(() => {
@@ -3699,15 +3751,55 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
         }))
       : previewShots;
 
-    onSaveProject({
+    const nextProject: StudioProject = {
       ...activeProject,
       scriptPayload: scriptInput,
       shots: autoPaceAppend ? [...existingShots, ...appendedShots] : appendedShots,
-      // Shot IDs and graph structure changed; let the canvas rebuild a
-      // deterministic layout instead of keeping stale positions/edges.
-      canvasLayout: undefined,
       updatedAt: Date.now(),
-    });
+    };
+
+    if (autoPaceAppend) {
+      // Append must not repair the graph the user built: a Shot they
+      // deliberately disconnected from Google Flow keeps that state. Only the
+      // generated shots receive default wiring. Leaving the layout undefined
+      // here used to prune every edge pointing at the replaced shots instead.
+      let layout: CanvasLayout = {
+        version: 2,
+        positions: resolveCanvasPositions(activeProject, activeProject.canvasLayout),
+        edges: resolveCanvasEdges(activeProject, activeProject.canvasLayout),
+      };
+      for (const shot of appendedShots) {
+        const position = nextShotPosition(nextProject, layout);
+        const positions = { ...layout.positions, [shotNodeId(shot.id)]: position };
+        const soundtrackPosition = positions[soundtrackNodeId()];
+        if (
+          soundtrackPosition &&
+          Math.abs(soundtrackPosition.x - position.x) < 300 &&
+          Math.abs(soundtrackPosition.y - position.y) < 160
+        ) {
+          positions[soundtrackNodeId()] = {
+            x: position.x + 340,
+            y: soundtrackPosition.y,
+          };
+        }
+        layout = {
+          version: 2,
+          positions,
+          edges: addGeneratedShotRecords(nextProject, layout.edges, shot.id),
+        };
+      }
+      nextProject.canvasLayout = layout;
+    } else {
+      // Replacing every shot changes all IDs at once: rebuild a deterministic
+      // layout from the new shot list instead of keeping stale positions/edges.
+      nextProject.canvasLayout = {
+        version: 2,
+        positions: defaultCanvasPositions(nextProject),
+        edges: defaultCanvasEdges(nextProject),
+      };
+    }
+
+    onSaveProject(nextProject);
 
     setShowAutoPaceModal(false);
   };
@@ -3863,12 +3955,16 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
   // run is still active, confirm with the main process that a live execution
   // exists; otherwise release the button and tell the user it can be resumed.
   useEffect(() => {
-    if (!isAutoPiloting || !executionId) return;
+    // No executionId requirement: a start that throws before registering an
+    // execution used to leave the button disabled forever with no reconciler.
+    // The grace window keeps the first poll from racing the start handshake.
+    if (!isAutoPiloting) return;
     const api = (window as any).api;
     const projectId = activeProjectRef.current?.id;
     if (!api?.studioGetActiveExecution || !projectId) return;
     let cancelled = false;
     const reconcile = async () => {
+      if (Date.now() - autoPilotStartedAtRef.current < 10000) return;
       try {
         const active = await api.studioGetActiveExecution(projectId);
         if (cancelled || active) return;
@@ -3892,7 +3988,7 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
       cancelled = true;
       clearInterval(timer);
     };
-  }, [isAutoPiloting, executionId]);
+  }, [isAutoPiloting]);
 
   const startAutoPilot = async () => {
     const project = activeProjectRef.current;
@@ -3957,6 +4053,7 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
     }
 
     setIsAutoPiloting(true);
+    autoPilotStartedAtRef.current = Date.now();
     setProgressPanelDismissed(false);
     setRunNodeStatuses({});
     setExecutionId(null);
@@ -3977,14 +4074,24 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
           expectedProjectRevision: project.revision,
         });
         if (execution) applyExecutionSnapshot(execution);
-        if (execution?.status === "failed" || execution?.status === "cancelled") {
+        if (["failed", "cancelled", "blocked"].includes(String(execution?.status || ""))) {
+          setIsAutoPiloting(false);
           setAutoPilotProgress((prev) => ({
             ...prev,
             completed: false,
-            error: execution.error || (execution.status === "cancelled" ? "Eksekusi dibatalkan." : "Workflow gagal."),
+            error:
+              execution.error ||
+              (execution.status === "cancelled"
+                ? "Eksekusi dibatalkan."
+                : execution.status === "blocked"
+                ? "Eksekusi diblokir; periksa pesan pada panel progres."
+                : "Workflow gagal."),
           }));
         }
       } catch (err: any) {
+        // A rejected start must release the button, otherwise every later run is
+        // blocked by a spinner nobody can clear.
+        setIsAutoPiloting(false);
         setAutoPilotProgress((prev) => ({
           ...prev,
           completed: false,
@@ -4008,6 +4115,7 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
           sessionId: res.session.sessionId,
         });
       } else {
+        setIsAutoPiloting(false);
         setAutoPilotProgress((prev) => ({
           ...prev,
           completed: false,
@@ -4018,6 +4126,7 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
         }));
       }
     } catch (err: any) {
+      setIsAutoPiloting(false);
       setAutoPilotProgress((prev) => ({
         ...prev,
         completed: false,
@@ -5244,10 +5353,24 @@ export const FlowCanvas: React.FC<FlowCanvasProps> = ({
                   const project = activeProjectRef.current;
                   if (!project) return;
                   const plan = analyzeCanvasExecution(project);
+                  // The canvas validator checks node/port integrity that the
+                  // execution planner does not model; run both so Dry Run
+                  // reports duplicates, dangling edges and graph cycles too.
+                  const graph = validateCanvasGraph(
+                    nodesRef.current,
+                    edgesRef.current,
+                    project,
+                    selectedAccountId
+                  );
+                  const issues = [
+                    ...plan.errors,
+                    ...graph.errors.map((issue) => issue.message),
+                    ...plan.warnings,
+                  ];
                   notify(
-                    plan.errors.length ? "warning" : "info",
+                    plan.errors.length || graph.errors.length ? "warning" : "info",
                     "Dry Run Auto-Pilot",
-                    `Shot diantre: ${plan.queuedShotIds.length}; terputus: ${plan.disconnectedShotIds.length}; musik: ${plan.musicConnected ? "aktif" : "nonaktif"}; ${plan.errors.concat(plan.warnings).join(" ") || "Rencana valid."}`
+                    `Shot diantre: ${plan.queuedShotIds.length}; terputus: ${plan.disconnectedShotIds.length}; musik: ${plan.musicConnected ? "aktif" : "nonaktif"}; ${issues.join(" ") || "Rencana valid."}`
                   );
                 }}
                 disabled={isAutoPiloting}

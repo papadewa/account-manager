@@ -1,6 +1,9 @@
 import fs from "fs";
 import path from "path";
 import crypto from "crypto";
+import { createRequire } from "node:module";
+
+const electronRequire = createRequire(import.meta.url);
 
 /**
  * Interface for OS-level secure storage (e.g. Windows DPAPI / Electron safeStorage).
@@ -18,7 +21,7 @@ export class ElectronSafeStorageAdapter implements SecureStorageAdapter {
   isAvailable(): boolean {
     try {
       // Lazy load electron to allow clean execution in non-GUI test runners
-      const electron = require("electron");
+      const electron = electronRequire("electron");
       return Boolean(electron.safeStorage && electron.safeStorage.isEncryptionAvailable());
     } catch {
       return false;
@@ -29,7 +32,7 @@ export class ElectronSafeStorageAdapter implements SecureStorageAdapter {
     if (!this.isAvailable()) {
       throw new Error("OS_PROTECTION_UNAVAILABLE: Electron safeStorage encryption is not available.");
     }
-    const electron = require("electron");
+    const electron = electronRequire("electron");
     return electron.safeStorage.encryptString(plainText);
   }
 
@@ -37,7 +40,7 @@ export class ElectronSafeStorageAdapter implements SecureStorageAdapter {
     if (!this.isAvailable()) {
       throw new Error("OS_PROTECTION_UNAVAILABLE: Electron safeStorage encryption is not available.");
     }
-    const electron = require("electron");
+    const electron = electronRequire("electron");
     return electron.safeStorage.decryptString(cipherBuffer);
   }
 }

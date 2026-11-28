@@ -853,6 +853,7 @@ export const CreativeStudioView: React.FC<CreativeStudioViewProps> = ({
                 isCheckingFlowStatus={isCheckingFlowStatus}
                 onOpenTtsSettings={onOpenTtsSettings}
                 onAutoPilotRunningChange={setCanvasAutoPilotRunning}
+                isActive={viewMode === "canvas"}
               />
             </div>
           </div>

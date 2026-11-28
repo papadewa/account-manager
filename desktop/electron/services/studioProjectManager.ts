@@ -240,26 +240,29 @@ class StudioProjectManager {
     const shotIndex = project.shots.findIndex((s) => s.id === shotId);
     if (shotIndex === -1) return null;
     const previous = project.shots[shotIndex];
-    const durationSeconds = previous.durationSeconds || media.duration || 4;
-    const effectiveDuration = media.duration
-      ? Math.min(durationSeconds, media.duration)
-      : durationSeconds;
+    // The persisted duration follows the footage that actually exists, so the
+    // editor, timeline and preview never show a 4s request over a 5.2s clip.
+    const durationSeconds = media.duration || previous.durationSeconds || 4;
     const trimStart = previous.trimStart || 0;
-    project.shots[shotIndex] = {
-      ...previous,
-      status: "completed",
-      videoUrl: media.videoUrl,
-      durationSeconds,
-      // A generated clip can be shorter than the requested duration. Keep the
-      // requested duration for the next generation, but clamp the trim window
-      // to the footage that actually exists.
-      trimEnd: trimStart + effectiveDuration,
-      sourceDuration: media.duration || previous.sourceDuration || durationSeconds,
-      validatedDuration: media.duration || previous.validatedDuration,
-      assetId: media.assetId,
-      progressPercent: 100,
-    };
-    return this.saveProject(project);
+    const trimEnd = trimStart + Math.min(durationSeconds, media.duration || durationSeconds);
+    const shots = project.shots.map((shot, index) =>
+      index === shotIndex
+        ? {
+            ...shot,
+            status: "completed" as const,
+            videoUrl: media.videoUrl,
+            durationSeconds,
+            trimEnd,
+            sourceDuration: media.duration || shot.sourceDuration || durationSeconds,
+            validatedDuration: media.duration || shot.validatedDuration,
+            assetId: media.assetId,
+            progressPercent: 100,
+          }
+        : shot
+    );
+    // saveProject owns persistence and revision bumps; mutate nothing in place
+    // so undo snapshots and concurrent readers keep their previous state.
+    return this.saveProject({ ...project, shots });
   }
 
   public deleteProject(id: string): boolean {

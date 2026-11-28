@@ -56,12 +56,16 @@ function shotNodeId(shotId: string): string {
 export function analyzeCanvasExecution(project: CanvasExecutionProject): CanvasExecutionAnalysis {
   const shots = Array.isArray(project.shots) ? [...project.shots] : [];
   const rawEdges = project.canvasLayout?.edges;
+  const layoutVersion = Number(project.canvasLayout?.version) || 1;
   const errors: string[] = [];
   const warnings: string[] = [];
 
   // Projects created before graph-aware execution have no layout edges. Keep
   // them runnable until the canvas is opened and migrated to the new defaults.
-  if (!Array.isArray(rawEdges) || rawEdges.length === 0) {
+  // Version 2 layouts are explicit: an empty edge list means the user removed
+  // every connection, so the run gate must fail instead of queueing every shot
+  // as if the canvas had never been migrated.
+  if (!Array.isArray(rawEdges) || (rawEdges.length === 0 && layoutVersion < 2)) {
     const queuedShotIds = shots
       .slice()
       .sort((a, b) => (a.shotNumber || 0) - (b.shotNumber || 0))
@@ -81,7 +85,6 @@ export function analyzeCanvasExecution(project: CanvasExecutionProject): CanvasE
     (edge): edge is { source: string; target: string } =>
       !!edge && typeof edge.source === "string" && typeof edge.target === "string"
   );
-  const layoutVersion = Number(project.canvasLayout?.version) || 1;
   const hasProviderWiring = edges.some(
     (edge) => edge.target === FLOW_NODE_ID || edge.target === MUSIC_NODE_ID
   );

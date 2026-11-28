@@ -123,6 +123,8 @@ describe("Phase 13A.2 — desktop entitlement cache hardening", () => {
     await expect(client.verifyLicense()).rejects.toMatchObject({ code: "AUTH_REQUIRED" });
     await expect(client.activateLicense("AM-PRO-TEST")).rejects.toMatchObject({ code: "AUTH_REQUIRED" });
     expect(fetchMock).not.toHaveBeenCalled();
-    expect(client.getEffectiveEntitlement().license.plan).toBe("FREE");
+    const fallback = client.getEffectiveEntitlement();
+    expect(fallback.license.plan).toBe("FREE");
+    expect(fallback.verified_at).toBe(0);
   });
 });

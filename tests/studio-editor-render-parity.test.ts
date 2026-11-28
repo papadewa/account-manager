@@ -209,6 +209,9 @@ describe("Studio editor/render parity after a skipped canvas shot", () => {
       canvasNodes: [],
       canvasLayout: { version: 2, positions: {}, edges: [] },
     };
+    // A version 2 layout is authoritative, so the fixture needs the default
+    // Shot → Google Flow wiring to be executable at all.
+    project.canvasLayout.edges = defaultCanvasEdges(project);
     studioProjectManager.saveProject(project);
 
     const execution = await workflowExecutionService.startExecution({

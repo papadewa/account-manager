@@ -31,6 +31,7 @@ import { flowBaselineManager } from "./flowAutomation/flowBaselineManager.js";
 import { shouldFailStalledGeneration } from "./flowAutomation/flowControlPolicy.js";
 import { beginAutomationDownload } from "./downloadRouting.js";
 import { normalizeFlowAspectRatio } from "./flowAutomation/flowConfig.js";
+import { selectStaleJobIds } from "./flowAutomation/staleJobReaper.js";
 import {
   canvasWebviewRegistry,
   type CanvasWebviewProvider,
@@ -196,6 +197,7 @@ class GoogleFlowService {
   private showTabFn: any = null;
   private getMainWindowFn: (() => any) | null = null;
   private activeMonitors: Map<string, NodeJS.Timeout> = new Map();
+  private staleJobTimer: NodeJS.Timeout | null = null;
 
   public registerCanvasWebview(accountId: string, webContentsId: number, provider: string = "google_flow"): boolean {
     const account = this.store?.getAccount(accountId);
@@ -1826,6 +1828,78 @@ class GoogleFlowService {
     }
 
     return await this.downloadAndValidateAsset(jobId, job.flowVideoUrl, webContents);
+  }
+
+  /**
+   * Parks jobs that stopped progressing. Polling lives in memory only, so a
+   * crashed webview, a dev reload or a lost monitor leaves rows in
+   * RUNNING/WAITING_EXTERNAL forever and the recovery panel keeps promising work
+   * that will never finish. Terminal rows are never touched, and a job with a
+   * live monitor or recent progress is left alone.
+   */
+  public reapStaleJobs(olderThanMs = 30 * 60 * 1000): { scanned: number; parked: string[] } {
+    const now = Date.now();
+    const jobs = studioJobManager.listJobs();
+    const parked: string[] = [];
+    const byId = new Map(jobs.map((job) => [job.jobId, job]));
+
+    // Selection is a pure decision (see staleJobReaper.ts): terminal rows,
+    // fresh progress and jobs with a live poller are never returned.
+    const staleIds = selectStaleJobIds(jobs, {
+      now,
+      olderThanMs,
+      // A job is alive while its poller runs OR while it still holds a worker
+      // lock (the gap between submission and the first poll).
+      isActive: (jobId) =>
+        this.activeMonitors.has(jobId) || flowSessionManager.isJobActive(jobId),
+    });
+
+    for (const jobId of staleIds) {
+      const job = byId.get(jobId);
+      if (!job) continue;
+      const lastProgress = job.updatedAt || job.createdAt || now;
+      const minutes = Math.max(1, Math.round((now - lastProgress) / 60000));
+      const message = `Tidak ada progres selama ${minutes} menit. Pekerjaan dihentikan agar bisa dicoba ulang tanpa menggantung.`;
+      studioJobManager.updateJob(job.jobId, {
+        status: "TIMEOUT",
+        stage: "GENERATION_FAILED",
+        errorCode: "STALE_JOB_REAPED",
+        error: message,
+        errorMessage: message,
+        statusMessage: message,
+        lastProgressAt: now,
+      });
+      try {
+        flowSessionManager.releaseWorkerFromJob(job.accountId, job.jobId);
+      } catch {}
+      this.broadcastJobUpdate(job.jobId);
+      parked.push(job.jobId);
+    }
+
+    if (parked.length > 0) {
+      console.warn(
+        `[GoogleFlowService] Reaped ${parked.length} stale job(s): ${parked.join(", ")}`
+      );
+    }
+    return { scanned: jobs.length, parked };
+  }
+
+  public startStaleJobReaper(intervalMs = 5 * 60 * 1000): void {
+    if (this.staleJobTimer) return;
+    this.staleJobTimer = setInterval(() => {
+      try {
+        this.reapStaleJobs();
+      } catch (err) {
+        console.warn("[GoogleFlowService] Stale job reaper failed:", err);
+      }
+    }, intervalMs);
+    this.staleJobTimer.unref?.();
+  }
+
+  public stopStaleJobReaper(): void {
+    if (!this.staleJobTimer) return;
+    clearInterval(this.staleJobTimer);
+    this.staleJobTimer = null;
   }
 
   public cancelJob(jobId: string, reason?: string): { success: boolean; error?: string } {

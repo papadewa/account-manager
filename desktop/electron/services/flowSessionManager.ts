@@ -380,6 +380,20 @@ export class FlowSessionManager {
   }
 
   /**
+   * True while this job still owns a worker lock. The stale-job reaper uses it
+   * so a job that is preparing before its poller exists is never stopped.
+   */
+  public isJobActive(jobId: string): boolean {
+    for (const lockedJobId of this.accountJobLocks.values()) {
+      if (lockedJobId === jobId) return true;
+    }
+    for (const session of this.sessions.values()) {
+      if (session.currentJobId === jobId) return true;
+    }
+    return false;
+  }
+
+  /**
    * Cancels a running job and marks worker IDLE.
    */
   public cancelJob(jobId: string): boolean {

@@ -26,7 +26,7 @@ export class PostgresLicenseStartService {
   constructor(
     private postgres: PostgresDatabase,
     private licenses: PostgresLicenseRepository,
-    planRepo: PostgresPlanRepository,
+    private planRepo: PostgresPlanRepository,
     devices: PostgresDeviceRepository,
     users: PostgresUserRepository,
     private audits: PostgresAuditRepository
@@ -209,6 +209,10 @@ export class PostgresLicenseStartService {
         target_id: license.id,
         metadata: { license_id: license.id, user_id: user.id, license_type: license.license_type, billing_cycle: license.billing_cycle },
       }, tx);
+    }
+
+    if (checkedIn.license?.plan_id) {
+      await this.planRepo.findById(checkedIn.license.plan_id, tx);
     }
 
     return this.entitlement.resolveEntitlement({

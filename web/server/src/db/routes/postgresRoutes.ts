@@ -790,6 +790,9 @@ export function createPostgresApiV1Routes(deps: PostgresRouteDependencies): Rout
 
       const ownedLicenses = await deps.licenseRepo.findByUserId(user.id);
       const activeLicense = entitlementService.selectCurrentLicense(ownedLicenses);
+      if (activeLicense?.plan_id) {
+        await deps.planRepo.findById(activeLicense.plan_id);
+      }
       const deviceId = (req.headers["x-device-id"] as string) || "device_unknown";
       const registeredDevice = deviceId === "device_unknown"
         ? null
@@ -990,6 +993,9 @@ export function createPostgresApiV1Routes(deps: PostgresRouteDependencies): Rout
 
       const ownedLicenses = await deps.licenseRepo.findByUserId(user.id);
       const activeLicense = entitlementService.selectCurrentLicense(ownedLicenses);
+      if (activeLicense?.plan_id) {
+        await deps.planRepo.findById(activeLicense.plan_id);
+      }
 
       const checkedIn = await deps.deviceCheckIn.checkIn({
         userId: user.id,

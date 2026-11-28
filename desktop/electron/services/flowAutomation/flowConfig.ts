@@ -17,9 +17,9 @@ export function normalizeFlowAspectRatio(aspectRatio?: string): FlowAspectRatio 
  */
 export function resolveFlowDuration(requestedSeconds?: number): number {
   const requested = Number.isFinite(requestedSeconds) && requestedSeconds ? requestedSeconds : 8;
-  // Current Google Flow video models expose 8s clips. Keep this list in sync
-  // with the provider settings sheet so a 4s shot request is promoted to the
-  // smallest duration Flow can actually render instead of failing after submit.
-  const supported = [8];
+  // The Flow video settings sheet exposes 4, 6 and 8 second clips. A requested
+  // duration is promoted to the smallest option that covers it (7s → 8s) instead
+  // of collapsing every request to the longest clip.
+  const supported = [4, 6, 8];
   return supported.find((value) => value >= requested) ?? supported[supported.length - 1];
 }

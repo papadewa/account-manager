@@ -18,6 +18,7 @@ import {
   validatePromptReadback,
   classifyProviderError,
 } from "./flowControlPolicy.js";
+import { resolveFlowDuration } from "./flowConfig.js";
 
 export interface PageBaselineSnapshot {
   videoUrls: string[];
@@ -276,6 +277,9 @@ export class FlowPageAgent {
     const script = `
       const targetAspect = ${JSON.stringify(config.aspectRatio)};
       const requestedDuration = ${Number(config.durationSeconds || 8)};
+      // Used only when the settings sheet renders no duration options at all.
+      // Resolved here because this script runs inside the provider page.
+      const fallbackDuration = ${resolveFlowDuration(config.durationSeconds)};
       const targetModel = ${JSON.stringify(config.videoModel || "")};
       const targetModelVersion = ${JSON.stringify(resolveOmniFlashModel(config.videoModel).version)};
 
@@ -471,7 +475,7 @@ export class FlowPageAgent {
       // Flow exposes a discrete list of durations; pick the smallest option
       // that still covers the shot instead of assuming the provider default.
       const availableDurations = durationOptions();
-      const supported = availableDurations.length ? availableDurations : [8];
+      const supported = availableDurations.length ? availableDurations : [fallbackDuration];
       const targetDuration = supported.find((value) => value >= requestedDuration) ?? supported[supported.length - 1];
 
       // Flow does not always repeat the mode inside the pill label (it can read
